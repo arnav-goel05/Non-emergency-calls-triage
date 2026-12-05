@@ -331,6 +331,12 @@ export function createAtlasServer(options = {}) {
             ...(mapTimeoutMs !== undefined ? { timeoutMs: mapTimeoutMs } : {}),
             ...(mapMinIntervalMs !== undefined ? { minIntervalMs: mapMinIntervalMs } : {}),
           });
+          const rawFields = snapshot.incident?.fields ?? {};
+          const readRawField = (field) => {
+            if (typeof field === 'string') return field.trim() || null;
+            const value = field?.value ?? field?.text;
+            return typeof value === 'string' && value.trim() ? value.trim() : null;
+          };
           const eventName = resolved.lookupUnavailable
             ? 'map.unavailable'
             : resolved.needsReview
@@ -345,10 +351,13 @@ export function createAtlasServer(options = {}) {
               key: resolved.key,
               status: resolved.status,
               input: {
-                location: resolved.reported?.text ?? null,
-                unit: resolved.reported?.unit ?? null,
-                callerLocation: resolved.caller?.text ?? null,
+                location: readRawField(rawFields.location),
+                area: readRawField(rawFields.area ?? rawFields.initialArea),
+                unit: readRawField(rawFields.unit),
+                callerLocation: readRawField(rawFields.callerLocation),
+                locationNeedsReview: Boolean(snapshot.incident?.locationNeedsReview),
               },
+              callerSeparateFromIncident: Boolean(resolved.caller),
               lookupSource: resolved.lookupSource,
               needsReview: resolved.needsReview,
               lookupUnavailable: resolved.lookupUnavailable,

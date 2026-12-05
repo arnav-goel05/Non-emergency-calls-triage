@@ -498,8 +498,8 @@ const UNCERTAINTY_PATTERNS = [
   /\b(?:maybe|perhaps|possibly|probably|might\s+be|could\s+be|i\s+think|think\s+it'?s|i\s+guess)\b/i,
   /\b(?:somewhere|someplace)\b/i,
   /\b(?:around\s+(?:here|there)|near\s+(?:here|there)|over\s+(?:here|there)|nearby)\b/i,
-  /\b(?:blk|block)\s*\d+\s+or\s+(?:(?:blk|block)\s*)?\d+\b/i,
-  /\beither\b.+\bor\b/i,
+  /\b(?:blk|block)\s*\d+[a-z]?\s+or\s+(?:(?:blk|block)\s*)?\d+[a-z]?\b/i,
+  /\bor\b/i,
 ];
 
 const GENERIC_PLACE_TOKENS = new Set([
@@ -592,8 +592,9 @@ const GENERIC_PLACE_TOKENS = new Set([
   'town',
 ]);
 
-// Per-fetcher cache WeakMap so test stub fetchers stay isolated from each other and production fetch.
+// Per-fetcher cache and in-flight maps so test stub fetchers stay isolated and concurrent identical queries deduplicate.
 const fetcherCaches = new WeakMap();
+const fetcherInFlight = new WeakMap();
 let lastDefaultNominatimAt = 0;
 let rateLimitChain = Promise.resolve();
 
@@ -606,8 +607,18 @@ function getCacheForFetcher(fetcher) {
   return cache;
 }
 
+function getInFlightForFetcher(fetcher) {
+  let inFlight = fetcherInFlight.get(fetcher);
+  if (!inFlight) {
+    inFlight = new Map();
+    fetcherInFlight.set(fetcher, inFlight);
+  }
+  return inFlight;
+}
+
 export function clearGeocodeCache(fetcher = globalThis.fetch) {
   fetcherCaches.delete(fetcher);
+  fetcherInFlight.delete(fetcher);
 }
 
 function normalizeText(value) {
@@ -632,19 +643,76 @@ function stripUnitAndQualifiers(normalized) {
     .trim();
 }
 
-function extractLeadingNumbers(text) {
-  // Ignore unit numbers (#08-142) and 6-digit SG postal codes when checking street/block numbers.
-  const withoutUnitsAndPostal = text
+const ROAD_NUMBER_PREFIXES = new Set([
+  'avenue',
+  'ave',
+  'lorong',
+  'lor',
+  'street',
+  'st',
+  'road',
+  'rd',
+  'drive',
+  'dr',
+  'walk',
+  'link',
+  'lane',
+  'crescent',
+  'cres',
+  'close',
+  'terrace',
+  'ring',
+  'way',
+  'place',
+  'junction',
+  'exit',
+  'gate',
+  'lobby',
+  'level',
+  'lvl',
+  'floor',
+  'flr',
+  'storey',
+  'unit',
+  'tower',
+  'terminal',
+  'sector',
+  'zone',
+  'phase',
+  'stage',
+  'wing',
+]);
+
+function extractStreetOrBlockNumbers(rawText) {
+  const normalized = normalizeText(rawText);
+  // Ignore unit numbers (#08-142), floor/unit qualifiers, and 6-digit SG postal codes.
+  const sanitized = normalized
     .replace(/#\d+[a-z]?-\d+[a-z]?/gi, ' ')
+    .replace(/\b(?:unit|level|lvl|floor|flr|storey)\s*[#a-z0-9-]+\b/gi, ' ')
     .replace(/\b\d{6}\b/g, ' ');
+
   const matches = [];
   const blockPattern = /\b(?:blk|block)\s*(\d+[a-z]?)\b/gi;
   let match;
-  while ((match = blockPattern.exec(withoutUnitsAndPostal)) !== null) {
+  while ((match = blockPattern.exec(sanitized)) !== null) {
     matches.push(match[1].toLowerCase());
   }
-  const leadingNumber = withoutUnitsAndPostal.match(/^\s*(\d+[a-z]?)\s+[a-z]/i);
-  if (leadingNumber) matches.push(leadingNumber[1].toLowerCase());
+
+  // Scan cleaned tokens for `<number> <street/place word>` at start OR mid-string (e.g. "at 150 Orchard Road",
+  // "Bugis, 400 Victoria Street"), skipping trailing road designators like "Ave 3", "Lorong 6", or "Junction 8".
+  const tokens = stripUnitAndQualifiers(sanitized).split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    const token = tokens[i];
+    if (!/^\d{1,4}[a-z]?$/i.test(token)) continue;
+    const prev = i > 0 ? tokens[i - 1] : '';
+    const next = tokens[i + 1];
+    if (prev === 'blk' || prev === 'block') continue;
+    if (ROAD_NUMBER_PREFIXES.has(prev)) continue;
+    if (/^[a-z]/i.test(next)) {
+      matches.push(token.toLowerCase());
+    }
+  }
+
   return [...new Set(matches)];
 }
 
@@ -699,7 +767,12 @@ export function isUncertainLocationText(text) {
   if (!cleaned) return true;
   const tokens = cleaned.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
-  if (tokens.every((token) => GENERIC_PLACE_TOKENS.has(token))) return true;
+  // Valid 6-digit Singapore postal code (e.g., "310183" or "Singapore 310183") is specific.
+  if (tokens.some((token) => /^\d{6}$/.test(token))) return false;
+  // Refuse strings with only generic place words and/or a bare block number (e.g. "Blk 183", "Block 183A void deck").
+  if (tokens.every((token) => GENERIC_PLACE_TOKENS.has(token) || /^\d{1,4}[a-z]?$/i.test(token))) {
+    return true;
+  }
   return false;
 }
 
@@ -743,7 +816,7 @@ function matchCuratedLandmark(rawText) {
   const cleaned = stripUnitAndQualifiers(normalized);
   if (!cleaned) return null;
 
-  const spokenNumbers = extractLeadingNumbers(normalized);
+  const spokenNumbers = extractStreetOrBlockNumbers(rawText);
 
   let best = null;
   let bestLen = 0;
@@ -800,13 +873,15 @@ function isAcceptableNominatimHit(hit) {
   const countryCode = hit.address?.country_code?.toLowerCase();
   if (countryCode && countryCode !== 'sg') return false;
 
-  // Reject broad country-level hits that would drop a guessed pin in the middle of Singapore.
+  // Reject country/city-state level hits ("Singapore") regardless of OSM class/type so we never drop a guessed pin.
   if (hit.addresstype === 'country' || hit.type === 'country') return false;
+  if (typeof hit.display_name === 'string' && normalizeText(hit.display_name) === 'singapore') {
+    return false;
+  }
   if (
-    hit.class === 'boundary' &&
-    hit.type === 'administrative' &&
-    typeof hit.display_name === 'string' &&
-    normalizeText(hit.display_name) === 'singapore'
+    typeof hit.name === 'string' &&
+    normalizeText(hit.name) === 'singapore' &&
+    (hit.addresstype === 'city' || hit.type === 'city' || hit.type === 'administrative')
   ) {
     return false;
   }
@@ -817,68 +892,88 @@ function isAcceptableNominatimHit(hit) {
 async function queryNominatim(query, { fetcher, timeoutMs, minIntervalMs, bypassCache }) {
   const cacheKey = normalizeText(query);
   const cache = getCacheForFetcher(fetcher);
-  if (!bypassCache && cache.has(cacheKey)) {
-    return cache.get(cacheKey);
+  const inFlight = getInFlightForFetcher(fetcher);
+  if (!bypassCache) {
+    if (cache.has(cacheKey)) return cache.get(cacheKey);
+    if (inFlight.has(cacheKey)) return inFlight.get(cacheKey);
   }
 
-  const effectiveInterval =
-    minIntervalMs !== undefined
-      ? minIntervalMs
-      : fetcher === globalThis.fetch
-        ? DEFAULT_RATE_LIMIT_MS
-        : 0;
+  const runLookup = async () => {
+    const effectiveInterval =
+      minIntervalMs !== undefined
+        ? minIntervalMs
+        : fetcher === globalThis.fetch
+          ? DEFAULT_RATE_LIMIT_MS
+          : 0;
 
-  await waitForRateLimit(effectiveInterval);
+    await waitForRateLimit(effectiveInterval);
 
-  const searchText = /\bsingapore\b/i.test(query) ? query : `${query}, Singapore`;
-  const url = new URL(NOMINATIM_ENDPOINT);
-  url.searchParams.set('format', 'jsonv2');
-  url.searchParams.set('countrycodes', 'sg');
-  url.searchParams.set(
-    'viewbox',
-    `${SINGAPORE_BOUNDS.minLon},${SINGAPORE_BOUNDS.minLat},${SINGAPORE_BOUNDS.maxLon},${SINGAPORE_BOUNDS.maxLat}`,
-  );
-  url.searchParams.set('bounded', '1');
-  url.searchParams.set('addressdetails', '1');
-  url.searchParams.set('limit', '3');
-  url.searchParams.set('q', searchText);
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs ?? DEFAULT_TIMEOUT_MS);
-
-  try {
-    const response = await fetcher(url.toString(), {
-      method: 'GET',
-      headers: {
-        'User-Agent': NOMINATIM_USER_AGENT,
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-    });
-
-    if (!response || !response.ok) {
-      return { ok: false, unavailable: true, hit: null };
+    if (!bypassCache && cache.has(cacheKey)) {
+      return cache.get(cacheKey);
     }
 
-    const payload = await response.json();
-    const hits = Array.isArray(payload) ? payload : [];
-    const hit = hits.find(isAcceptableNominatimHit) ?? null;
-    const outcome = { ok: true, unavailable: false, hit };
+    const searchText = /\bsingapore\b/i.test(query) ? query : `${query}, Singapore`;
+    const url = new URL(NOMINATIM_ENDPOINT);
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('countrycodes', 'sg');
+    url.searchParams.set(
+      'viewbox',
+      `${SINGAPORE_BOUNDS.minLon},${SINGAPORE_BOUNDS.minLat},${SINGAPORE_BOUNDS.maxLon},${SINGAPORE_BOUNDS.maxLat}`,
+    );
+    url.searchParams.set('bounded', '1');
+    url.searchParams.set('addressdetails', '1');
+    url.searchParams.set('limit', '3');
+    url.searchParams.set('q', searchText);
 
-    if (!bypassCache) {
-      if (cache.size >= MAX_CACHE_ENTRIES) {
-        const oldestKey = cache.keys().next().value;
-        if (oldestKey !== undefined) cache.delete(oldestKey);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs ?? DEFAULT_TIMEOUT_MS);
+
+    try {
+      const response = await fetcher(url.toString(), {
+        method: 'GET',
+        headers: {
+          'User-Agent': NOMINATIM_USER_AGENT,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+
+      if (!response || !response.ok) {
+        return { ok: false, unavailable: true, hit: null };
       }
-      cache.set(cacheKey, outcome);
-    }
 
-    return outcome;
-  } catch {
-    return { ok: false, unavailable: true, hit: null };
-  } finally {
-    clearTimeout(timer);
+      const payload = await response.json();
+      const hits = Array.isArray(payload) ? payload : [];
+      const hit = hits.find(isAcceptableNominatimHit) ?? null;
+      const outcome = { ok: true, unavailable: false, hit };
+
+      if (!bypassCache) {
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey !== undefined) cache.delete(oldestKey);
+        }
+        cache.set(cacheKey, outcome);
+      }
+
+      return outcome;
+    } catch {
+      return { ok: false, unavailable: true, hit: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  if (bypassCache) {
+    return runLookup();
   }
+
+  const pending = runLookup().finally(() => {
+    if (inFlight.get(cacheKey) === pending) {
+      inFlight.delete(cacheKey);
+    }
+  });
+  inFlight.set(cacheKey, pending);
+  return pending;
 }
 
 function buildAreaRecord(area, report = null) {

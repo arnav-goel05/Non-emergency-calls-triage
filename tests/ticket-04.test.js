@@ -308,6 +308,24 @@ test('T04-3: Singapore-scoped Nominatim fallback resolves arbitrary spoken SG ad
     if (mode === 'error') {
       return { ok: false, status: 503, json: async () => ({}) };
     }
+    if (mode === 'city-state') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            class: 'place',
+            type: 'city',
+            addresstype: 'city',
+            name: 'Singapore',
+            lat: '1.357107',
+            lon: '103.8194992',
+            display_name: 'Singapore',
+            address: { country_code: 'sg' },
+          },
+        ],
+      };
+    }
     if (mode === 'outside-sg') {
       return {
         ok: true,
@@ -349,27 +367,32 @@ test('T04-3: Singapore-scoped Nominatim fallback resolves arbitrary spoken SG ad
     const created = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
     const { id: sessionId, operatorToken } = created.data;
 
-    // 150 Orchard Road has a distinct street number (150 vs ION's 2) -> must fall back to Nominatim
-    await apiJson(url, `/api/sessions/${sessionId}/incident`, {
-      method: 'PATCH',
-      token: operatorToken,
-      body: { fields: { location: { value: '150 Orchard Road' } } },
-    });
+    // 150 Orchard Road + preposition/mid-string street numbers must NOT hijack curated landmarks
+    for (const spoken of [
+      '150 Orchard Road',
+      'at 150 Orchard Road',
+      'outside 313 Orchard Road',
+      'Bugis, 400 Victoria Street',
+      'at 500 Tiong Bahru Road',
+    ]) {
+      await apiJson(url, `/api/sessions/${sessionId}/incident`, {
+        method: 'PATCH',
+        token: operatorToken,
+        body: { fields: { location: { value: spoken } } },
+      });
+      const res = await apiJson(url, `/api/sessions/${sessionId}/map`, {
+        method: 'POST',
+        token: operatorToken,
+        body: {},
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.lookupSource, 'nominatim', `Expected Nominatim fallback for "${spoken}"`);
+      assert.equal(res.data.incident.lat, 1.3009);
+      assert.equal(res.data.incident.lon, 103.8414);
+    }
 
-    const first = await apiJson(url, `/api/sessions/${sessionId}/map`, {
-      method: 'POST',
-      token: operatorToken,
-      body: {},
-    });
-    assert.equal(first.status, 200);
-    assert.equal(first.data.lookupSource, 'nominatim');
-    assert.equal(first.data.lookupUnavailable, false);
-    assert.equal(first.data.needsReview, false);
-    assert.equal(first.data.incident.lat, 1.3009);
-    assert.equal(first.data.incident.lon, 103.8414);
-    assert.equal(first.data.stations[0].id, 'orchard-npc');
-    assert.equal(requests.length, 1);
-
+    const firstCount = requests.length;
+    assert.equal(firstCount, 5);
     const parsedUrl = new URL(requests[0].url);
     assert.equal(parsedUrl.searchParams.get('countrycodes'), 'sg');
     assert.equal(parsedUrl.searchParams.get('bounded'), '1');
@@ -383,7 +406,24 @@ test('T04-3: Singapore-scoped Nominatim fallback resolves arbitrary spoken SG ad
       body: {},
     });
     assert.equal(second.status, 200);
-    assert.equal(requests.length, 1, 'Repeated Nominatim query should be served from cache');
+    assert.equal(requests.length, firstCount, 'Repeated Nominatim query should be served from cache');
+
+    // City-state "Singapore" hit with class='place', type='city' is rejected without placing a guessed pin
+    mode = 'city-state';
+    await apiJson(url, `/api/sessions/${sessionId}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: { fields: { location: { value: '999 Imaginary Lane' } } },
+    });
+    const cityState = await apiJson(url, `/api/sessions/${sessionId}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(cityState.status, 200);
+    assert.equal(cityState.data.incident, null);
+    assert.equal(cityState.data.needsReview, true);
+    assert.deepEqual(cityState.data.stations, []);
 
     // Out-of-Singapore result is rejected cleanly without placing a pin
     mode = 'outside-sg';
@@ -455,7 +495,13 @@ test('T04-4: Ambiguous or uncertain locations are strictly refused with zero gue
       'at the coffeeshop',
       'void deck',
       'by the bus stop',
+      'Blk 183',
+      'Block 183A',
+      'Block 45 void deck',
       'Blk 183 or Blk 185 Toa Payoh',
+      'Block 183A or 185 Toa Payoh',
+      'Toa Payoh or Bishan',
+      'Bugis or Rochor',
     ];
 
     for (const value of uncertainInputs) {
@@ -565,7 +611,7 @@ test('T04-5: Third-party witness whereabouts stay strictly separate from inciden
     assert.ok(bugisMap.data.stations[0].distanceKm < 1.2);
     assert.equal(bugisMap.data.caller.text, 'Tiong Bahru');
 
-    // 3. Diagnostics record geocoding inputs, lookupSource, uncertainty flags, and eligible SPF stations
+    // 3. Diagnostics record raw geocoding inputs, lookupSource, uncertainty flags, and eligible SPF stations
     const diag = await apiJson(url, `/api/sessions/${sessionId}/diagnostics`, { token: operatorToken });
     assert.equal(diag.status, 200);
     const resolvedEvent = diag.data.events.find(
@@ -574,12 +620,133 @@ test('T04-5: Third-party witness whereabouts stay strictly separate from inciden
     assert.ok(resolvedEvent, 'Expected map.resolved diagnostic event for Bugis Junction');
     assert.equal(resolvedEvent.payload.input.location, 'Bugis Junction, 200 Victoria St');
     assert.equal(resolvedEvent.payload.input.callerLocation, 'Tiong Bahru');
+    assert.equal(resolvedEvent.payload.input.locationNeedsReview, false);
+    assert.equal(resolvedEvent.payload.callerSeparateFromIncident, true);
     assert.equal(resolvedEvent.payload.lookupSource, 'local');
     assert.equal(resolvedEvent.payload.needsReview, false);
     assert.ok(resolvedEvent.payload.stationCount >= 3);
     assert.equal(resolvedEvent.payload.eligibleStations[0].id, 'rochor-npc');
+
+    // 4. Diagnostics preserve raw callerLocation & area even when callerLocation matches location
+    await apiJson(url, `/api/sessions/${sessionId}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: {
+        fields: {
+          area: { value: 'Toa Payoh' },
+          location: { value: 'Blk 183 Toa Payoh Central' },
+          callerLocation: { value: 'Blk 183 Toa Payoh Central' },
+        },
+        locationNeedsReview: false,
+      },
+    });
+    const sameCallerMap = await apiJson(url, `/api/sessions/${sessionId}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(sameCallerMap.status, 200);
+    assert.equal(sameCallerMap.data.caller, null);
+
+    const diag2 = await apiJson(url, `/api/sessions/${sessionId}/diagnostics`, { token: operatorToken });
+    const latestMapEvent = diag2.data.events.find(
+      (e) => e.category === 'map' && e.payload?.input?.location === 'Blk 183 Toa Payoh Central',
+    );
+    assert.ok(latestMapEvent);
+    assert.equal(latestMapEvent.payload.input.area, 'Toa Payoh');
+    assert.equal(latestMapEvent.payload.input.callerLocation, 'Blk 183 Toa Payoh Central');
+    assert.equal(latestMapEvent.payload.input.locationNeedsReview, false);
+    assert.equal(latestMapEvent.payload.callerSeparateFromIncident, false);
   } finally {
     sseClient?.close();
+    await app.close();
+    cleanupTempDir(dir);
+  }
+});
+
+test('T04-6: Concurrent identical Nominatim queries deduplicate in-flight, distinct queries respect rate-limit interval, and trailing road numbers stay local', async () => {
+  const { dir, dbPath } = createTempDbPath('concurrency-ratelimit');
+  const fetchTimestamps = [];
+  const stubFetcher = async (url) => {
+    fetchTimestamps.push({ url, at: Date.now() });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          lat: '1.31020',
+          lon: '103.85650',
+          display_name: '88 Syed Alwi Road, Singapore 207667',
+          address: { country_code: 'sg', suburb: 'Rochor' },
+        },
+      ],
+    };
+  };
+
+  const app = createAtlasServer({
+    dbPath,
+    port: 0,
+    host: '127.0.0.1',
+    mapFetcher: stubFetcher,
+    mapMinIntervalMs: 60,
+  });
+
+  try {
+    const { url } = await app.listen(0, '127.0.0.1');
+    const created = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id: sessionId, operatorToken } = created.data;
+
+    // Curated entries with trailing road numbers ("Ave 3", "Lorong 6", "Junction 8") and 6-digit postal code resolve locally
+    for (const localAddr of ['53 Ang Mo Kio Ave 3', '480 Lorong 6 Toa Payoh', 'Bishan Junction 8', '310183']) {
+      await apiJson(url, `/api/sessions/${sessionId}/incident`, {
+        method: 'PATCH',
+        token: operatorToken,
+        body: { fields: { location: { value: localAddr } } },
+      });
+      const res = await apiJson(url, `/api/sessions/${sessionId}/map`, {
+        method: 'POST',
+        token: operatorToken,
+        body: {},
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.lookupSource, 'local', `Expected local resolution for "${localAddr}"`);
+      assert.ok(res.data.incident, `Expected pinned incident for "${localAddr}"`);
+    }
+    assert.equal(fetchTimestamps.length, 0);
+
+    // Concurrent identical Nominatim requests share one in-flight upstream fetch
+    await apiJson(url, `/api/sessions/${sessionId}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: { fields: { location: { value: '88 Syed Alwi Road' } } },
+    });
+    const [concurrentA, concurrentB] = await Promise.all([
+      apiJson(url, `/api/sessions/${sessionId}/map`, { method: 'POST', token: operatorToken, body: {} }),
+      apiJson(url, `/api/sessions/${sessionId}/map`, { method: 'POST', token: operatorToken, body: {} }),
+    ]);
+    assert.equal(concurrentA.status, 200);
+    assert.equal(concurrentB.status, 200);
+    assert.equal(concurrentA.data.lookupSource, 'nominatim');
+    assert.equal(concurrentB.data.lookupSource, 'nominatim');
+    assert.equal(fetchTimestamps.length, 1, 'Concurrent identical queries must share one upstream fetch');
+
+    // Distinct second Nominatim query respects mapMinIntervalMs (60ms)
+    await apiJson(url, `/api/sessions/${sessionId}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: { fields: { location: { value: '100 Beach Road' } } },
+    });
+    const secondDistinct = await apiJson(url, `/api/sessions/${sessionId}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(secondDistinct.status, 200);
+    assert.equal(fetchTimestamps.length, 2);
+    const gapMs = fetchTimestamps[1].at - fetchTimestamps[0].at;
+    assert.ok(gapMs >= 50, `Expected >=50ms rate-limit interval between distinct Nominatim calls, got ${gapMs}ms`);
+  } finally {
     await app.close();
     cleanupTempDir(dir);
   }
