@@ -1036,3 +1036,211 @@ test('T03-5: Extracted facts, descriptions, stated feeling, acoustic cue, locati
     }
   }
 });
+
+test('T03-6: Extraction <-> sg-geocoder integration, /voice-text attribution, 409 closed/ended /voice-cue guard, and voice-level multi-burst/masked-noise regressions', async () => {
+  const { dir, dbPath } = createTempDbPath('integration');
+  const fakeGemini = createFakeGeminiServer();
+  const geminiWsUrl = await fakeGemini.listen();
+  const app = createAtlasServer({
+    dbPath,
+    port: 0,
+    host: '127.0.0.1',
+    logJson: false,
+    geminiWsUrl,
+    geminiApiKey: 'test-key-t03',
+  });
+
+  let browser;
+  try {
+    const { url } = await app.listen(0, '127.0.0.1');
+    const created = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    assert.equal(created.status, 201);
+    const { id, operatorToken, callerToken } = created.data;
+
+    browser = openBrowserVoiceWs(url, id, callerToken);
+    await browser.openPromise;
+    const geminiConn = await fakeGemini.waitForConnection(0);
+    await geminiConn.waitForMessage((m) => Boolean(m.setup));
+    geminiConn.sendJson({ setupComplete: {} });
+    await browser.waitForMessage((m) => m.type === 'ready');
+
+    // (a1) Ambiguous location "Blk 183 or Blk 185 Toa Payoh Central" with locationUncertain: null
+    // must be accepted (null treated as omitted), flagged uncertain by sg-geocoder's isUncertainLocationText,
+    // and refused by POST /api/sessions/:id/map with zero guessed pin.
+    geminiConn.sendJson({
+      serverContent: {
+        inputTranscription: { text: 'It is at Blk 183 or Blk 185 Toa Payoh Central.' },
+      },
+    });
+    geminiConn.sendJson({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'int_1',
+            name: 'update_incident_facts',
+            args: {
+              incidentLocation: 'Blk 183 or Blk 185 Toa Payoh Central',
+              locationUncertain: null,
+            },
+          },
+        ],
+      },
+    });
+    const resp1 = await geminiConn.waitForMessage(
+      (m) => m.toolResponse?.functionResponses?.[0]?.id === 'int_1',
+    );
+    assert.equal(resp1.toolResponse.functionResponses[0].response.output.ok, true);
+
+    const uncertainSnap = await apiJson(url, `/api/sessions/${id}`, { token: operatorToken });
+    assert.equal(uncertainSnap.data.incident.locationNeedsReview, true);
+    assert.equal(uncertainSnap.data.incident.fields.location.uncertain, true);
+    assert.equal(typeof uncertainSnap.data.incident.fields.location.source.createdAt, 'number');
+
+    const mapUncertain = await apiJson(url, `/api/sessions/${id}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(mapUncertain.status, 200);
+    assert.equal(mapUncertain.data.needsReview, true);
+    assert.equal(mapUncertain.data.incident, null);
+    assert.deepEqual(mapUncertain.data.stations, []);
+
+    // (b) POST /voice-text -> Gemini toolCall must attribute source.messageId & source.createdAt
+    // to that exact /voice-text caller turn, and POST /map must resolve pin + verified SPF NPCs + separate caller.
+    const voiceTextRes = await apiJson(url, `/api/sessions/${id}/voice-text`, {
+      method: 'POST',
+      token: callerToken,
+      body: { text: 'Confirmed it is Blk 183 Toa Payoh Central #08-142. I am calling from Blk 184 Toa Payoh Central.' },
+    });
+    assert.equal(voiceTextRes.status, 201);
+    const voiceTextMsgId = voiceTextRes.data.message.id;
+    const voiceTextCreatedAt = voiceTextRes.data.message.createdAt;
+
+    await geminiConn.waitForMessage(
+      (m) => m.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('Blk 183 Toa Payoh Central #08-142'),
+    );
+
+    geminiConn.sendJson({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'int_2',
+            name: 'update_incident_facts',
+            args: {
+              incidentLocation: 'Blk 183 Toa Payoh Central',
+              unitOrLandmark: '#08-142',
+              callerLocation: 'Blk 184 Toa Payoh Central',
+              locationUncertain: false,
+            },
+          },
+        ],
+      },
+    });
+    const resp2 = await geminiConn.waitForMessage(
+      (m) => m.toolResponse?.functionResponses?.[0]?.id === 'int_2',
+    );
+    assert.equal(resp2.toolResponse.functionResponses[0].response.output.ok, true);
+
+    const clarifiedSnap = await apiJson(url, `/api/sessions/${id}`, { token: operatorToken });
+    assert.equal(clarifiedSnap.data.incident.locationNeedsReview, false);
+    assert.equal(clarifiedSnap.data.incident.fields.location.source.messageId, voiceTextMsgId);
+    assert.equal(clarifiedSnap.data.incident.fields.location.source.createdAt, voiceTextCreatedAt);
+
+    const mapClarified = await apiJson(url, `/api/sessions/${id}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(mapClarified.status, 200);
+    assert.equal(mapClarified.data.needsReview, false);
+    assert.ok(mapClarified.data.incident, 'Clarified Blk 183 Toa Payoh Central must pin cleanly');
+    assert.equal(mapClarified.data.incident.unit, '#08-142');
+    assert.equal(mapClarified.data.reported.source.messageId, voiceTextMsgId);
+    assert.equal(mapClarified.data.reported.source.createdAt, voiceTextCreatedAt);
+    assert.equal(mapClarified.data.caller.text, 'Blk 184 Toa Payoh Central');
+    assert.equal(mapClarified.data.caller.separateFromIncident, true);
+    assert.ok(mapClarified.data.stations.length >= 3);
+    assert.match(mapClarified.data.stations[0].name, /Toa Payoh/i);
+
+    // (c) Closed/ended session guard (409) on POST /api/sessions/:id/voice-cue
+    browser.sendJson({ type: 'end' });
+    await browser.waitForMessage((m) => m.type === 'ended');
+
+    const cueAfterHangup = await apiJson(url, `/api/sessions/${id}/voice-cue`, {
+      method: 'POST',
+      token: callerToken,
+      body: { voiceCue: 'quieter', voiceLevelDropDb: 12 },
+    });
+    assert.equal(cueAfterHangup.status, 409);
+
+    // Also test incidentClosed: true on a fresh session without hang-up
+    const createdClosed = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const closePatch = await apiJson(url, `/api/sessions/${createdClosed.data.id}/incident`, {
+      method: 'PATCH',
+      token: createdClosed.data.operatorToken,
+      body: { incidentClosed: true },
+    });
+    assert.equal(closePatch.status, 200);
+    const cueAfterClose = await apiJson(url, `/api/sessions/${createdClosed.data.id}/voice-cue`, {
+      method: 'POST',
+      token: createdClosed.data.callerToken,
+      body: { voiceCue: 'quieter', voiceLevelDropDb: 12 },
+    });
+    assert.equal(cueAfterClose.status, 409);
+
+    // Verify neither rejected call mutated distress
+    const closedSnap = await apiJson(url, `/api/sessions/${createdClosed.data.id}`, {
+      token: createdClosed.data.operatorToken,
+    });
+    assert.equal(closedSnap.data.distress.observation, null);
+
+    // (d) voice-level.js regressions: masked noise filtering, multi-burst turn isolation, and setMuted
+    // 1. Masked frames in noise window must NOT pollute noiseFloor (filtered out -> insufficient clean noise frames -> undefined)
+    const maskedNoiseFrames = [];
+    for (let t = 0; t < 450; t += 40) {
+      maskedNoiseFrames.push({ at: t, dB: -20, clipped: false, masked: true });
+    }
+    for (let t = 450; t <= 1200; t += 40) {
+      maskedNoiseFrames.push({ at: t, dB: t % 80 === 0 ? -10 : -18, clipped: false, masked: false });
+    }
+    assert.equal(measureSpeech(maskedNoiseFrames, 450, 1200), undefined);
+
+    // 2. Multi-burst Turn 1 (mid-sentence pause creates 2 bursts) must NOT leak burst 1 into Turn 2
+    const emitted = [];
+    const meter = createVoiceLevelMeter({ onCue: (c) => emitted.push(c) });
+    // Ambient noise before burst 1A
+    for (let t = 0; t < 500; t += 40) meter.observeRms(0.0003, { at: t });
+    // Turn 1 Burst A (loud)
+    let idx = 0;
+    for (let t = 500; t <= 1200; t += 40, idx += 1) {
+      meter.observeRms([0.08, 0.16, 0.30][idx % 3], { at: t });
+    }
+    // Mid-sentence pause (>= 400ms) -> commits Burst A into completedIntervals
+    for (let t = 1240; t < 1800; t += 40) meter.observeRms(0.0003, { at: t });
+    // Turn 1 Burst B (also loud)
+    idx = 0;
+    for (let t = 1800; t <= 2500; t += 40, idx += 1) {
+      meter.observeRms([0.08, 0.16, 0.30][idx % 3], { at: t });
+    }
+    // End of Turn 1 pause -> commits Burst B into completedIntervals
+    for (let t = 2540; t < 3100; t += 40) meter.observeRms(0.0003, { at: t });
+    assert.equal(meter.completeTurn({ transcript: 'He is outside my door right now', messageId: 't1' }), null);
+
+    // Turn 2 has NO speech frames (silence only) — must return null (MUST NOT pop stale Burst A!)
+    for (let t = 3140; t < 3600; t += 40) meter.observeRms(0.0003, { at: t });
+    assert.equal(meter.completeTurn({ transcript: 'silent second turn check', messageId: 't2' }), null);
+    assert.equal(emitted.length, 0);
+
+    // 3. setMuted(true) pauses frame ingestion & resets state
+    meter.setMuted(true);
+    for (let t = 3640; t < 4800; t += 40) meter.observeRms(0.2, { at: t });
+    assert.equal(meter.completeTurn({ transcript: 'muted audio should be ignored', messageId: 't3' }), null);
+    meter.close();
+  } finally {
+    await browser?.close();
+    await app.close();
+    await fakeGemini.close();
+    cleanupTempDir(dir);
+  }
+});

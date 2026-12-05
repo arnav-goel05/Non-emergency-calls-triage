@@ -257,6 +257,9 @@ export function createVoiceClient({
         },
       });
       voiceLevelMeter.attach(mediaStream);
+      if (muted) {
+        voiceLevelMeter.setMuted(true);
+      }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       captureCtx = new AudioCtx();
@@ -436,7 +439,7 @@ export function createVoiceClient({
 
   function setMuted(nextMuted) {
     muted = Boolean(nextMuted);
-    voiceLevelMeter?.reset();
+    voiceLevelMeter?.setMuted(muted);
     if (workletNode) {
       try {
         workletNode.port.postMessage({ type: 'mute', muted });

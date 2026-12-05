@@ -694,6 +694,9 @@ export function createSessionService({ db, observability, sse }) {
     if (!row) {
       return { ok: false, status: 404, error: 'Session not found.' };
     }
+    if (row.incident_closed || row.voice_hung_up) {
+      return { ok: false, status: 409, error: 'Voice session is closed or has ended.' };
+    }
 
     const currentIncident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
     const currentDistress = safeParseJson(row.distress_json, createDefaultDistressState());

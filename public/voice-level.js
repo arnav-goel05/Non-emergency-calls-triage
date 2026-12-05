@@ -31,7 +31,7 @@ export function rmsToDb(rms) {
 
 export function measureSpeech(frames, start, end) {
   const window = frames.filter(({ at }) => at >= start && at <= end);
-  const noise = frames.filter(({ at }) => at < start && at >= start - NOISE_WINDOW_MS);
+  const noise = frames.filter(({ at, masked }) => !masked && at < start && at >= start - NOISE_WINDOW_MS);
   if (noise.length < 5 || window.length < 12 || window.some(({ clipped }) => clipped)) return;
   if (window[0].at - start > 120 || end - window.at(-1).at > 120) return;
   if (window.some(({ at }, i) => i > 0 && at - window[i - 1].at > 150)) return;
@@ -70,10 +70,15 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
     : null;
 
   let context = null;
+  let sourceNode = null;
+  let highpassNode = null;
+  let lowpassNode = null;
+  let analyserNode = null;
   let interval;
   let previous;
   let turn;
   let assistantSpeaking = false;
+  let muted = false;
   let closed = false;
   const frames = [];
   const candidates = new Map();
@@ -164,20 +169,20 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
     try {
       context = new AudioContextCtor();
       void context.resume().catch(() => {});
-      const source = context.createMediaStreamSource(stream);
-      const highpass = context.createBiquadFilter();
-      highpass.type = 'highpass';
-      highpass.frequency.value = 100;
-      const lowpass = context.createBiquadFilter();
-      lowpass.type = 'lowpass';
-      lowpass.frequency.value = 4_000;
-      const analyser = context.createAnalyser();
-      const samples = new Float32Array(analyser.fftSize);
-      source.connect(highpass).connect(lowpass).connect(analyser);
+      sourceNode = context.createMediaStreamSource(stream);
+      highpassNode = context.createBiquadFilter();
+      highpassNode.type = 'highpass';
+      highpassNode.frequency.value = 100;
+      lowpassNode = context.createBiquadFilter();
+      lowpassNode.type = 'lowpass';
+      lowpassNode.frequency.value = 4_000;
+      analyserNode = context.createAnalyser();
+      const samples = new Float32Array(analyserNode.fftSize);
+      sourceNode.connect(highpassNode).connect(lowpassNode).connect(analyserNode);
       interval = setInterval(() => {
-        if (!context || context.state !== 'running') return;
+        if (!context || context.state !== 'running' || muted) return;
         const at = performance.now();
-        analyser.getFloatTimeDomainData(samples);
+        analyserNode.getFloatTimeDomainData(samples);
         const masked = isOperatorOutputPlaying();
         const level = frameLevel(samples);
         pushFrame({ at, masked, ...level });
@@ -190,7 +195,7 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
   }
 
   function observeRms(rms, { clipped = false, masked, at = performance.now() } = {}) {
-    if (closed || typeof rms !== 'number' || !Number.isFinite(rms)) return;
+    if (closed || muted || typeof rms !== 'number' || !Number.isFinite(rms)) return;
     const isMasked = masked !== undefined ? Boolean(masked) : isOperatorOutputPlaying();
     pushFrame({
       at,
@@ -198,6 +203,11 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
       clipped: Boolean(clipped || rms >= 0.97),
       masked: isMasked,
     });
+  }
+
+  function setMuted(nextMuted) {
+    muted = Boolean(nextMuted);
+    reset();
   }
 
   function setAssistantSpeaking(speaking) {
@@ -271,22 +281,34 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
 
   function completeTurn({ transcript, messageId = null, start = null, end = null, assistantOverlapped = false } = {}) {
     if (Number.isFinite(start) && Number.isFinite(end)) {
+      completedIntervals.length = 0;
+      speechBurstStart = null;
+      speechLastActiveAt = null;
+      burstMasked = false;
+      activeStreak = 0;
       const dropDb = completeInterval(start, end, transcript, assistantOverlapped, messageId);
       return dropDb !== undefined ? { voiceCue: 'quieter', voiceLevelDropDb: dropDb, messageId } : null;
     }
 
-    let intervalToUse = completedIntervals.pop() ?? null;
-    if (!intervalToUse && speechBurstStart !== null && speechLastActiveAt !== null) {
+    let intervalToUse = null;
+    if (speechBurstStart !== null && speechLastActiveAt !== null) {
       const s = speechBurstStart;
       const e = speechLastActiveAt;
       const overlapped = burstMasked;
-      speechBurstStart = null;
-      speechLastActiveAt = null;
-      burstMasked = false;
       if (e - s >= MIN_SPEECH_DURATION_MS && e - s <= LONGEST_TURN_MS) {
         intervalToUse = { start: s, end: e, overlapped };
       }
     }
+    if (!intervalToUse && completedIntervals.length > 0) {
+      intervalToUse = completedIntervals.at(-1);
+    }
+
+    // Clear all accumulated bursts for this turn so earlier pauses never leak into the next turn.
+    completedIntervals.length = 0;
+    speechBurstStart = null;
+    speechLastActiveAt = null;
+    burstMasked = false;
+    activeStreak = 0;
 
     if (!intervalToUse) {
       previous = undefined;
@@ -324,6 +346,18 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
       clearInterval(interval);
       interval = undefined;
     }
+    for (const node of [sourceNode, highpassNode, lowpassNode, analyserNode]) {
+      if (!node) continue;
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect errors on already-torn-down audio nodes.
+      }
+    }
+    sourceNode = null;
+    highpassNode = null;
+    lowpassNode = null;
+    analyserNode = null;
     reset();
     if (context) {
       const ctx = context;
@@ -335,6 +369,7 @@ export function createVoiceLevelMeter(operatorAudioOrOptions = null) {
   return {
     attach,
     observeRms,
+    setMuted,
     setAssistantSpeaking,
     speechStarted,
     speechStopped,

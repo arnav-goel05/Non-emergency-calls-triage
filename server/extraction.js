@@ -1,6 +1,8 @@
 // Deterministic structured fact extraction, validation, and state projection
 // for Atlas on Gemini 4 Live (Singapore Police Force intake demo).
 
+import { isUncertainLocationText } from './sg-geocoder.js';
+
 export const VALID_INCIDENT_CATEGORIES = Object.freeze([
   'active-threat',
   'property-crime',
@@ -156,8 +158,6 @@ const COLOR_ALIASES = Object.freeze({
 
 const SAFE_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9\s\-/'.,&()]{0,63}$/;
 const SAFE_COLOR_LABEL_RE = /^[a-z][a-z\s-]{0,30}[a-z]$/;
-const UNCERTAIN_LOCATION_RE =
-  /\b(?:not\s+sure|unsure|don'?t\s+know|no\s+idea|maybe|might\s+be|somewhere|around\s+here|forgot\s+the\s+(?:block|blk|street|road|address)|can'?t\s+remember)\b/i;
 
 export const EXTRACTION_TOOL_DECLARATIONS = Object.freeze([
   {
@@ -429,6 +429,9 @@ function buildAuthoritativeSource(sourceTurn, fallbackQuote = null) {
   const occurredAtCandidate = turn.occurredAt ?? turn.createdAt ?? null;
   const occurredAt =
     Number.isSafeInteger(occurredAtCandidate) && occurredAtCandidate >= 0 ? occurredAtCandidate : null;
+  const createdAtCandidate = turn.createdAt ?? occurredAt ?? null;
+  const createdAt =
+    Number.isSafeInteger(createdAtCandidate) && createdAtCandidate >= 0 ? createdAtCandidate : null;
   const seq = Number.isSafeInteger(turn.seq) && turn.seq >= 0 ? turn.seq : null;
   const turnText = sanitizeText(turn.text ?? turn.quote, 240);
   const quote = sanitizeText(fallbackQuote, 240) ?? turnText ?? null;
@@ -436,6 +439,7 @@ function buildAuthoritativeSource(sourceTurn, fallbackQuote = null) {
   return {
     messageId,
     occurredAt,
+    createdAt,
     ...(seq !== null ? { seq } : {}),
     quote,
   };
@@ -507,6 +511,7 @@ function applyUpdateIncidentFacts(next, rawArgs, sourceTurn) {
 
   if (
     rawArgs.locationUncertain !== undefined &&
+    rawArgs.locationUncertain !== null &&
     typeof rawArgs.locationUncertain !== 'boolean'
   ) {
     return { ok: false, error: 'locationUncertain must be a boolean.' };
@@ -608,7 +613,7 @@ function applyUpdateIncidentFacts(next, rawArgs, sourceTurn) {
 
   if (incidentLocation.provided) {
     const prevLocation = next.fields.location?.value ?? null;
-    const textLooksUncertain = UNCERTAIN_LOCATION_RE.test(incidentLocation.value);
+    const textLooksUncertain = isUncertainLocationText(incidentLocation.value);
     const isUncertain = rawArgs.locationUncertain === true || textLooksUncertain;
 
     next.fields.location = {
