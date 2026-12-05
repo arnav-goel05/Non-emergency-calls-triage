@@ -514,6 +514,8 @@ dialog input { width: 100%; margin: 12px 0; }
   .outfit-figure { padding-block: 0; }
 }
 @media (max-width: 759px) {
+  .studio { grid-template-columns: auto 1fr auto; }
+  .views { justify-self: center; }
   .operator { --case-columns: minmax(0, 1fr); }
   .case-grid { grid-template-rows: minmax(245px, 38vh) auto auto; grid-template-areas: "map" "details" "transcript"; }
   .incident-column { grid-template-rows: minmax(min-content, max-content) auto auto auto; }
@@ -523,20 +525,26 @@ dialog input { width: 100%; margin: 12px 0; }
   .turns { overflow: visible; }
 }
 @media (max-width: 599px) {
-  .studio { min-height: 52px; gap: 5px; }
-  .brand { font-size: 21px; gap: 3px; }
+  .studio {
+    position: relative;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-auto-rows: auto;
+    min-height: 52px;
+    gap: 6px 8px;
+    padding-block: 6px;
+  }
+  .brand { grid-column: 1; grid-row: 1; font-size: 21px; gap: 3px; }
   .brand svg { width: 19px; }
-  .views { gap: 2px; }
-  .views button { padding-inline: 12px; font-size: 12px; }
+  .views { grid-column: 1 / -1; grid-row: 2; justify-self: center; gap: 3px; }
+  .views button { padding-inline: 14px; font-size: 12.5px; }
+  .studio-tool { grid-column: 2; grid-row: 1; padding-inline: 10px; font-size: 12px; }
   .turn { grid-template-columns: 2.65rem minmax(0, 1fr); column-gap: 6px; }
   .map-heading { top: 8px; left: 8px; padding-inline: 8px; }
   .location .map-heading h2 { font-size: 13px; }
 }
 @media (max-width: 430px) {
-  .studio { grid-template-columns: 1fr auto; grid-template-rows: auto 1fr; min-height: 91px; gap: 0 8px; padding-top: 4px; }
-  .views { grid-column: 1; grid-row: 2; justify-self: start; gap: 10px; margin-bottom: 4px; }
   .views button { min-height: 44px; }
-  .studio-tool { grid-column: 2; grid-row: 2; min-height: 44px; padding-inline: 8px; }
+  .studio-tool { min-height: 44px; padding-inline: 9px; }
   .feeling { min-height: 178px; }
 }
 @media (pointer: coarse) {

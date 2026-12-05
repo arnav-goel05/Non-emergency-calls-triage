@@ -843,12 +843,32 @@
 
 @media (max-width: 599px) {
   .studio-tools {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 5px;
+  }
+
+  .scenario-launcher {
+    position: static;
   }
 
   .scenario-trigger {
     padding: 5px 10px;
     font-size: 12px;
+  }
+
+  .scenario-menu {
+    top: calc(100% + 6px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: 420px;
+    margin-inline-start: auto;
   }
 
   .cue-card-header-top {
@@ -862,13 +882,10 @@
 }
 
 @media (max-width: 430px) {
-  .studio-tools {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
   .scenario-trigger {
     min-height: 44px;
+    padding: 5px 9px;
+    gap: 5px;
   }
 }
 
