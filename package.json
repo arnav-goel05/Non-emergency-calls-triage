@@ -1,0 +1,16 @@
+{
+  "name": "atlas-gemini-live",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Atlas on Gemini 4 Live — Singapore Police Force intake demo",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "node server/index.js",
+    "start": "node server/index.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node -e \"import('node:fs').then(async ({readdirSync})=>{const {execFileSync}=await import('node:child_process');const files=['server','public','tests'].flatMap(d=>{try{return readdirSync(d).filter(f=>f.endsWith('.js')||f.endsWith('.mjs')).map(f=>d+'/'+f);}catch{return [];}});for(const f of files)execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('Syntax check passed for',files.length,'files.');})\""
+  }
+}

@@ -1,0 +1,419 @@
+import crypto from 'node:crypto';
+
+const VALID_MESSAGE_ROLES = new Set(['caller', 'assistant', 'operator', 'session']);
+const VALID_CHANNELS = new Set(['text', 'voice', 'system']);
+
+function randomHex(bytes) {
+  return crypto.randomBytes(bytes).toString('hex');
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function safeParseJson(text, fallback) {
+  if (!text) return fallback;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+
+export function createDefaultIncidentState() {
+  return {
+    fields: {},
+    descriptions: {
+      caller: {},
+      other: {},
+    },
+    revision: {
+      messageSequence: 0,
+      editSequence: 0,
+    },
+    review: null,
+    locationNeedsReview: false,
+  };
+}
+
+export function createDefaultMapState() {
+  return {
+    region: 'Singapore',
+    caption: 'Singapore · approximate',
+    precision: 'initial',
+    statusText: 'Awaiting incident location from caller.',
+    initialArea: null,
+    clarifiedPin: null,
+    callerLocation: null,
+    stations: [],
+  };
+}
+
+export function createDefaultDistressState() {
+  return {
+    stated: null,
+    observation: null,
+  };
+}
+
+export function createSessionService({ db, observability, sse }) {
+  function formatMessageRow(row) {
+    return {
+      id: row.id,
+      seq: row.seq,
+      role: row.role,
+      channel: row.channel,
+      text: row.text,
+      occurredAt: row.occurred_at,
+      createdAt: row.created_at,
+      meta: safeParseJson(row.meta_json, null),
+    };
+  }
+
+  function formatDispatchRow(row) {
+    return {
+      id: row.id,
+      kind: row.kind,
+      status: row.status,
+      progress: row.progress,
+      station: safeParseJson(row.station_json, null),
+      incidentSnapshot: safeParseJson(row.incident_snapshot_json, null),
+      submittedMessage: row.submitted_message,
+      guidance: safeParseJson(row.guidance_json, null),
+      requestedAt: row.requested_at,
+      arrivesAt: row.arrives_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function buildSnapshot(row, role) {
+    const messages = db.listMessages(row.id).map(formatMessageRow);
+    const dispatchActions = db.listDispatchActions(row.id).map(formatDispatchRow);
+    const latestDispatch = dispatchActions.at(-1) ?? null;
+
+    const snapshot = {
+      id: row.id,
+      caseNumber: 'Incident ' + row.id.slice(0, 6).toUpperCase(),
+      role,
+      title: row.title,
+      scenarioId: row.scenario_id,
+      parentSessionId: row.parent_session_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      serverTime: Date.now(),
+      voiceStartedAt: row.voice_started_at,
+      voiceEndedAt: row.voice_ended_at,
+      voiceHungUp: Boolean(row.voice_hung_up),
+      voiceEpoch: row.voice_epoch,
+      voiceLeaseOpen: Boolean(row.voice_lease_open),
+      voiceRelayId: row.voice_relay_id,
+      incidentClosed: Boolean(row.incident_closed),
+      incident: safeParseJson(row.incident_state_json, createDefaultIncidentState()),
+      priorityAlert: safeParseJson(row.priority_alert_json, null),
+      distress: safeParseJson(row.distress_json, createDefaultDistressState()),
+      map: safeParseJson(row.map_state_json, createDefaultMapState()),
+      messages,
+      dispatchActions,
+      dispatchStatus: latestDispatch
+        ? {
+            id: latestDispatch.id,
+            kind: latestDispatch.kind,
+            status: latestDispatch.status,
+            progress: latestDispatch.progress,
+            arrivesAt: latestDispatch.arrivesAt,
+          }
+        : null,
+    };
+
+    if (role === 'operator') {
+      snapshot.callerToken = row.caller_token;
+    }
+
+    return snapshot;
+  }
+
+  function authenticate(sessionId, token) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+    if (!token) {
+      return { ok: false, status: 401, error: 'Session authorization required.' };
+    }
+    if (safeEqual(token, row.operator_token)) {
+      return { ok: true, role: 'operator', row };
+    }
+    if (safeEqual(token, row.caller_token)) {
+      return { ok: true, role: 'caller', row };
+    }
+    return { ok: false, status: 403, error: 'Invalid session credentials.' };
+  }
+
+  function createSession({ title = 'Active incident', scenarioId = null, parentSessionId = null } = {}) {
+    const now = Date.now();
+    const id = randomHex(12); // 24 hex characters, matching Atlas case/link format
+    const operatorToken = randomHex(32); // 64 hex characters
+    const callerToken = randomHex(32); // 64 hex characters
+
+    const row = db.insertSession({
+      id,
+      operator_token: operatorToken,
+      caller_token: callerToken,
+      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 140) : 'Active incident',
+      scenario_id: typeof scenarioId === 'string' && scenarioId.trim() ? scenarioId.trim().slice(0, 64) : null,
+      parent_session_id: parentSessionId ?? null,
+      created_at: now,
+      updated_at: now,
+      voice_started_at: null,
+      voice_ended_at: null,
+      voice_hung_up: 0,
+      voice_epoch: 0,
+      voice_lease_open: 0,
+      voice_relay_id: null,
+      incident_closed: 0,
+      incident_state_json: JSON.stringify(createDefaultIncidentState()),
+      priority_alert_json: null,
+      distress_json: JSON.stringify(createDefaultDistressState()),
+      map_state_json: JSON.stringify(createDefaultMapState()),
+    });
+
+    observability.emit({
+      sessionId: id,
+      category: 'session',
+      event: parentSessionId ? 'session.fresh_created' : 'session.created',
+      payload: {
+        parentSessionId: parentSessionId ?? null,
+        scenarioId: row.scenario_id,
+      },
+    });
+
+    const snapshot = buildSnapshot(row, 'operator');
+    return {
+      ...snapshot,
+      operatorToken,
+      callerToken,
+    };
+  }
+
+  function createFreshSession(previousSessionId, options = {}) {
+    const previous = db.getSessionRow(previousSessionId);
+    if (!previous) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+
+    const created = createSession({
+      title: options.title || 'Active incident',
+      scenarioId: options.scenarioId ?? null,
+      parentSessionId: previousSessionId,
+    });
+
+    observability.emit({
+      sessionId: previousSessionId,
+      category: 'session',
+      event: 'session.fresh_branched',
+      payload: {
+        nextSessionId: created.id,
+      },
+    });
+
+    return { ok: true, session: created };
+  }
+
+  function getSnapshot(sessionId, role) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) return null;
+    return buildSnapshot(row, role);
+  }
+
+  function listHistory({ limit = 50, includeOperatorTokens = false } = {}) {
+    const clamped = Math.max(1, Math.min(100, Number(limit) || 50));
+    const rows = db.listSessionRows(clamped);
+    return rows.map((row) => ({
+      id: row.id,
+      caseNumber: 'Incident ' + row.id.slice(0, 6).toUpperCase(),
+      title: row.title,
+      scenarioId: row.scenario_id,
+      parentSessionId: row.parent_session_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      incidentClosed: Boolean(row.incident_closed),
+      messageCount: Number(row.message_count) || 0,
+      dispatchCount: Number(row.dispatch_count) || 0,
+      ...(includeOperatorTokens ? { operatorToken: row.operator_token } : {}),
+    }));
+  }
+
+  function addMessage(sessionId, authRole, input = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+
+    const text = typeof input.text === 'string' ? input.text.trim() : '';
+    if (!text) {
+      return { ok: false, status: 400, error: 'Message text is required.' };
+    }
+    if (text.length > 4000) {
+      return { ok: false, status: 400, error: 'Message text exceeds 4000 characters.' };
+    }
+
+    const requestedRole = input.role ?? (authRole === 'caller' ? 'caller' : 'operator');
+    if (!VALID_MESSAGE_ROLES.has(requestedRole)) {
+      return { ok: false, status: 400, error: 'Invalid message role.' };
+    }
+    if (authRole === 'caller' && requestedRole !== 'caller') {
+      return { ok: false, status: 403, error: 'Caller credentials can only submit caller turns.' };
+    }
+
+    const channel = VALID_CHANNELS.has(input.channel) ? input.channel : 'text';
+    const now = Date.now();
+    const occurredAt = Number.isSafeInteger(input.occurredAt) ? input.occurredAt : null;
+    const messageId = 'msg_' + randomHex(8);
+
+    const inserted = db.insertMessage({
+      id: messageId,
+      session_id: sessionId,
+      role: requestedRole,
+      channel,
+      text,
+      occurred_at: occurredAt,
+      created_at: now,
+      meta_json: input.meta ? JSON.stringify(input.meta) : null,
+    });
+
+    const incident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
+    incident.revision = {
+      messageSequence: inserted.seq,
+      editSequence: incident.revision?.editSequence ?? 0,
+    };
+
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      updated_at: now,
+      voice_started_at: row.voice_started_at ?? (channel === 'voice' ? now : row.voice_started_at),
+      incident_state_json: JSON.stringify(incident),
+    });
+
+    const message = formatMessageRow(inserted);
+
+    observability.emit({
+      sessionId,
+      category: 'db',
+      event: 'message.persisted',
+      payload: {
+        messageId: message.id,
+        seq: message.seq,
+        role: message.role,
+        channel: message.channel,
+        textLength: message.text.length,
+      },
+    });
+
+    sse.broadcast(sessionId, 'message', { sessionId, message });
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+
+    return {
+      ok: true,
+      message,
+      snapshot: buildSnapshot(updatedRow, authRole),
+    };
+  }
+
+  function updateIncident(sessionId, patch = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+
+    const now = Date.now();
+    const currentIncident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
+    const currentDistress = safeParseJson(row.distress_json, createDefaultDistressState());
+    const currentMap = safeParseJson(row.map_state_json, createDefaultMapState());
+    let nextPriorityAlert = safeParseJson(row.priority_alert_json, null);
+
+    const nextIncident = {
+      ...currentIncident,
+      fields: patch.fields ? { ...currentIncident.fields, ...patch.fields } : currentIncident.fields,
+      descriptions: patch.descriptions
+        ? {
+            caller: { ...currentIncident.descriptions?.caller, ...(patch.descriptions.caller ?? {}) },
+            other: { ...currentIncident.descriptions?.other, ...(patch.descriptions.other ?? {}) },
+          }
+        : currentIncident.descriptions,
+      review: patch.review !== undefined ? patch.review : currentIncident.review,
+      locationNeedsReview:
+        patch.locationNeedsReview !== undefined
+          ? Boolean(patch.locationNeedsReview)
+          : currentIncident.locationNeedsReview,
+      revision: {
+        messageSequence: currentIncident.revision?.messageSequence ?? 0,
+        editSequence: (currentIncident.revision?.editSequence ?? 0) + 1,
+      },
+    };
+
+    const nextDistress = patch.distress ? { ...currentDistress, ...patch.distress } : currentDistress;
+    const nextMap = patch.map ? { ...currentMap, ...patch.map } : currentMap;
+    if (patch.priorityAlert !== undefined) {
+      nextPriorityAlert = patch.priorityAlert;
+    }
+
+    const nextTitle =
+      typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim().slice(0, 140) : row.title;
+
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      title: nextTitle,
+      scenario_id: patch.scenarioId !== undefined ? patch.scenarioId : row.scenario_id,
+      updated_at: now,
+      incident_closed: patch.incidentClosed !== undefined ? (patch.incidentClosed ? 1 : 0) : row.incident_closed,
+      voice_started_at: patch.voiceStartedAt !== undefined ? patch.voiceStartedAt : row.voice_started_at,
+      voice_ended_at: patch.voiceEndedAt !== undefined ? patch.voiceEndedAt : row.voice_ended_at,
+      voice_hung_up: patch.voiceHungUp !== undefined ? (patch.voiceHungUp ? 1 : 0) : row.voice_hung_up,
+      incident_state_json: JSON.stringify(nextIncident),
+      priority_alert_json: nextPriorityAlert ? JSON.stringify(nextPriorityAlert) : null,
+      distress_json: JSON.stringify(nextDistress),
+      map_state_json: JSON.stringify(nextMap),
+    });
+
+    observability.emit({
+      sessionId,
+      category: 'db',
+      event: 'incident.updated',
+      payload: {
+        editSequence: nextIncident.revision.editSequence,
+        keys: Object.keys(patch),
+      },
+    });
+
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+
+    return {
+      ok: true,
+      snapshot: buildSnapshot(updatedRow, 'operator'),
+    };
+  }
+
+  function getDiagnostics(sessionId, { limit = 200 } = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) return null;
+    return observability.getSessionDiagnostics(sessionId, {
+      limit,
+      sseStats: sse.getStats(sessionId),
+    });
+  }
+
+  return {
+    authenticate,
+    createSession,
+    createFreshSession,
+    getSnapshot,
+    listHistory,
+    addMessage,
+    updateIncident,
+    getDiagnostics,
+  };
+}
