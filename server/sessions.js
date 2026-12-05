@@ -478,13 +478,112 @@ export function createSessionService({ db, observability, sse }) {
     };
   }
 
-  function getDiagnostics(sessionId, { limit = 200 } = {}) {
+  function markVoiceStarted(sessionId, { relayId = null, startedAt = Date.now() } = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+    const now = Date.now();
+    const effectiveStartedAt = row.voice_started_at ?? (Number.isSafeInteger(startedAt) ? startedAt : now);
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      updated_at: now,
+      voice_started_at: effectiveStartedAt,
+      voice_ended_at: null,
+      voice_hung_up: 0,
+      voice_epoch: (row.voice_epoch ?? 0) + 1,
+      voice_lease_open: 1,
+      voice_relay_id: relayId ?? row.voice_relay_id ?? null,
+    });
+
+    observability.emit({
+      sessionId,
+      category: 'voice',
+      event: 'voice.started',
+      payload: {
+        relayId: relayId ?? null,
+        voiceStartedAt: effectiveStartedAt,
+        voiceEpoch: updatedRow.voice_epoch,
+      },
+    });
+
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+
+    return {
+      ok: true,
+      snapshot: buildSnapshot(updatedRow, 'caller'),
+    };
+  }
+
+  function markVoiceEnded(sessionId, { endedAt = Date.now(), hungUp = true, reason = 'caller_hangup' } = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+    const now = Date.now();
+    const effectiveEndedAt = row.voice_ended_at ?? (Number.isSafeInteger(endedAt) ? endedAt : now);
+    const effectiveStartedAt = row.voice_started_at ?? effectiveEndedAt;
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      updated_at: now,
+      voice_started_at: effectiveStartedAt,
+      voice_ended_at: effectiveEndedAt,
+      voice_hung_up: hungUp ? 1 : row.voice_hung_up,
+      voice_lease_open: 0,
+      voice_relay_id: null,
+    });
+
+    observability.emit({
+      sessionId,
+      category: 'voice',
+      event: 'voice.ended',
+      payload: {
+        reason,
+        hungUp: Boolean(updatedRow.voice_hung_up),
+        voiceStartedAt: effectiveStartedAt,
+        voiceEndedAt: effectiveEndedAt,
+      },
+    });
+
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+
+    return {
+      ok: true,
+      snapshot: buildSnapshot(updatedRow, 'caller'),
+    };
+  }
+
+  function releaseVoiceLease(sessionId, { relayId = null } = {}) {
     const row = db.getSessionRow(sessionId);
     if (!row) return null;
-    return observability.getSessionDiagnostics(sessionId, {
+    if (relayId && row.voice_relay_id && row.voice_relay_id !== relayId) {
+      return null;
+    }
+    if (!row.voice_lease_open && !row.voice_relay_id) {
+      return null;
+    }
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      updated_at: Date.now(),
+      voice_lease_open: 0,
+      voice_relay_id: null,
+    });
+
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+    return updatedRow;
+  }
+
+  function getDiagnostics(sessionId, { limit = 200, voiceStats = null } = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) return null;
+    const diag = observability.getSessionDiagnostics(sessionId, {
       limit,
       sseStats: sse.getStats(sessionId),
     });
+    if (voiceStats) {
+      diag.summary.voice = voiceStats;
+    }
+    return diag;
   }
 
   return {
@@ -495,6 +594,9 @@ export function createSessionService({ db, observability, sse }) {
     listHistory,
     addMessage,
     updateIncident,
+    markVoiceStarted,
+    markVoiceEnded,
+    releaseVoiceLease,
     getDiagnostics,
   };
 }

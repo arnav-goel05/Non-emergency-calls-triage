@@ -1,4 +1,5 @@
 import { createCallClock } from './call-clock.js';
+import { createVoiceClient } from './voice.js';
 
 const element = (id) => document.getElementById(id);
 const sharedCallerPage = location.pathname === '/caller' || location.pathname === '/caller/';
@@ -95,6 +96,27 @@ let voiceStatus = 'idle';
 let localVoiceStartedAt = null;
 let currentStatedTurnId;
 let currentCueTurnId;
+
+const voiceClient = createVoiceClient({
+  onStatusChange(nextStatus) {
+    voiceStatus = nextStatus;
+    if (nextStatus === 'listening' && localVoiceStartedAt == null) {
+      localVoiceStartedAt = callClock.now() ?? Date.now();
+    } else if (nextStatus === 'idle') {
+      localVoiceStartedAt = null;
+    }
+    render();
+  },
+  onError(message) {
+    showError(voiceError, message);
+  },
+  onEnded() {
+    voiceStatus = 'idle';
+    localVoiceStartedAt = null;
+    muteButton.setAttribute('aria-pressed', 'false');
+    render();
+  },
+});
 
 function parseAccess(value) {
   if (typeof value !== 'string' || !secretPattern.test(value)) return null;
@@ -626,6 +648,7 @@ function closeEventStream() {
 }
 
 function clearSession() {
+  voiceClient.disconnect();
   closeEventStream();
   access = undefined;
   callerAccess = undefined;
@@ -679,6 +702,9 @@ function applySnapshot(next) {
   if (!sharedCallerPage && access) {
     mergeSavedIncident(access, { title: next.title, caseNumber: next.caseNumber });
     updateHistorySelect();
+  }
+  if (next.voiceHungUp && voiceStatus !== 'idle') {
+    voiceClient.disconnect();
   }
   render();
   if (focusReview && snapshot?.role === 'operator') {
@@ -907,28 +933,35 @@ element('person-picker').addEventListener('click', (event) => {
 
 startVoice.addEventListener('click', () => {
   if (!callerViewOpen || startVoice.hidden || startVoice.disabled) return;
-  voiceStatus = 'listening';
+  const creds = sharedCallerPage ? access : callerAccess;
+  if (!creds?.id || !creds?.token) {
+    showError(voiceError, 'Caller credentials are missing for this session.');
+    return;
+  }
   localVoiceStartedAt = callClock.now() ?? Date.now();
   muteButton.setAttribute('aria-pressed', 'false');
   showError(voiceError);
-  render();
+  void voiceClient.start({ sessionId: creds.id, callerToken: creds.token });
   endVoice.focus();
 });
 
 muteButton.addEventListener('click', () => {
   const muted = muteButton.getAttribute('aria-pressed') !== 'true';
   muteButton.setAttribute('aria-pressed', String(muted));
+  voiceClient.setMuted(muted);
 });
 
 endVoice.addEventListener('click', () => {
-  voiceStatus = 'idle';
-  localVoiceStartedAt = null;
+  voiceClient.end();
   muteButton.setAttribute('aria-pressed', 'false');
   render();
   (startVoice.hidden ? element('call-title') : startVoice).focus();
 });
 
-window.addEventListener('pagehide', () => closeEventStream());
+window.addEventListener('pagehide', () => {
+  voiceClient.disconnect();
+  closeEventStream();
+});
 
 if (sharedCallerPage) {
   window.addEventListener('hashchange', () => {

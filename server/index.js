@@ -7,6 +7,7 @@ import { createDatabase } from './db.js';
 import { createObservability } from './observability.js';
 import { createSseHub } from './sse.js';
 import { createSessionService } from './sessions.js';
+import { createVoiceProxy } from './voice-ws.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -28,6 +29,7 @@ const MIME_TYPES = {
 const CSP_HEADER = [
   "default-src 'self'",
   "script-src 'self'",
+  "worker-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data: https://www.onemap.gov.sg",
@@ -112,12 +114,30 @@ export function createAtlasServer(options = {}) {
     ...(options.host !== undefined ? { host: options.host } : {}),
     ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
     ...(options.logJson !== undefined ? { logJson: options.logJson } : {}),
+    ...(options.geminiApiKey !== undefined
+      ? { geminiApiKey: options.geminiApiKey, hasGeminiApiKey: Boolean(options.geminiApiKey) }
+      : {}),
+    ...(options.geminiLiveModel !== undefined ? { geminiLiveModel: options.geminiLiveModel } : {}),
   };
   const publicDir = options.publicDir ?? DEFAULT_PUBLIC_DIR;
   const db = createDatabase(config.dbPath);
   const observability = createObservability({ db, logJson: config.logJson });
   const sse = createSseHub({ observability, keepaliveMs: options.sseKeepaliveMs ?? 15_000 });
   const sessions = createSessionService({ db, observability, sse });
+  const voiceProxy = createVoiceProxy({
+    sessions,
+    observability,
+    config,
+    geminiWsUrl: options.geminiWsUrl ?? null,
+    geminiApiKey: config.geminiApiKey,
+    geminiLiveModel: config.geminiLiveModel,
+    voiceName: options.voiceName,
+    systemInstruction: options.systemInstruction,
+    tools: options.geminiTools ?? null,
+    onToolCall: options.onGeminiToolCall ?? null,
+    onToolCallCancellation: options.onGeminiToolCallCancellation ?? null,
+    metricsIntervalMs: options.voiceMetricsIntervalMs,
+  });
 
   function requireAuth(req, url, sessionId, { operatorOnly = false } = {}) {
     const token = readBearerToken(req, url);
@@ -293,6 +313,28 @@ export function createAtlasServer(options = {}) {
           return;
         }
 
+        if (subroute === 'voice-text' && method === 'POST') {
+          const auth = requireAuth(req, url, sessionId);
+          if (!auth.ok) {
+            sendJson(res, auth.status, { error: auth.error });
+            return;
+          }
+          if (auth.role !== 'caller') {
+            sendJson(res, 403, { error: 'Caller authorization required.' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = await voiceProxy.injectCallerTextTurn(sessionId, body.text, {
+            channel: body.channel === 'text' ? 'text' : 'voice',
+          });
+          if (!result.ok) {
+            sendJson(res, result.status, { error: result.error });
+            return;
+          }
+          sendJson(res, 201, result);
+          return;
+        }
+
         if (subroute === 'diagnostics' && method === 'GET') {
           const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
           if (!auth.ok) {
@@ -300,7 +342,10 @@ export function createAtlasServer(options = {}) {
             return;
           }
           const limit = url.searchParams.get('limit');
-          const diagnostics = sessions.getDiagnostics(sessionId, { limit });
+          const diagnostics = sessions.getDiagnostics(sessionId, {
+            limit,
+            voiceStats: voiceProxy.getSessionStats(sessionId),
+          });
           sendJson(res, 200, diagnostics);
           return;
         }
@@ -360,6 +405,7 @@ export function createAtlasServer(options = {}) {
   const server = http.createServer((req, res) => {
     void handleRequest(req, res);
   });
+  voiceProxy.attach(server);
 
   async function listen(port = config.port, host = config.host) {
     await new Promise((resolve, reject) => {
@@ -380,6 +426,7 @@ export function createAtlasServer(options = {}) {
   }
 
   async function close() {
+    voiceProxy.closeAll();
     sse.closeAll();
     await new Promise((resolve) => {
       if (!server.listening) {
@@ -398,6 +445,7 @@ export function createAtlasServer(options = {}) {
     observability,
     sse,
     sessions,
+    voiceProxy,
     config,
     listen,
     close,
