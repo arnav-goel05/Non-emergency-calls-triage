@@ -313,14 +313,15 @@ export function createDispatchPanel({
     const actions = Array.isArray(snapshot?.dispatchActions) ? snapshot.dispatchActions : [];
     const physicalDispatches = actions.filter(isActiveDispatch);
     const savedLatestDispatch = physicalDispatches.at(-1) ?? null;
-    const latestDispatch =
-      savedLatestDispatch && (!acceptedDispatch || savedLatestDispatch.id === acceptedDispatch.id || physicalDispatches.length > 0)
-        ? savedLatestDispatch
-        : acceptedDispatch ?? null;
 
-    if (savedLatestDispatch && acceptedDispatch && savedLatestDispatch.id === acceptedDispatch.id) {
+    if (acceptedDispatch && physicalDispatches.some((action) => action.id === acceptedDispatch.id)) {
       acceptedDispatch = undefined;
     }
+
+    const latestDispatch =
+      acceptedDispatch && (acceptedDispatch.requestedAt ?? 0) >= (savedLatestDispatch?.requestedAt ?? 0)
+        ? acceptedDispatch
+        : savedLatestDispatch;
 
     const savedLatestGuidance = [...actions].reverse().find(isRoutineGuidance) ?? null;
     const latestGuidance = savedLatestGuidance ?? acceptedGuidance ?? null;
@@ -329,6 +330,12 @@ export function createDispatchPanel({
     }
 
     const conflict = snapshot?.locationConflict ?? null;
+    const locationNeedsReview = Boolean(
+      snapshot?.incident?.locationNeedsReview ||
+        snapshot?.incident?.fields?.location?.uncertain ||
+        snapshot?.incident?.fields?.location?.needsClarification ||
+        snapshot?.incident?.fields?.location?.status === 'needs-clarification',
+    );
     const hasActiveDispatch = Boolean(latestDispatch);
     const closed = Boolean(snapshot?.incidentClosed);
     const { label: modeLabel } = resolveMode(snapshot?.incident);
@@ -336,12 +343,15 @@ export function createDispatchPanel({
     const { stage, etaText } = latestDispatch ? computeProgress(latestDispatch, nowMs) : { stage: null, etaText: '' };
 
     // Wire clickable SPF NPC station button on OneMap tooltip.
+    const optimisticCoversConflict = Boolean(
+      acceptedDispatch && conflict && acceptedDispatch.supersedesDispatchId === conflict.dispatchId,
+    );
     const stationActionLocked =
       !available ||
       closed ||
       Boolean(submittingDispatch) ||
       (hasActiveDispatch && !conflict) ||
-      Boolean(acceptedDispatch && !conflict);
+      optimisticCoversConflict;
 
     const stationActionLabel = submittingDispatch
       ? 'Sending…'
@@ -367,7 +377,12 @@ export function createDispatchPanel({
           conflictDetail,
           `Original: ${conflict.originalLocation} → Updated: ${conflict.currentLocation}`,
         );
-        setText(conflictPrompt, 'Select station to send updated dispatch');
+        setText(
+          conflictPrompt,
+          locationNeedsReview
+            ? 'Clarify exact Singapore address before sending an updated dispatch'
+            : 'Select station to send updated dispatch',
+        );
       }
     }
 

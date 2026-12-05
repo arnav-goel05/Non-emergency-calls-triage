@@ -51,19 +51,30 @@ export function selectPriorityAlert({
 
   const activeDispatch = getLatestActiveDispatch(actions);
   const latestGuidance = getLatestRoutineGuidance(actions);
+  const locationField = fields.location ?? null;
+  const locationNeedsReview = Boolean(
+    incident?.locationNeedsReview ||
+      locationField?.uncertain ||
+      locationField?.needsClarification ||
+      locationField?.status === 'needs-clarification',
+  );
 
   // 1. CRITICAL: Post-dispatch location conflict (always highest priority)
   if (conflict) {
     const source =
       cloneSource(conflict.source) ??
-      cloneSource(fields.location?.source) ??
+      cloneSource(locationField?.source) ??
       (conflict.dispatchId ? { actionId: conflict.dispatchId } : null);
+
+    const detail = locationNeedsReview
+      ? `Dispatched to ${conflict.originalLocation}, now reported as uncertain (“${conflict.currentLocation}”). Clarify the exact Singapore address before sending an updated dispatch.`
+      : `Dispatched to ${conflict.originalLocation}, now reported at ${conflict.currentLocation}. Select an SPF station to send an updated dispatch.`;
 
     return {
       severity: 'critical',
       code: 'location-changed-after-dispatch',
       title: 'Location changed after dispatch',
-      detail: `Dispatched to ${conflict.originalLocation}, now reported at ${conflict.currentLocation}. Select an SPF station to send an updated dispatch.`,
+      detail,
       source,
     };
   }
@@ -90,20 +101,16 @@ export function selectPriorityAlert({
     };
   }
 
-  // 3. WARNING: Clarified location needed / ambiguous address (before dispatch or unclarified)
-  const locationField = fields.location ?? null;
-  const locationNeedsReview = Boolean(
-    incident?.locationNeedsReview ||
-      locationField?.uncertain ||
-      locationField?.needsClarification ||
-      locationField?.status === 'needs-clarification',
-  );
-
-  if (locationNeedsReview && !activeDispatch) {
+  // 3. WARNING: Clarified location needed / ambiguous address (both pre-dispatch and post-dispatch)
+  if (locationNeedsReview) {
     const reported = readText(locationField);
-    const detail = reported
-      ? `Reported location (“${reported}”) is uncertain or incomplete. Clarify the exact Singapore address before dispatching.`
-      : 'Incident location is uncertain. Clarify the exact Singapore block or address before dispatching.';
+    const detail = activeDispatch
+      ? reported
+        ? `Active dispatch to ${activeDispatch.station?.name ?? 'SPF Patrol'}, but reported location (“${reported}”) is now uncertain. Clarify the exact Singapore address before sending an updated dispatch.`
+        : `Active dispatch to ${activeDispatch.station?.name ?? 'SPF Patrol'}, but incident location is now uncertain. Clarify the exact Singapore address before sending an updated dispatch.`
+      : reported
+        ? `Reported location (“${reported}”) is uncertain or incomplete. Clarify the exact Singapore address before dispatching.`
+        : 'Incident location is uncertain. Clarify the exact Singapore block or address before dispatching.';
     const source = cloneSource(locationField?.source) ?? null;
 
     return {

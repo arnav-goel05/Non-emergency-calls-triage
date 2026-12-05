@@ -655,7 +655,23 @@ export function evaluateDispatchGuard({ incident, dispatchActions = [], decision
   if (decisionId) {
     const existingById = dispatchActions.find((action) => action?.id === decisionId);
     if (existingById) {
-      return { ok: true, idempotent: true, isUpdate: Boolean(existingById.isUpdate ?? existingById.incidentSnapshot?.isUpdate), existingAction: existingById, conflict: null };
+      if (!isPhysicalDispatchAction(existingById)) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'action_id_conflict',
+          error: 'Action ID already belongs to a non-dispatch record.',
+          existingAction: existingById,
+          conflict: null,
+        };
+      }
+      return {
+        ok: true,
+        idempotent: true,
+        isUpdate: Boolean(existingById.isUpdate ?? existingById.incidentSnapshot?.isUpdate),
+        existingAction: existingById,
+        conflict: null,
+      };
     }
   }
 
@@ -694,6 +710,15 @@ export function evaluateRoutineGuidanceGuard({ dispatchActions = [], actionId = 
   if (actionId) {
     const existingById = dispatchActions.find((action) => action?.id === actionId);
     if (existingById) {
+      if (!isRoutineGuidanceAction(existingById)) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'action_id_conflict',
+          error: 'Action ID already belongs to an emergency dispatch record.',
+          existingAction: existingById,
+        };
+      }
       return { ok: true, idempotent: true, existingAction: existingById };
     }
   }

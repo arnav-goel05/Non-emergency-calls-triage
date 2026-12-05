@@ -13,6 +13,7 @@ import {
   evaluateDispatchGuard,
   evaluatePostDispatchConflict,
   evaluateRoutineGuidanceGuard,
+  getLatestActiveDispatch,
   isPhysicalDispatchAction,
   isRoutineGuidanceAction,
 } from './dispatch.js';
@@ -110,8 +111,20 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     progressTimers.clear();
   }
 
+  function clearSessionProgressTimers(sessionId) {
+    const prefix = `${sessionId}:`;
+    for (const [key, timer] of progressTimers.entries()) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        progressTimers.delete(key);
+      }
+    }
+  }
+
   function scheduleDispatchProgressTimers(sessionId, action) {
     if (!action || !isPhysicalDispatchAction(action)) return;
+    // Cancel any timers for superseded dispatches in this session first.
+    clearSessionProgressTimers(sessionId);
     const now = Date.now();
     const transitions = [
       { stage: 'en-route', targetAt: action.enRouteAt },
@@ -128,7 +141,13 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       const timer = setTimeout(() => {
         progressTimers.delete(timerKey);
         const currentRow = db.getSessionRow(sessionId);
-        if (!currentRow) return;
+        if (!currentRow || currentRow.incident_closed) return;
+
+        const currentActions = db
+          .listDispatchActions(sessionId)
+          .map((entry) => formatDispatchRow(entry, Date.now()));
+        const latestActive = getLatestActiveDispatch(currentActions);
+        if (!latestActive || latestActive.id !== action.id) return;
 
         observability.emit({
           sessionId,
@@ -557,6 +576,10 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       map_state_json: JSON.stringify(nextMap),
     });
 
+    if (patch.incidentClosed === true) {
+      clearSessionProgressTimers(sessionId);
+    }
+
     if (
       nextConflict &&
       (!prevConflict ||
@@ -951,10 +974,18 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const currentEvidenceKey = computeDispatchEvidenceKey(incident);
     const dispatchActions = db.listDispatchActions(sessionId).map((entry) => formatDispatchRow(entry, now));
 
-    // 1. Idempotent replay by explicit decision ID
+    // 1. Idempotent replay by explicit decision ID (rejecting cross-kind collisions)
     if (decisionId) {
       const existingById = dispatchActions.find((action) => action.id === decisionId);
       if (existingById) {
+        if (!isPhysicalDispatchAction(existingById)) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'action_id_conflict',
+            error: 'Action ID already belongs to a routine guidance record.',
+          };
+        }
         return {
           ok: true,
           status: 200,
@@ -1000,10 +1031,12 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
 
     if (!guard.ok) {
       const existingAction = guard.existingAction;
-      // Same evidenceKey (e.g. accidental double-click) returns idempotently without creating a second row.
+      // Only treat as idempotent double-click when targeting the SAME station AND exact SAME evidenceKey.
       if (
+        guard.code === 'duplicate_dispatch' &&
         existingAction &&
-        (!suppliedEvidenceKey || existingAction.incidentSnapshot?.evidenceKey === currentEvidenceKey)
+        existingAction.station?.id === stationId &&
+        existingAction.incidentSnapshot?.evidenceKey === currentEvidenceKey
       ) {
         observability.emit({
           sessionId,
@@ -1101,7 +1134,12 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       };
     }
     if (!freshGuard.ok) {
-      if (freshGuard.existingAction) {
+      if (
+        freshGuard.code === 'duplicate_dispatch' &&
+        freshGuard.existingAction &&
+        freshGuard.existingAction.station?.id === stationId &&
+        freshGuard.existingAction.incidentSnapshot?.evidenceKey === freshEvidenceKey
+      ) {
         return {
           ok: true,
           status: 200,
@@ -1112,7 +1150,12 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
           snapshot: buildSnapshot(freshRow, 'operator'),
         };
       }
-      return { ok: false, status: 409, code: 'duplicate_dispatch', error: freshGuard.error };
+      return {
+        ok: false,
+        status: freshGuard.status ?? 409,
+        code: freshGuard.code ?? 'duplicate_dispatch',
+        error: freshGuard.error,
+      };
     }
 
     const submission = buildDispatchSubmission({

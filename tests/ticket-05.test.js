@@ -1075,3 +1075,358 @@ test('T05-5: Priority alert deterministic precedence across all severity tiers w
   assert.equal(guidanceProposed.severity, 'information');
   assert.equal(guidanceProposed.code, 'routine-guidance');
 });
+
+
+test('T05-6: Different-station duplicate rejection, non-location drift duplicate rejection, cross-kind ID collision, guidance-while-dispatched 409, guidance->dispatch escalation, and offline voice delivery', async () => {
+  const { dir, dbPath } = createTempDbPath('guard-edges');
+  const stubFetcher = async () => ({ ok: true, json: async () => [] });
+  const app = createAtlasServer({ port: 0, host: '127.0.0.1', dbPath, mapFetcher: stubFetcher });
+
+  try {
+    const { url } = await app.listen();
+
+    // Session A: Dispatch first (with NO live voice WS open -> voiceUpdateDelivered: false)
+    const sA = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id: idA, operatorToken: tokA } = sA.data;
+
+    const pA = await apiJson(url, `/api/sessions/${idA}/incident`, {
+      method: 'PATCH',
+      token: tokA,
+      body: {
+        fields: {
+          location: { value: 'Blk 183 Toa Payoh Central' },
+          threat: { kind: 'active', value: 'Threat ongoing', evidence: 'Door banging' },
+        },
+        review: 'immediate-threat',
+      },
+    });
+    const evKeyA = pA.data.snapshot.dispatchEvidenceKey;
+
+    const firstDisp = await apiJson(url, `/api/sessions/${idA}/dispatch`, {
+      method: 'POST',
+      token: tokA,
+      body: {
+        id: 'dsp_active_a',
+        stationId: 'toa-payoh-npc',
+        mode: 'urgent-dispatch',
+        evidenceKey: evKeyA,
+      },
+    });
+    assert.equal(firstDisp.status, 201);
+    assert.equal(firstDisp.data.voiceUpdateDelivered, false);
+
+    // Second dispatch to a DIFFERENT eligible station (bishan-npc) for the SAME location -> 409 duplicate_dispatch
+    const diffStation = await apiJson(url, `/api/sessions/${idA}/dispatch`, {
+      method: 'POST',
+      token: tokA,
+      body: {
+        id: 'dsp_other_station',
+        stationId: 'bishan-npc',
+        mode: 'urgent-dispatch',
+        evidenceKey: evKeyA,
+      },
+    });
+    assert.equal(diffStation.status, 409);
+    assert.equal(diffStation.data.code, 'duplicate_dispatch');
+
+    // Non-location fact drift (injuries updated, location unchanged) + omitting evidenceKey -> 409 duplicate_dispatch
+    await apiJson(url, `/api/sessions/${idA}/incident`, {
+      method: 'PATCH',
+      token: tokA,
+      body: {
+        fields: {
+          injuries: { kind: 'reported', value: 'Injuries reported', evidence: 'Sprained wrist' },
+        },
+      },
+    });
+    const driftedDup = await apiJson(url, `/api/sessions/${idA}/dispatch`, {
+      method: 'POST',
+      token: tokA,
+      body: {
+        stationId: 'toa-payoh-npc',
+        mode: 'urgent-dispatch',
+      },
+    });
+    assert.equal(driftedDup.status, 409);
+    assert.equal(driftedDup.data.code, 'duplicate_dispatch');
+
+    // POST /guidance while emergency dispatch is active -> 409 dispatch_already_active
+    const guidanceBlocked = await apiJson(url, `/api/sessions/${idA}/guidance`, {
+      method: 'POST',
+      token: tokA,
+      body: { guidanceType: 'scam-fraud-routine' },
+    });
+    assert.equal(guidanceBlocked.status, 409);
+    assert.equal(guidanceBlocked.data.code, 'dispatch_already_active');
+
+    // Cross-kind ID collision: passing active dispatch ID to POST /guidance -> 409
+    const crossKindGuidance = await apiJson(url, `/api/sessions/${idA}/guidance`, {
+      method: 'POST',
+      token: tokA,
+      body: { id: 'dsp_active_a', guidanceType: 'scam-fraud-routine' },
+    });
+    assert.equal(crossKindGuidance.status, 409);
+    assert.equal(crossKindGuidance.data.code, 'action_id_conflict');
+
+    // Session B: Routine SPF Guidance first -> cross-kind ID collision on /dispatch -> escalation to emergency dispatch (201)
+    const sB = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id: idB, operatorToken: tokB } = sB.data;
+
+    const gRes = await apiJson(url, `/api/sessions/${idB}/guidance`, {
+      method: 'POST',
+      token: tokB,
+      body: { id: 'gdn_first_b', guidanceType: 'scam-fraud-routine' },
+    });
+    assert.equal(gRes.status, 201);
+    assert.equal(gRes.data.voiceUpdateDelivered, false);
+
+    // Clarify location in case situation escalates
+    const pB = await apiJson(url, `/api/sessions/${idB}/incident`, {
+      method: 'PATCH',
+      token: tokB,
+      body: {
+        fields: {
+          location: { value: '200 Victoria Street' },
+          threat: { kind: 'active', value: 'Threat ongoing', evidence: 'Scammer arrived outside shop' },
+        },
+        review: 'immediate-threat',
+      },
+    });
+
+    // Passing existing guidance ID to POST /dispatch -> 409 action_id_conflict
+    const crossKindDispatch = await apiJson(url, `/api/sessions/${idB}/dispatch`, {
+      method: 'POST',
+      token: tokB,
+      body: {
+        id: 'gdn_first_b',
+        stationId: 'rochor-npc',
+        mode: 'urgent-dispatch',
+        evidenceKey: pB.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(crossKindDispatch.status, 409);
+    assert.equal(crossKindDispatch.data.code, 'action_id_conflict');
+
+    // Escalation from routine guidance to emergency SPF dispatch with a fresh decision ID succeeds (201)
+    const escalated = await apiJson(url, `/api/sessions/${idB}/dispatch`, {
+      method: 'POST',
+      token: tokB,
+      body: {
+        id: 'dsp_escalated_b',
+        stationId: 'rochor-npc',
+        mode: 'urgent-dispatch',
+        evidenceKey: pB.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(escalated.status, 201);
+    assert.equal(escalated.data.action.station.id, 'rochor-npc');
+    assert.equal(escalated.data.action.dispatched, true);
+    assert.equal(escalated.data.snapshot.dispatchActions.length, 2);
+  } finally {
+    await app.close();
+    cleanupTempDir(dir);
+  }
+});
+
+test('T05-7: Post-dispatch PATCH /incident location conflict & post-dispatch uncertain locations refuse guessed pin, keep priority alert active, and block unclarified re-dispatch', async () => {
+  const { dir, dbPath } = createTempDbPath('post-dispatch-uncertain');
+  const stubFetcher = async () => ({ ok: true, json: async () => [] });
+  const app = createAtlasServer({ port: 0, host: '127.0.0.1', dbPath, mapFetcher: stubFetcher });
+
+  try {
+    const { url } = await app.listen();
+    const created = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id, operatorToken } = created.data;
+
+    // Initial clarified incident & dispatch at Blk 183 Toa Payoh Central
+    const p1 = await apiJson(url, `/api/sessions/${id}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: {
+        fields: {
+          location: { value: 'Blk 183 Toa Payoh Central' },
+          threat: { kind: 'active', value: 'Threat ongoing', evidence: 'Aggressive knocking' },
+        },
+        review: 'immediate-threat',
+      },
+    });
+    const d1 = await apiJson(url, `/api/sessions/${id}/dispatch`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {
+        stationId: 'toa-payoh-npc',
+        mode: 'urgent-dispatch',
+        evidenceKey: p1.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(d1.status, 201);
+
+    // Case A: Post-dispatch uncertainty WITHOUT changing location text (locationNeedsReview: true)
+    const pUncertainSame = await apiJson(url, `/api/sessions/${id}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: { locationNeedsReview: true },
+    });
+    assert.equal(pUncertainSame.status, 200);
+    assert.equal(pUncertainSame.data.snapshot.locationConflict, null);
+    assert.equal(pUncertainSame.data.snapshot.priorityAlert.severity, 'warning');
+    assert.equal(pUncertainSame.data.snapshot.priorityAlert.code, 'location-needs-review');
+    assert.match(pUncertainSame.data.snapshot.priorityAlert.detail, /Toa Payoh NPC/);
+    assert.match(pUncertainSame.data.snapshot.priorityAlert.detail, /Clarify the exact Singapore address/i);
+
+    const mapUncertainSame = await apiJson(url, `/api/sessions/${id}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(mapUncertainSame.status, 200);
+    assert.equal(mapUncertainSame.data.needsReview, true);
+    assert.equal(mapUncertainSame.data.incident, null);
+
+    // Case B: Post-dispatch location changed via PATCH /incident to an UNCERTAIN address ("Blk 185 or Blk 187")
+    const pUncertainChanged = await apiJson(url, `/api/sessions/${id}/incident`, {
+      method: 'PATCH',
+      token: operatorToken,
+      body: {
+        fields: {
+          location: { value: 'Blk 185 or Blk 187 Toa Payoh Central', uncertain: true, status: 'needs-clarification' },
+        },
+        locationNeedsReview: true,
+      },
+    });
+    assert.equal(pUncertainChanged.status, 200);
+    assert.equal(pUncertainChanged.data.snapshot.priorityAlert.severity, 'critical');
+    assert.equal(pUncertainChanged.data.snapshot.priorityAlert.code, 'location-changed-after-dispatch');
+    assert.match(pUncertainChanged.data.snapshot.priorityAlert.detail, /Clarify the exact Singapore address before sending an updated dispatch/i);
+    assert.equal(pUncertainChanged.data.snapshot.dispatchActions[0].incidentSnapshot.location, 'Blk 183 Toa Payoh Central');
+
+    // POST /map refuses guessed pin for ambiguous updated address
+    const mapUncertainChanged = await apiJson(url, `/api/sessions/${id}/map`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {},
+    });
+    assert.equal(mapUncertainChanged.status, 200);
+    assert.equal(mapUncertainChanged.data.needsReview, true);
+    assert.equal(mapUncertainChanged.data.incident, null);
+    assert.deepEqual(mapUncertainChanged.data.stations, []);
+
+    // Attempting updated dispatch while address is uncertain returns 409 location_unclarified
+    const blockedRedispatch = await apiJson(url, `/api/sessions/${id}/dispatch`, {
+      method: 'POST',
+      token: operatorToken,
+      body: {
+        stationId: 'toa-payoh-npc',
+        mode: 'urgent-dispatch',
+        evidenceKey: pUncertainChanged.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(blockedRedispatch.status, 409);
+    assert.equal(blockedRedispatch.data.code, 'location_unclarified');
+
+    // Diagnostics recorded dispatch.location_conflict from PATCH /incident
+    const diag = await apiJson(url, `/api/sessions/${id}/diagnostics`, { token: operatorToken });
+    assert.ok(diag.data.events.some((e) => e.event === 'dispatch.location_conflict'));
+  } finally {
+    await app.close();
+    cleanupTempDir(dir);
+  }
+});
+
+test('T05-8: Progress timers cancel cleanly on session close and when superseded by an updated dispatch', async () => {
+  const { dir, dbPath } = createTempDbPath('timer-cancel');
+  const stubFetcher = async () => ({ ok: true, json: async () => [] });
+  const app = createAtlasServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    mapFetcher: stubFetcher,
+    dispatchProgressMs: { enRouteAfterMs: 60, arrivesAfterMs: 140 },
+  });
+
+  try {
+    const { url } = await app.listen();
+
+    // Case 1: Close session immediately after dispatch -> zero dispatch.progress events emitted
+    const sClose = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id: closeId, operatorToken: closeTok } = sClose.data;
+    const pClose = await apiJson(url, `/api/sessions/${closeId}/incident`, {
+      method: 'PATCH',
+      token: closeTok,
+      body: { fields: { location: { value: 'Blk 183 Toa Payoh Central' } } },
+    });
+    const dClose = await apiJson(url, `/api/sessions/${closeId}/dispatch`, {
+      method: 'POST',
+      token: closeTok,
+      body: {
+        id: 'dsp_closed_session',
+        stationId: 'toa-payoh-npc',
+        evidenceKey: pClose.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(dClose.status, 201);
+
+    await apiJson(url, `/api/sessions/${closeId}/incident`, {
+      method: 'PATCH',
+      token: closeTok,
+      body: { incidentClosed: true },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    const closeDiag = await apiJson(url, `/api/sessions/${closeId}/diagnostics`, { token: closeTok });
+    const closedProgressEvents = closeDiag.data.events.filter((e) => e.event === 'dispatch.progress');
+    assert.equal(closedProgressEvents.length, 0, 'Closed session must not emit spurious dispatch.progress events');
+
+    // Case 2: Supersede active dispatch before its timers fire -> zero progress events for superseded action
+    const sSup = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id: supId, operatorToken: supTok } = sSup.data;
+    const pSup1 = await apiJson(url, `/api/sessions/${supId}/incident`, {
+      method: 'PATCH',
+      token: supTok,
+      body: { fields: { location: { value: 'Blk 183 Toa Payoh Central' } } },
+    });
+    const dSup1 = await apiJson(url, `/api/sessions/${supId}/dispatch`, {
+      method: 'POST',
+      token: supTok,
+      body: {
+        id: 'dsp_superseded_1',
+        stationId: 'toa-payoh-npc',
+        evidenceKey: pSup1.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(dSup1.status, 201);
+
+    // Immediately change location and send updated dispatch before 60ms timer fires
+    const pSup2 = await apiJson(url, `/api/sessions/${supId}/incident`, {
+      method: 'PATCH',
+      token: supTok,
+      body: { fields: { location: { value: 'Blk 185 Toa Payoh Central' } } },
+    });
+    const dSup2 = await apiJson(url, `/api/sessions/${supId}/dispatch`, {
+      method: 'POST',
+      token: supTok,
+      body: {
+        id: 'dsp_updated_2',
+        stationId: 'toa-payoh-npc',
+        evidenceKey: pSup2.data.snapshot.dispatchEvidenceKey,
+      },
+    });
+    assert.equal(dSup2.status, 201);
+    assert.equal(dSup2.data.action.supersedesDispatchId, 'dsp_superseded_1');
+
+    await new Promise((resolve) => setTimeout(resolve, 240));
+    const supDiag = await apiJson(url, `/api/sessions/${supId}/diagnostics`, { token: supTok });
+    const progressEvents = supDiag.data.events.filter((e) => e.event === 'dispatch.progress');
+    assert.ok(progressEvents.length >= 2, 'Updated dispatch should emit en-route and arrived progress events');
+    assert.equal(
+      progressEvents.some((e) => e.payload.actionId === 'dsp_superseded_1'),
+      false,
+      'Superseded dispatch timers must be cancelled and never emit progress events',
+    );
+    assert.ok(progressEvents.some((e) => e.payload.actionId === 'dsp_updated_2' && e.payload.progress === 'en-route'));
+    assert.ok(progressEvents.some((e) => e.payload.actionId === 'dsp_updated_2' && e.payload.progress === 'arrived'));
+  } finally {
+    await app.close();
+    cleanupTempDir(dir);
+  }
+});
