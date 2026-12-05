@@ -1,6 +1,6 @@
 # Atlas on Gemini 4 Live — Singapore Police Force Intake Demo
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Problem Statement
 
