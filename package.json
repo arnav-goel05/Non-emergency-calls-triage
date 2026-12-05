@@ -12,5 +12,8 @@
     "start": "node server/index.js",
     "test": "node --test tests/*.test.js",
     "check": "node -e \"import('node:fs').then(async ({readdirSync})=>{const {execFileSync}=await import('node:child_process');const files=['server','public','tests'].flatMap(d=>{try{return readdirSync(d).filter(f=>f.endsWith('.js')||f.endsWith('.mjs')).map(f=>d+'/'+f);}catch{return [];}});for(const f of files)execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('Syntax check passed for',files.length,'files.');})\""
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
   }
 }
