@@ -9,7 +9,7 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
   function ensureKeepalive() {
     if (keepaliveTimer || keepaliveMs <= 0) return;
     keepaliveTimer = setInterval(() => {
-      for (const subscribers of bySession.values()) {
+      for (const subscribers of [...bySession.values()]) {
         for (const sub of [...subscribers]) {
           if (sub.res.writableEnded || sub.res.destroyed) {
             removeSubscriber(sub, 'keepalive-closed');
@@ -18,7 +18,7 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
           try {
             sub.res.write(': keepalive\n\n');
           } catch {
-            removeSubscriber(sub, 'keepalive-error');
+            removeSubscriber(sub, 'keepalive-error', true);
           }
         }
       }
@@ -35,14 +35,28 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     return `id: ${eventSeq}\nevent: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   }
 
-  function removeSubscriber(sub, reason = 'closed') {
+  function removeSubscriber(sub, reason = 'closed', endStream = false) {
     if (sub.closed) return;
     sub.closed = true;
+
+    sub.req?.off?.('close', sub.onReqClose);
+    sub.res?.off?.('close', sub.onResClose);
+    sub.res?.off?.('error', sub.onResError);
+
     const set = bySession.get(sub.sessionId);
     if (set) {
       set.delete(sub);
       if (set.size === 0) bySession.delete(sub.sessionId);
     }
+
+    if (endStream && sub.res && !sub.res.writableEnded && !sub.res.destroyed) {
+      try {
+        sub.res.end();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+
     const activeSubscribers = bySession.get(sub.sessionId)?.size ?? 0;
     observability?.emit({
       sessionId: sub.sessionId,
@@ -64,11 +78,13 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
   function subscribe({ sessionId, role, req, res, initialSnapshot }) {
     req.setTimeout?.(0);
     res.setTimeout?.(0);
+    req.socket?.setNoDelay?.(true);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
     });
     res.flushHeaders?.();
@@ -77,10 +93,18 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
       id: crypto.randomBytes(6).toString('hex'),
       sessionId,
       role,
+      req,
       res,
       connectedAt: Date.now(),
       closed: false,
+      onReqClose: null,
+      onResClose: null,
+      onResError: null,
     };
+
+    sub.onReqClose = () => removeSubscriber(sub, 'client-close');
+    sub.onResClose = () => removeSubscriber(sub, 'response-close');
+    sub.onResError = () => removeSubscriber(sub, 'stream-error', true);
 
     let set = bySession.get(sessionId);
     if (!set) {
@@ -90,10 +114,9 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     set.add(sub);
     ensureKeepalive();
 
-    const cleanup = () => removeSubscriber(sub, 'client-close');
-    req.on('close', cleanup);
-    res.on('close', cleanup);
-    res.on('error', () => removeSubscriber(sub, 'stream-error'));
+    req.on('close', sub.onReqClose);
+    res.on('close', sub.onResClose);
+    res.on('error', sub.onResError);
 
     observability?.emit({
       sessionId,
@@ -112,7 +135,7 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
         res.write(formatEvent('snapshot', initialSnapshot));
       }
     } catch {
-      removeSubscriber(sub, 'initial-write-error');
+      removeSubscriber(sub, 'initial-write-error', true);
     }
 
     return sub;
@@ -132,6 +155,7 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
         removeSubscriber(sub, 'stale-subscriber');
         continue;
       }
+
       let payload;
       if (typeof payloadOrFactory === 'function') {
         if (!cacheByRole.has(sub.role)) {
@@ -142,29 +166,35 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
         payload = payloadOrFactory;
       }
 
+      if (payload === null || payload === undefined) {
+        continue;
+      }
+
       try {
         sub.res.write(formatEvent(eventName, payload));
         deliveredCount += 1;
       } catch {
-        removeSubscriber(sub, 'broadcast-error');
+        removeSubscriber(sub, 'broadcast-error', true);
       }
     }
 
     const activeSubscribers = bySession.get(sessionId)?.size ?? 0;
-    const nextBroadcastCount = (broadcastCounts.get(sessionId) ?? 0) + 1;
-    broadcastCounts.set(sessionId, nextBroadcastCount);
+    if (deliveredCount > 0) {
+      const nextBroadcastCount = (broadcastCounts.get(sessionId) ?? 0) + 1;
+      broadcastCounts.set(sessionId, nextBroadcastCount);
 
-    observability?.emit({
-      sessionId,
-      category: 'sse',
-      event: 'sse.broadcast',
-      payload: {
-        eventName,
-        deliveredCount,
-        activeSubscribers,
-        totalBroadcasts: nextBroadcastCount,
-      },
-    });
+      observability?.emit({
+        sessionId,
+        category: 'sse',
+        event: 'sse.broadcast',
+        payload: {
+          eventName,
+          deliveredCount,
+          activeSubscribers,
+          totalBroadcasts: nextBroadcastCount,
+        },
+      });
+    }
 
     return { deliveredCount, activeSubscribers };
   }
@@ -194,12 +224,7 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     }
     for (const set of [...bySession.values()]) {
       for (const sub of [...set]) {
-        removeSubscriber(sub, 'server-shutdown');
-        try {
-          sub.res.end();
-        } catch {
-          // Ignore close errors.
-        }
+        removeSubscriber(sub, 'server-shutdown', true);
       }
     }
     bySession.clear();

@@ -98,7 +98,11 @@ function serveStaticFile(res, filePath, method) {
     res.end();
     return;
   }
-  fs.createReadStream(filePath).pipe(res);
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.writableEnded) res.destroy();
+  });
+  stream.pipe(res);
 }
 
 export function createAtlasServer(options = {}) {
@@ -179,22 +183,20 @@ export function createAtlasServer(options = {}) {
         return;
       }
 
-      // List incident history
+      // List incident history (operator-authenticated, metadata only — never returns tokens)
       if (pathname === '/api/sessions' && method === 'GET') {
         const token = readBearerToken(req, url);
-        let includeOperatorTokens = false;
-        if (token) {
-          const owner = db.findTokenOwner(token);
-          if (owner?.role === 'caller') {
-            sendJson(res, 403, { error: 'Operator authorization required.' });
-            return;
-          }
-          if (owner?.role === 'operator') {
-            includeOperatorTokens = true;
-          }
+        if (!token) {
+          sendJson(res, 401, { error: 'Session authorization required.' });
+          return;
+        }
+        const owner = db.findTokenOwner(token);
+        if (!owner || owner.role !== 'operator') {
+          sendJson(res, 403, { error: 'Operator authorization required.' });
+          return;
         }
         const limit = url.searchParams.get('limit');
-        const history = sessions.listHistory({ limit, includeOperatorTokens });
+        const history = sessions.listHistory({ limit });
         sendJson(res, 200, { sessions: history, serverTime: Date.now() });
         return;
       }
@@ -318,7 +320,10 @@ export function createAtlasServer(options = {}) {
         return;
       }
 
-      const relPath = pathname === '/' || pathname === '/caller' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const relPath =
+        pathname === '/' || pathname === '/caller' || pathname === '/caller/'
+          ? 'index.html'
+          : pathname.replace(/^\/+/, '');
       const resolved = path.resolve(publicDir, relPath);
       if (!resolved.startsWith(publicDir + path.sep) && resolved !== publicDir) {
         sendJson(res, 403, { error: 'Forbidden.' });

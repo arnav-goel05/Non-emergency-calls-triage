@@ -15,6 +15,14 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonNegativeSafeInt(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 function safeParseJson(text, fallback) {
   if (!text) return fallback;
   try {
@@ -91,14 +99,43 @@ export function createSessionService({ db, observability, sse }) {
   }
 
   function buildSnapshot(row, role) {
-    const messages = db.listMessages(row.id).map(formatMessageRow);
     const dispatchActions = db.listDispatchActions(row.id).map(formatDispatchRow);
     const latestDispatch = dispatchActions.at(-1) ?? null;
+    const dispatchStatus = latestDispatch
+      ? {
+          id: latestDispatch.id,
+          kind: latestDispatch.kind,
+          status: latestDispatch.status,
+          progress: latestDispatch.progress,
+          arrivesAt: latestDispatch.arrivesAt,
+        }
+      : null;
 
-    const snapshot = {
+    if (role === 'caller') {
+      return {
+        id: row.id,
+        role: 'caller',
+        scenarioId: row.scenario_id,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        serverTime: Date.now(),
+        voiceStartedAt: row.voice_started_at,
+        voiceEndedAt: row.voice_ended_at,
+        voiceHungUp: Boolean(row.voice_hung_up),
+        voiceEpoch: row.voice_epoch,
+        voiceLeaseOpen: Boolean(row.voice_lease_open),
+        voiceRelayId: row.voice_relay_id,
+        incidentClosed: Boolean(row.incident_closed),
+        dispatchStatus,
+      };
+    }
+
+    const messages = db.listMessages(row.id).map(formatMessageRow);
+
+    return {
       id: row.id,
       caseNumber: 'Incident ' + row.id.slice(0, 6).toUpperCase(),
-      role,
+      role: 'operator',
       title: row.title,
       scenarioId: row.scenario_id,
       parentSessionId: row.parent_session_id,
@@ -118,22 +155,9 @@ export function createSessionService({ db, observability, sse }) {
       map: safeParseJson(row.map_state_json, createDefaultMapState()),
       messages,
       dispatchActions,
-      dispatchStatus: latestDispatch
-        ? {
-            id: latestDispatch.id,
-            kind: latestDispatch.kind,
-            status: latestDispatch.status,
-            progress: latestDispatch.progress,
-            arrivesAt: latestDispatch.arrivesAt,
-          }
-        : null,
+      dispatchStatus,
+      callerToken: row.caller_token,
     };
-
-    if (role === 'operator') {
-      snapshot.callerToken = row.caller_token;
-    }
-
-    return snapshot;
   }
 
   function authenticate(sessionId, token) {
@@ -229,7 +253,7 @@ export function createSessionService({ db, observability, sse }) {
     return buildSnapshot(row, role);
   }
 
-  function listHistory({ limit = 50, includeOperatorTokens = false } = {}) {
+  function listHistory({ limit = 50 } = {}) {
     const clamped = Math.max(1, Math.min(100, Number(limit) || 50));
     const rows = db.listSessionRows(clamped);
     return rows.map((row) => ({
@@ -243,7 +267,6 @@ export function createSessionService({ db, observability, sse }) {
       incidentClosed: Boolean(row.incident_closed),
       messageCount: Number(row.message_count) || 0,
       dispatchCount: Number(row.dispatch_count) || 0,
-      ...(includeOperatorTokens ? { operatorToken: row.operator_token } : {}),
     }));
   }
 
@@ -313,7 +336,9 @@ export function createSessionService({ db, observability, sse }) {
       },
     });
 
-    sse.broadcast(sessionId, 'message', { sessionId, message });
+    sse.broadcast(sessionId, 'message', (subscriberRole) =>
+      subscriberRole === 'operator' ? { sessionId, message } : null,
+    );
     sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
 
     return {
@@ -324,6 +349,58 @@ export function createSessionService({ db, observability, sse }) {
   }
 
   function updateIncident(sessionId, patch = {}) {
+    if (!isPlainObject(patch)) {
+      return { ok: false, status: 400, error: 'Incident update payload must be a JSON object.' };
+    }
+
+    if (patch.title !== undefined && (typeof patch.title !== 'string' || !patch.title.trim())) {
+      return { ok: false, status: 400, error: 'title must be a non-empty string.' };
+    }
+    if (patch.scenarioId !== undefined && patch.scenarioId !== null && typeof patch.scenarioId !== 'string') {
+      return { ok: false, status: 400, error: 'scenarioId must be a string or null.' };
+    }
+    if (patch.fields !== undefined && !isPlainObject(patch.fields)) {
+      return { ok: false, status: 400, error: 'fields must be an object.' };
+    }
+    if (patch.descriptions !== undefined) {
+      if (!isPlainObject(patch.descriptions)) {
+        return { ok: false, status: 400, error: 'descriptions must be an object.' };
+      }
+      if (patch.descriptions.caller !== undefined && !isPlainObject(patch.descriptions.caller)) {
+        return { ok: false, status: 400, error: 'descriptions.caller must be an object.' };
+      }
+      if (patch.descriptions.other !== undefined && !isPlainObject(patch.descriptions.other)) {
+        return { ok: false, status: 400, error: 'descriptions.other must be an object.' };
+      }
+    }
+    if (patch.distress !== undefined && !isPlainObject(patch.distress)) {
+      return { ok: false, status: 400, error: 'distress must be an object.' };
+    }
+    if (patch.map !== undefined && !isPlainObject(patch.map)) {
+      return { ok: false, status: 400, error: 'map must be an object.' };
+    }
+    if (patch.priorityAlert !== undefined && patch.priorityAlert !== null && !isPlainObject(patch.priorityAlert)) {
+      return { ok: false, status: 400, error: 'priorityAlert must be an object or null.' };
+    }
+    if (patch.review !== undefined && patch.review !== null && typeof patch.review !== 'string') {
+      return { ok: false, status: 400, error: 'review must be a string or null.' };
+    }
+    if (patch.locationNeedsReview !== undefined && typeof patch.locationNeedsReview !== 'boolean') {
+      return { ok: false, status: 400, error: 'locationNeedsReview must be a boolean.' };
+    }
+    if (patch.incidentClosed !== undefined && typeof patch.incidentClosed !== 'boolean') {
+      return { ok: false, status: 400, error: 'incidentClosed must be a boolean.' };
+    }
+    if (patch.voiceHungUp !== undefined && typeof patch.voiceHungUp !== 'boolean') {
+      return { ok: false, status: 400, error: 'voiceHungUp must be a boolean.' };
+    }
+    if (patch.voiceStartedAt !== undefined && patch.voiceStartedAt !== null && !isNonNegativeSafeInt(patch.voiceStartedAt)) {
+      return { ok: false, status: 400, error: 'voiceStartedAt must be a non-negative integer timestamp or null.' };
+    }
+    if (patch.voiceEndedAt !== undefined && patch.voiceEndedAt !== null && !isNonNegativeSafeInt(patch.voiceEndedAt)) {
+      return { ok: false, status: 400, error: 'voiceEndedAt must be a non-negative integer timestamp or null.' };
+    }
+
     const row = db.getSessionRow(sessionId);
     if (!row) {
       return { ok: false, status: 404, error: 'Session not found.' };
@@ -347,7 +424,7 @@ export function createSessionService({ db, observability, sse }) {
       review: patch.review !== undefined ? patch.review : currentIncident.review,
       locationNeedsReview:
         patch.locationNeedsReview !== undefined
-          ? Boolean(patch.locationNeedsReview)
+          ? patch.locationNeedsReview
           : currentIncident.locationNeedsReview,
       revision: {
         messageSequence: currentIncident.revision?.messageSequence ?? 0,
@@ -362,12 +439,16 @@ export function createSessionService({ db, observability, sse }) {
     }
 
     const nextTitle =
-      typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim().slice(0, 140) : row.title;
+      patch.title !== undefined ? patch.title.trim().slice(0, 140) : row.title;
+    const nextScenarioId =
+      patch.scenarioId !== undefined
+        ? (patch.scenarioId === null ? null : patch.scenarioId.trim().slice(0, 64) || null)
+        : row.scenario_id;
 
     const updatedRow = db.updateSessionRow(sessionId, {
       ...row,
       title: nextTitle,
-      scenario_id: patch.scenarioId !== undefined ? patch.scenarioId : row.scenario_id,
+      scenario_id: nextScenarioId,
       updated_at: now,
       incident_closed: patch.incidentClosed !== undefined ? (patch.incidentClosed ? 1 : 0) : row.incident_closed,
       voice_started_at: patch.voiceStartedAt !== undefined ? patch.voiceStartedAt : row.voice_started_at,

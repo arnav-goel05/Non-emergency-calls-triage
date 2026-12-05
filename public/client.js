@@ -1,7 +1,7 @@
 import { createCallClock } from './call-clock.js';
 
 const element = (id) => document.getElementById(id);
-const sharedCallerPage = location.pathname === '/caller';
+const sharedCallerPage = location.pathname === '/caller' || location.pathname === '/caller/';
 const expectedRole = sharedCallerPage ? 'caller' : 'operator';
 const storageKey = 'atlas-operator-session';
 const historyKey = 'atlas-operator-incidents';
@@ -106,14 +106,26 @@ function encodeAccess({ id, token }) {
   return id + '.' + token;
 }
 
+function readHistoryStorage() {
+  for (const store of [localStorage, sessionStorage]) {
+    try {
+      const raw = store.getItem(historyKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(parseAccess).filter(Boolean);
+      }
+    } catch {
+      // Try next storage tier.
+    }
+  }
+  return [];
+}
+
 function loadSavedCredentials() {
   if (sharedCallerPage) return parseAccess(location.hash.slice(1));
   try {
     const current = parseAccess(sessionStorage.getItem(storageKey));
-    const savedRaw = JSON.parse(sessionStorage.getItem(historyKey) ?? '[]');
-    savedIncidents = Array.isArray(savedRaw)
-      ? savedRaw.map(parseAccess).filter(Boolean)
-      : [];
+    savedIncidents = readHistoryStorage();
     if (current && !savedIncidents.some(({ id }) => id === current.id)) {
       savedIncidents.unshift(current);
     }
@@ -129,9 +141,18 @@ function rememberIncidents(current) {
   try {
     if (current) sessionStorage.setItem(storageKey, encodeAccess(current));
     else sessionStorage.removeItem(storageKey);
-    sessionStorage.setItem(historyKey, JSON.stringify(savedIncidents.map(encodeAccess)));
   } catch {
-    // Browser storage may be unavailable in restricted contexts.
+    // Session storage may be unavailable in restricted contexts.
+  }
+  const encodedList = JSON.stringify(savedIncidents.map(encodeAccess));
+  try {
+    localStorage.setItem(historyKey, encodedList);
+  } catch {
+    try {
+      sessionStorage.setItem(historyKey, encodedList);
+    } catch {
+      // Ignore storage quota / privacy restrictions.
+    }
   }
 }
 
@@ -167,19 +188,20 @@ async function syncHistoryFromServer() {
   try {
     const data = await request('/api/sessions', { credentials: access });
     if (!Array.isArray(data.sessions)) return;
-    for (const item of data.sessions) {
-      if (item.operatorToken) {
-        mergeSavedIncident(
-          { id: item.id, token: item.operatorToken },
-          { title: item.title, caseNumber: item.caseNumber },
-        );
-      }
-    }
+    const byId = new Map(data.sessions.map((item) => [item.id, item]));
+    savedIncidents = savedIncidents
+      .filter((item) => byId.has(item.id) || item.id === access?.id)
+      .map((item) => {
+        const remote = byId.get(item.id);
+        return remote
+          ? { ...item, title: remote.title, caseNumber: remote.caseNumber }
+          : item;
+      });
     rememberIncidents(access);
     updateHistorySelect();
     render();
   } catch {
-    // History sync is non-fatal; sessionStorage credentials still work.
+    // History sync is non-fatal; browser-stored credentials still work.
   }
 }
 
@@ -215,7 +237,7 @@ function formatTime(elapsed, padded = true) {
 
 function updateTimer() {
   const startedAt = snapshot?.voiceStartedAt ?? localVoiceStartedAt;
-  const endedAt = snapshot?.voiceHungUp ? snapshot.voiceEndedAt : snapshot?.voiceEndedAt;
+  const endedAt = snapshot?.voiceEndedAt;
   const liveTime = callClock.now() ?? Date.now();
   const endpoint = endedAt ?? liveTime;
   const elapsed = startedAt == null ? 0 : Math.max(0, endpoint - startedAt);
@@ -690,6 +712,12 @@ function connectEventStream(credentials) {
 
   source.addEventListener('error', () => {
     if (eventSource !== source) return;
+    if (source.readyState === EventSource.CLOSED) {
+      closeEventStream();
+      sessionUnavailable = true;
+      void hydrateAndSubscribe(credentials);
+      return;
+    }
     sessionUnavailable = true;
     showError(errorBox, 'Connection interrupted. Reconnecting to live session…');
     render();
@@ -880,7 +908,7 @@ element('person-picker').addEventListener('click', (event) => {
 startVoice.addEventListener('click', () => {
   if (!callerViewOpen || startVoice.hidden || startVoice.disabled) return;
   voiceStatus = 'listening';
-  localVoiceStartedAt = Date.now();
+  localVoiceStartedAt = callClock.now() ?? Date.now();
   muteButton.setAttribute('aria-pressed', 'false');
   showError(voiceError);
   render();
