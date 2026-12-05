@@ -290,7 +290,9 @@ function updateMessages() {
     if (message.role === 'session') continue;
     let time = shownMessages.get(message.id);
     const estimatedVoice = message.channel === 'voice' && message.occurredAt == null;
-    const displayedAt = estimatedVoice ? Math.min(message.createdAt, endedAt ?? Infinity) : message.createdAt;
+    const displayedAt = estimatedVoice
+      ? Math.min(message.createdAt, endedAt ?? Infinity)
+      : (message.occurredAt ?? message.createdAt);
     const offset = displayedAt - startedAt;
     const labelTime = offset <= -1_000 ? '−' + formatTime(-offset, false) : formatTime(offset, false);
 

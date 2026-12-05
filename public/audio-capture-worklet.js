@@ -49,7 +49,10 @@ class AtlasPcmCaptureProcessor extends AudioWorkletProcessor {
     const len = channel.length;
     let phase = this.phase;
 
-    while (phase < len) {
+    // Stop before len - 1 so any fractional position between channel[len - 1] and the next
+    // block's channel[0] carries over into [-1, 0) on the next quantum for true cross-block
+    // linear interpolation (critical for non-integer ratios such as 44.1 kHz -> 16 kHz).
+    while (phase < len - 1) {
       const idx = Math.floor(phase);
       const frac = phase - idx;
       let sample;
@@ -57,10 +60,10 @@ class AtlasPcmCaptureProcessor extends AudioWorkletProcessor {
       if (idx < 0) {
         const s0 = this.hasPrev ? this.prevSample : channel[0];
         const s1 = channel[0];
-        sample = s0 + (s1 - s0) * (frac + 1);
+        sample = s0 + (s1 - s0) * frac;
       } else {
         const s0 = channel[idx];
-        const s1 = idx + 1 < len ? channel[idx + 1] : s0;
+        const s1 = channel[idx + 1];
         sample = s0 + (s1 - s0) * frac;
       }
 

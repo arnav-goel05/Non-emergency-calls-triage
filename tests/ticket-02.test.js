@@ -821,3 +821,261 @@ test('POST /voice-text starts upstream Gemini session cleanly when no browser WS
     cleanupTempDir(dir);
   }
 });
+
+test('Barge-in preserves chronology without splitting caller speech, and multi-call toolCallCancellation suppresses all cancelled calls', async () => {
+  const { dir, dbPath } = createTempDbPath('bargein-multicancel');
+  const fakeGemini = createFakeGeminiServer();
+  const gemini = await fakeGemini.listen();
+
+  const executedCallIds = [];
+  let releaseFirst;
+  const firstStarted = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let finishFirst;
+  const firstGate = new Promise((resolve) => {
+    finishFirst = resolve;
+  });
+  let onCancelled;
+  const cancelProcessed = new Promise((resolve) => {
+    onCancelled = resolve;
+  });
+
+  const app = createAtlasServer({
+    port: 0,
+    dbPath,
+    sseKeepaliveMs: 0,
+    geminiWsUrl: gemini.url,
+    geminiApiKey: 'secret+key/with=special&chars',
+    onGeminiToolCall: async ({ callId }) => {
+      executedCallIds.push(callId);
+      if (callId === 'batch_1') {
+        releaseFirst();
+        await firstGate;
+      }
+      return { output: { ok: true } };
+    },
+    onGeminiToolCallCancellation: ({ ids }) => {
+      onCancelled(ids);
+    },
+  });
+
+  try {
+    const { url } = await app.listen(0);
+    const wsBase = url.replace(/^http/, 'ws');
+    const created = (await apiJson(url, '/api/sessions', { method: 'POST', body: {} })).data;
+    const { id, operatorToken, callerToken } = created;
+
+    const browser = connectBrowserWs(`${wsBase}/api/sessions/${id}/voice-ws?token=${callerToken}`);
+    try {
+      const [geminiConn] = await Promise.all([fakeGemini.waitForConnection(0), browser.openPromise]);
+      await geminiConn.waitForMessage((m) => Boolean(m.setup));
+      geminiConn.sendJson({ setupComplete: {} });
+      await browser.waitForMessage((m) => m.type === 'ready');
+
+      // 1. Barge-in chronology: assistant speaking -> caller starts interrupting -> interrupted:true -> caller finishes -> assistant replies
+      geminiConn.sendJson({
+        serverContent: {
+          modelTurn: {
+            parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(320, 1).toString('base64') } }],
+          },
+          outputTranscription: { text: 'Can you confirm the block number—' },
+        },
+      });
+      // Caller begins speaking during assistant output, before interrupted arrives
+      geminiConn.sendJson({
+        serverContent: {
+          inputTranscription: { text: 'Wait, it is Block 185 ' },
+        },
+      });
+      geminiConn.sendJson({
+        serverContent: {
+          interrupted: true,
+        },
+      });
+      await browser.waitForMessage((m) => m.type === 'interrupted');
+
+      // Caller finishes their barge-in utterance after interrupted:true
+      geminiConn.sendJson({
+        serverContent: {
+          inputTranscription: { text: 'Toa Payoh Central, not 183.' },
+        },
+      });
+      // Assistant replies to the full unsplit caller utterance
+      geminiConn.sendJson({
+        serverContent: {
+          outputTranscription: { text: 'Understood, updating to Block 185 Toa Payoh Central.' },
+          turnComplete: true,
+        },
+      });
+      await browser.waitForMessage((m) => m.type === 'turn_complete');
+
+      const snapAfterBargeIn = await apiJson(url, `/api/sessions/${id}`, { token: operatorToken });
+      assert.equal(snapAfterBargeIn.status, 200);
+      assert.equal(snapAfterBargeIn.data.messages.length, 3);
+      assert.equal(snapAfterBargeIn.data.messages[0].role, 'assistant');
+      assert.equal(snapAfterBargeIn.data.messages[0].text, 'Can you confirm the block number—');
+      assert.equal(snapAfterBargeIn.data.messages[0].meta?.interrupted, true);
+      assert.equal(snapAfterBargeIn.data.messages[1].role, 'caller');
+      assert.equal(snapAfterBargeIn.data.messages[1].text, 'Wait, it is Block 185 Toa Payoh Central, not 183.');
+      assert.equal(snapAfterBargeIn.data.messages[2].role, 'assistant');
+      assert.equal(snapAfterBargeIn.data.messages[2].text, 'Understood, updating to Block 185 Toa Payoh Central.');
+
+      // 2. Multi-call toolCallCancellation: [batch_1, batch_2] cancelled while batch_1 is awaiting onToolCall
+      geminiConn.sendJson({
+        toolCall: {
+          functionCalls: [
+            { id: 'batch_1', name: 'update_incident_facts', args: { incidentLocation: 'Block 185' } },
+            { id: 'batch_2', name: 'record_caller_feeling', args: { feeling: 'worried', quote: 'hurry' } },
+          ],
+        },
+      });
+      await firstStarted;
+      geminiConn.sendJson({
+        toolCallCancellation: { ids: ['batch_1', 'batch_2'] },
+      });
+      const cancelledIds = await cancelProcessed;
+      assert.deepEqual(cancelledIds, ['batch_1', 'batch_2']);
+      finishFirst();
+      await new Promise((r) => setTimeout(r, 50));
+
+      assert.deepEqual(executedCallIds, ['batch_1'], 'Cancelled batch_2 must not execute');
+      assert.equal(
+        geminiConn.messages.some((m) => Boolean(m.toolResponse)),
+        false,
+        'Neither batch_1 nor batch_2 should emit an orphan toolResponse',
+      );
+
+      // 3. Encoded API key redaction check
+      const encodedSecret = encodeURIComponent('secret+key/with=special&chars');
+      geminiConn.sendJson({
+        error: { code: 500, message: `Upstream failure key=${encodedSecret}` },
+      });
+      const errFrame = await browser.waitForMessage((m) => m.type === 'error');
+      assert.equal(errFrame.message.includes(encodedSecret), false);
+      assert.equal(errFrame.message.includes('secret+key'), false);
+    } finally {
+      try {
+        browser.ws.close();
+      } catch {
+        // Ignore.
+      }
+    }
+  } finally {
+    await app.close();
+    await fakeGemini.close();
+    cleanupTempDir(dir);
+  }
+});
+
+test('Backpressure drops stale audio chunks without dropping control/transcript frames, /voice-text validates inputs, and closing incident tears down active voice relay', async () => {
+  const { dir, dbPath } = createTempDbPath('backpressure-close');
+  const fakeGemini = createFakeGeminiServer();
+  const gemini = await fakeGemini.listen();
+
+  const app = createAtlasServer({
+    port: 0,
+    dbPath,
+    sseKeepaliveMs: 0,
+    geminiWsUrl: gemini.url,
+    geminiApiKey: 'test-key',
+    voiceMetricsIntervalMs: 0,
+    maxAudioBufferedBytes: 1024,
+  });
+
+  try {
+    const { url } = await app.listen(0);
+    const wsBase = url.replace(/^http/, 'ws');
+    const created = (await apiJson(url, '/api/sessions', { method: 'POST', body: {} })).data;
+    const { id, operatorToken, callerToken } = created;
+
+    // 1. /voice-text rejects >4000 chars and non-string text values with 400
+    for (const badText of ['a'.repeat(4001), 123, { text: 'nested' }, null, ['arr']]) {
+      const res = await apiJson(url, `/api/sessions/${id}/voice-text`, {
+        method: 'POST',
+        token: callerToken,
+        body: { text: badText },
+      });
+      assert.equal(res.status, 400, `Expected 400 for text=${JSON.stringify(badText).slice(0, 30)}`);
+    }
+
+    // 2. Backpressure drop protection: saturate browser socket buffer with large audio chunks,
+    // verify stale audio is dropped & counted while transcript + turn_complete still arrive intact.
+    const browser = connectBrowserWs(`${wsBase}/api/sessions/${id}/voice-ws?token=${callerToken}`);
+    try {
+      const [geminiConn] = await Promise.all([fakeGemini.waitForConnection(0), browser.openPromise]);
+      await geminiConn.waitForMessage((m) => Boolean(m.setup));
+      geminiConn.sendJson({ setupComplete: {} });
+      await browser.waitForMessage((m) => m.type === 'ready');
+
+      // Pause client socket reads and push >2.5 MB to fill the OS loopback TCP window so server
+      // ws.bufferedAmount exceeds maxAudioBufferedBytes (1024 B) on real sockets.
+      browser.ws._socket.pause();
+      const bigAudioChunk = Buffer.alloc(64 * 1024, 0x77).toString('base64');
+      const totalSent = 35;
+      for (let i = 0; i < totalSent; i += 1) {
+        geminiConn.sendJson({
+          serverContent: {
+            modelTurn: {
+              parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: bigAudioChunk } }],
+            },
+          },
+        });
+      }
+      geminiConn.sendJson({
+        serverContent: {
+          outputTranscription: { text: 'Control and transcript frames are never dropped.' },
+          turnComplete: true,
+        },
+      });
+
+      // Allow proxy to process the burst while client socket is paused, then resume reads
+      await new Promise((r) => setTimeout(r, 150));
+      browser.ws._socket.resume();
+
+      const turnDone = await browser.waitForMessage((m) => m.type === 'turn_complete');
+      assert.equal(turnDone.type, 'turn_complete');
+      const transcriptFrame = await browser.waitForMessage(
+        (m) => m.type === 'transcript' && m.role === 'assistant',
+      );
+      assert.equal(transcriptFrame.text, 'Control and transcript frames are never dropped.');
+
+      const stats = app.voiceProxy.getSessionStats(id);
+      assert.equal(stats.active, true);
+      assert.ok(
+        stats.droppedBrowserAudioChunks >= 1,
+        `Expected droppedBrowserAudioChunks >= 1 under backpressure, got ${stats.droppedBrowserAudioChunks}`,
+      );
+      const audioFramesReceived = browser.messages.filter((m) => m.type === 'audio').length;
+      assert.ok(
+        audioFramesReceived < totalSent,
+        `Expected some audio chunks dropped (${audioFramesReceived} < ${totalSent})`,
+      );
+
+      // 3. PATCH /incident { incidentClosed: true } tears down active upstream Gemini voice session
+      const closeRes = await apiJson(url, `/api/sessions/${id}/incident`, {
+        method: 'PATCH',
+        token: operatorToken,
+        body: { incidentClosed: true },
+      });
+      assert.equal(closeRes.status, 200);
+
+      await Promise.all([geminiConn.closedPromise, browser.closedPromise]);
+      assert.equal(app.voiceProxy.hasActiveSession(id), false);
+
+      const postCloseDiag = await apiJson(url, `/api/sessions/${id}/diagnostics`, { token: operatorToken });
+      const metricEvt = postCloseDiag.data.events.find((e) => e.event === 'audio.metrics');
+      assert.ok(metricEvt && metricEvt.payload.droppedBrowserAudioChunks >= 1);
+    } finally {
+      try {
+        browser.ws.close();
+      } catch {
+        // Ignore.
+      }
+    }
+  } finally {
+    await app.close();
+    await fakeGemini.close();
+    cleanupTempDir(dir);
+  }
+});

@@ -8,6 +8,7 @@ import { createObservability } from './observability.js';
 import { createSseHub } from './sse.js';
 import { createSessionService } from './sessions.js';
 import { createVoiceProxy } from './voice-ws.js';
+import { sanitizeSecretText } from './gemini-live.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -137,6 +138,7 @@ export function createAtlasServer(options = {}) {
     onToolCall: options.onGeminiToolCall ?? null,
     onToolCallCancellation: options.onGeminiToolCallCancellation ?? null,
     metricsIntervalMs: options.voiceMetricsIntervalMs,
+    maxAudioBufferedBytes: options.maxAudioBufferedBytes,
   });
 
   function requireAuth(req, url, sessionId, { operatorOnly = false } = {}) {
@@ -299,6 +301,12 @@ export function createAtlasServer(options = {}) {
             sendJson(res, result.status, { error: result.error });
             return;
           }
+          if (body.incidentClosed === true || body.voiceHungUp === true) {
+            voiceProxy.closeSession(sessionId, {
+              hungUp: body.voiceHungUp === true,
+              reason: body.incidentClosed === true ? 'incident_closed' : 'operator_hangup',
+            });
+          }
           sendJson(res, 200, result);
           return;
         }
@@ -382,6 +390,7 @@ export function createAtlasServer(options = {}) {
       serveStaticFile(res, resolved, method);
     } catch (error) {
       const status = Number.isInteger(error?.status) ? error.status : 500;
+      const safeErrorMessage = sanitizeSecretText(error?.message || 'Internal server error.', config.geminiApiKey);
       observability.emit({
         sessionId: trackedSessionId,
         category: 'error',
@@ -391,11 +400,11 @@ export function createAtlasServer(options = {}) {
           method,
           path: pathname,
           statusCode: status,
-          message: error?.message || 'Internal server error.',
+          message: safeErrorMessage,
         },
       });
       if (!res.headersSent) {
-        sendJson(res, status, { error: status >= 500 ? 'Internal server error.' : error.message });
+        sendJson(res, status, { error: status >= 500 ? 'Internal server error.' : safeErrorMessage });
       } else if (!res.writableEnded) {
         res.end();
       }

@@ -80,6 +80,7 @@ export function createVoiceProxy({
   onToolCall = null,
   onToolCallCancellation = null,
   metricsIntervalMs = METRICS_INTERVAL_MS,
+  maxAudioBufferedBytes = MAX_AUDIO_BUFFERED_BYTES,
 } = {}) {
   const wss = new WebSocketServer({ noServer: true });
   const activeSessions = new Map();
@@ -88,6 +89,10 @@ export function createVoiceProxy({
   const resolvedModel = geminiLiveModel ?? config.geminiLiveModel ?? DEFAULT_GEMINI_LIVE_MODEL;
   const resolvedVoiceName = voiceName || DEFAULT_GEMINI_VOICE_NAME;
   const resolvedSystemInstruction = systemInstruction || SPF_INTAKE_SYSTEM_INSTRUCTION;
+  const audioBackpressureLimit =
+    Number.isFinite(maxAudioBufferedBytes) && maxAudioBufferedBytes >= 0
+      ? maxAudioBufferedBytes
+      : MAX_AUDIO_BUFFERED_BYTES;
 
   function isUpstreamConfigured() {
     return Boolean((typeof geminiWsUrl === 'string' && geminiWsUrl.trim()) || resolvedApiKey);
@@ -100,7 +105,7 @@ export function createVoiceProxy({
   function sendJsonToBrowser(entry, payload, { isAudio = false } = {}) {
     const ws = entry.browserWs;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    if (isAudio && ws.bufferedAmount > MAX_AUDIO_BUFFERED_BYTES) {
+    if (isAudio && ws.bufferedAmount > audioBackpressureLimit) {
       entry.metrics.droppedBrowserAudioChunks += 1;
       return false;
     }
@@ -115,7 +120,7 @@ export function createVoiceProxy({
   function sendJsonToGemini(entry, payload, { isAudio = false } = {}) {
     const ws = entry.geminiWs;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    if (isAudio && ws.bufferedAmount > MAX_AUDIO_BUFFERED_BYTES) {
+    if (isAudio && ws.bufferedAmount > audioBackpressureLimit) {
       entry.metrics.droppedGeminiAudioChunks += 1;
       return false;
     }
@@ -240,11 +245,21 @@ export function createVoiceProxy({
     // Ensure caller's spoken words are persisted BEFORE tool validation so sourceTurnId exists.
     flushInputTranscript(entry, { reason: 'pre_tool_call' });
 
-    const responses = [];
-    for (const fc of functionCalls) {
-      if (!fc || !fc.id || !fc.name) continue;
+    const validCalls = functionCalls.filter((fc) => fc && fc.id && fc.name);
+    // Pre-register every call ID before awaiting any handler so a mid-batch toolCallCancellation
+    // cancels both in-flight and not-yet-started calls cleanly.
+    for (const fc of validCalls) {
       entry.pendingToolCallIds.add(fc.id);
+    }
+    if (validCalls.length > 0) {
       entry.awaitingPostToolTurn = true;
+    }
+
+    const responses = [];
+    for (const fc of validCalls) {
+      if (entry.closed || !entry.pendingToolCallIds.has(fc.id)) {
+        continue;
+      }
       const startedAt = Date.now();
 
       observability?.emit({
@@ -277,7 +292,7 @@ export function createVoiceProxy({
       }
 
       // Never send a toolResponse for a tool call that was cancelled during execution.
-      if (!entry.pendingToolCallIds.has(fc.id)) {
+      if (entry.closed || !entry.pendingToolCallIds.has(fc.id)) {
         continue;
       }
       entry.pendingToolCallIds.delete(fc.id);
@@ -405,7 +420,6 @@ export function createVoiceProxy({
     }
 
     if (sc.interrupted === true) {
-      flushInputTranscript(entry, { reason: 'interrupted' });
       entry.metrics.interruptions += 1;
       observability?.emit({
         sessionId: entry.sessionId,
@@ -418,6 +432,8 @@ export function createVoiceProxy({
         },
       });
       // Immediately instruct browser to flush audio queue and suppress remaining parts of this message.
+      // Flush ONLY the interrupted assistant turn here; keep inputTranscriptBuf intact so the caller's
+      // new barge-in utterance stays whole and persists chronologically AFTER the interrupted reply.
       sendJsonToBrowser(entry, { type: 'interrupted' });
       flushOutputTranscript(entry, { interrupted: true, reason: 'interrupted' });
       entry.hasAssistantAudioInTurn = false;
@@ -599,7 +615,28 @@ export function createVoiceProxy({
       apiKey: resolvedApiKey,
     });
 
-    const geminiWs = new WebSocket(upstreamUrl);
+    let geminiWs;
+    try {
+      geminiWs = new WebSocket(upstreamUrl);
+    } catch (err) {
+      const safeMsg = sanitize(err?.message || 'Failed to open upstream Gemini Live connection.');
+      observability?.emit({
+        sessionId,
+        category: 'gemini',
+        event: 'ws.gemini_error',
+        level: 'error',
+        payload: { relayId, message: safeMsg },
+      });
+      entry.closed = true;
+      if (entry.metricsTimer) {
+        clearInterval(entry.metricsTimer);
+        entry.metricsTimer = null;
+      }
+      sendJsonToBrowser(entry, { type: 'error', message: safeMsg });
+      safeCloseWs(browserWs, 1011, 'upstream_init_failed');
+      entry.rejectReady?.(new Error(safeMsg));
+      return entry;
+    }
     entry.geminiWs = geminiWs;
 
     geminiWs.on('open', () => {
@@ -779,11 +816,21 @@ export function createVoiceProxy({
   }
 
   function sendOrQueueUpstream(entry, frame) {
-    if (entry.setupComplete && entry.geminiWs?.readyState === WebSocket.OPEN) {
-      return sendJsonToGemini(entry, frame);
+    if (!entry || entry.closed) return false;
+    if (entry.setupComplete) {
+      if (entry.geminiWs?.readyState === WebSocket.OPEN) {
+        return sendJsonToGemini(entry, frame);
+      }
+      return false;
     }
-    entry.pendingUpstreamFrames.push(frame);
-    return true;
+    if (
+      entry.geminiWs &&
+      (entry.geminiWs.readyState === WebSocket.CONNECTING || entry.geminiWs.readyState === WebSocket.OPEN)
+    ) {
+      entry.pendingUpstreamFrames.push(frame);
+      return true;
+    }
+    return false;
   }
 
   async function injectCallerTextTurn(sessionId, rawText, { channel = 'voice', meta = null } = {}) {
@@ -804,8 +851,18 @@ export function createVoiceProxy({
     }
 
     let entry = activeSessions.get(sessionId) ?? null;
-    let startedUpstream = false;
+    if (
+      entry &&
+      (entry.closed ||
+        !entry.geminiWs ||
+        entry.geminiWs.readyState === WebSocket.CLOSING ||
+        entry.geminiWs.readyState === WebSocket.CLOSED)
+    ) {
+      cleanupEntry(entry, { hungUp: false, reason: 'stale_upstream_replaced', closeCode: 1000 });
+      entry = null;
+    }
 
+    let startedUpstream = false;
     if (!entry) {
       if (!isUpstreamConfigured()) {
         return { ok: false, status: 503, error: 'Gemini API key is not configured on the server.' };
@@ -813,6 +870,9 @@ export function createVoiceProxy({
       entry = createUpstreamEntry(sessionId, null);
       startedUpstream = true;
     }
+
+    // Flush any pending spoken input before persisting the injected text turn to preserve chronology.
+    flushInputTranscript(entry, { reason: 'text_turn_injected' });
 
     const saved = sessions.addMessage(sessionId, 'caller', {
       role: 'caller',
@@ -826,7 +886,7 @@ export function createVoiceProxy({
     }
 
     const frame = buildClientTextTurnFrame(text, { turnComplete: true });
-    sendOrQueueUpstream(entry, frame);
+    const deliveredLive = sendOrQueueUpstream(entry, frame);
 
     observability?.emit({
       sessionId,
@@ -837,14 +897,14 @@ export function createVoiceProxy({
         messageId: saved.message.id,
         seq: saved.message.seq,
         textLength: text.length,
-        deliveredLive: true,
+        deliveredLive,
         startedUpstream,
       },
     });
 
     return {
       ok: true,
-      deliveredLive: true,
+      deliveredLive,
       startedUpstream,
       message: saved.message,
       snapshot: saved.snapshot,
@@ -872,7 +932,7 @@ export function createVoiceProxy({
     }
 
     const frame = buildOperatorSystemUpdateFrame(cleaned);
-    sendOrQueueUpstream(entry, frame);
+    const deliveredLive = sendOrQueueUpstream(entry, frame);
 
     observability?.emit({
       sessionId,
@@ -881,13 +941,19 @@ export function createVoiceProxy({
       payload: {
         relayId: entry.relayId,
         actionType,
-        deliveredLive: true,
-        queuedUntilSetup: !entry.setupComplete,
+        deliveredLive,
+        queuedUntilSetup: deliveredLive && !entry.setupComplete,
         textLength: cleaned.length,
       },
     });
 
-    return { ok: true, deliveredLive: true };
+    return { ok: true, deliveredLive };
+  }
+
+  function closeSession(sessionId, { hungUp = false, reason = 'session_closed' } = {}) {
+    const entry = activeSessions.get(sessionId);
+    if (!entry) return null;
+    return cleanupEntry(entry, { hungUp, reason, closeCode: 1000 });
   }
 
   function endSession(sessionId, { reason = 'caller_hangup' } = {}) {
@@ -1027,6 +1093,7 @@ export function createVoiceProxy({
     getSessionStats,
     injectCallerTextTurn,
     injectOperatorSystemUpdate,
+    closeSession,
     endSession,
     closeAll,
   };

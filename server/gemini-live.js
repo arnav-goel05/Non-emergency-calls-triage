@@ -151,10 +151,13 @@ export async function decodeWsJsonFrame(raw) {
 }
 
 export function sanitizeSecretText(message, secret) {
-  const raw = String(message ?? '');
-  if (!secret) return raw.replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
-  return raw
-    .split(secret)
-    .join('[REDACTED]')
-    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
+  let out = String(message ?? '');
+  if (secret) {
+    out = out.split(secret).join('[REDACTED]');
+    const encoded = encodeURIComponent(secret);
+    if (encoded && encoded !== secret) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
+  }
+  return out.replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
 }

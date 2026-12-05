@@ -138,9 +138,7 @@ export function createVoiceClient({
     }
   }
 
-  function stopAudioHardware() {
-    flushPlayback();
-
+  function stopCaptureHardware() {
     if (workletNode) {
       try {
         workletNode.port.onmessage = null;
@@ -186,13 +184,18 @@ export function createVoiceClient({
       void ctx.close().catch(() => {});
     }
 
+    micAvailable = false;
+  }
+
+  function stopAudioHardware() {
+    flushPlayback();
+    stopCaptureHardware();
+
     if (playbackCtx) {
       const ctx = playbackCtx;
       playbackCtx = null;
       void ctx.close().catch(() => {});
     }
-
-    micAvailable = false;
   }
 
   async function initMicrophone(currentWs) {
@@ -230,7 +233,7 @@ export function createVoiceClient({
 
       await captureCtx.audioWorklet.addModule('/audio-capture-worklet.js');
       if (ws !== currentWs) {
-        stopAudioHardware();
+        stopCaptureHardware();
         return;
       }
 
@@ -289,7 +292,7 @@ export function createVoiceClient({
 
       micAvailable = true;
     } catch {
-      micAvailable = false;
+      stopCaptureHardware();
       onError('Microphone unavailable — connected in listen-only mode (text injection still works).');
     }
   }
