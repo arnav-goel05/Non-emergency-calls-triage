@@ -651,6 +651,7 @@ export function createCallerCueCard({
   let callActive = false;
   let callEnded = false;
   let sendingBeatId = null;
+  let lastRenderSignature = null;
   const completedBeats = new Set();
   const sentBeats = new Set();
   const beatErrors = new Map();
@@ -800,11 +801,45 @@ export function createCallerCueCard({
   function render() {
     const resolvedId = currentScenarioId ?? getScenarioId?.() ?? null;
     const scenario = getScenarioById(resolvedId);
+    const sendAllowed = isSendAllowed();
+
+    const nextSignature = scenario
+      ? JSON.stringify([
+          scenario.id,
+          currentSessionKey,
+          collapsed,
+          callActive,
+          callEnded,
+          sendAllowed,
+          sendingBeatId,
+          [...completedBeats].sort(),
+          [...sentBeats].sort(),
+          [...beatErrors.entries()].sort(([a], [b]) => a.localeCompare(b)),
+        ])
+      : 'empty';
+
+    if (nextSignature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = nextSignature;
 
     if (!scenario) {
       root.hidden = true;
       root.removeAttribute('data-scenario-id');
       return;
+    }
+
+    // Capture keyboard focus inside beatList before rebuilding so focus never drops to BODY.
+    let focusedTarget = null;
+    const activeEl = document.activeElement;
+    if (activeEl && beatList.contains(activeEl)) {
+      const beatRow = activeEl.closest('[data-beat-id]');
+      if (beatRow) {
+        focusedTarget = {
+          beatId: beatRow.dataset.beatId,
+          kind: activeEl.classList.contains('cue-send-btn') ? 'send' : activeEl.type === 'checkbox' ? 'checkbox' : null,
+        };
+      }
     }
 
     root.hidden = false;
@@ -822,7 +857,6 @@ export function createCallerCueCard({
     const completedCallerCount = callerBeats.filter((beat) => completedBeats.has(beat.id)).length;
     progressPill.textContent = `${completedCallerCount} / ${callerBeats.length} beats`;
 
-    const sendAllowed = isSendAllowed();
     callHint.textContent = callEnded
       ? 'Call ended — choose a scenario from the top bar to start a fresh run.'
       : callActive
@@ -990,6 +1024,19 @@ export function createCallerCueCard({
       }
 
       beatList.append(li);
+    }
+
+    if (focusedTarget && !collapsed) {
+      const selector =
+        focusedTarget.kind === 'send'
+          ? `button.cue-send-btn[data-beat-id="${focusedTarget.beatId}"]`
+          : focusedTarget.kind === 'checkbox'
+            ? `[data-beat-id="${focusedTarget.beatId}"] input[type="checkbox"]`
+            : null;
+      const restored = selector ? beatList.querySelector(selector) : null;
+      if (restored && !restored.disabled) {
+        restored.focus({ preventScroll: true });
+      }
     }
   }
 

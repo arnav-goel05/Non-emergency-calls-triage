@@ -12,9 +12,9 @@ const CALLER_FALLBACK_LABELS = {
 };
 
 const DEFAULT_ROUTINE_GUIDANCE_STEPS = [
-  '1. Trigger bank kill-switch / freeze account immediately',
-  '2. File an SPF e-Report online (police.gov.sg)',
-  '3. Call 1799 ScamShield helpline for verification and support',
+  'Trigger bank kill-switch / freeze account immediately',
+  'File an SPF e-Report online (police.gov.sg)',
+  'Call 1799 ScamShield helpline for verification and support',
 ];
 
 function setText(node, text) {
@@ -215,8 +215,11 @@ export function createDispatchPanel({
 
   function renderGuidanceSteps(stepsData) {
     if (!guidanceStepsList) return;
+    const stripLeadingNumber = (text) => String(text ?? '').replace(/^\s*\d+[.)]\s+/, '').trim();
     const items = Array.isArray(stepsData) && stepsData.length > 0
-      ? stepsData.map((item) => (typeof item === 'string' ? item : `${item.step}. ${item.title}`))
+      ? stepsData
+          .map((item) => stripLeadingNumber(typeof item === 'string' ? item : item?.title ?? ''))
+          .filter(Boolean)
       : DEFAULT_ROUTINE_GUIDANCE_STEPS;
     const key = JSON.stringify(items);
     if (key === lastRenderedGuidanceStepsKey) return;
@@ -458,7 +461,11 @@ export function createDispatchPanel({
         const proposedType = incident?.proposedAction?.type ?? null;
         const isOngoingThreat =
           incident?.fields?.threat?.kind === 'active' || incident?.review === 'immediate-threat';
-        const isScamCategory = incident?.fields?.category?.kind === 'scam-fraud';
+        const isActiveOrPropertyCategory =
+          incident?.fields?.category?.kind === 'active-threat' ||
+          incident?.fields?.category?.kind === 'property-crime';
+        const isScamCategory =
+          incident?.fields?.category?.kind === 'scam-fraud' || Boolean(incident?.fields?.scamBank);
         const hasIncidentData = Boolean(
           incident?.fields?.incident ||
             incident?.fields?.category ||
@@ -469,10 +476,14 @@ export function createDispatchPanel({
           latestGuidance ||
             proposedType === 'routine-guidance' ||
             isScamCategory ||
-            (hasIncidentData && !isOngoingThreat && proposedType !== 'urgent-dispatch' && proposedType !== 'priority-patrol'),
+            (hasIncidentData &&
+              !isOngoingThreat &&
+              !isActiveOrPropertyCategory &&
+              proposedType !== 'urgent-dispatch' &&
+              proposedType !== 'priority-patrol'),
         );
 
-        guidanceBox.hidden = !snapshot;
+        guidanceBox.hidden = !snapshot || !recommended;
         guidanceBox.dataset.state = latestGuidance ? 'approved' : 'available';
         guidanceBox.dataset.recommended = recommended ? 'true' : 'false';
         guidanceBox.classList.toggle('is-recommended', recommended);
