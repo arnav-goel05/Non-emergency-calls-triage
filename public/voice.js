@@ -1,3 +1,5 @@
+import { createVoiceLevelMeter } from './voice-level.js';
+
 const OUTPUT_SAMPLE_RATE = 24000;
 const JITTER_LEAD_SEC = 0.025;
 const MAX_WS_BUFFERED_BYTES = 256 * 1024;
@@ -31,6 +33,7 @@ export function createVoiceClient({
   onTranscript = () => {},
   onEnded = () => {},
   onMicRms = () => {},
+  onVoiceCue = null,
 } = {}) {
   let ws = null;
   let captureCtx = null;
@@ -39,6 +42,7 @@ export function createVoiceClient({
   let sourceNode = null;
   let workletNode = null;
   let silentGain = null;
+  let voiceLevelMeter = null;
 
   let status = 'idle';
   let isReady = false;
@@ -76,6 +80,7 @@ export function createVoiceClient({
     activeSources.clear();
     nextPlayTime = 0;
     highRmsStreak = 0;
+    voiceLevelMeter?.setAssistantSpeaking(false);
     if (status === 'speaking' && isReady) {
       setStatus('listening');
     }
@@ -111,6 +116,7 @@ export function createVoiceClient({
       playbackStartedAt = performance.now();
     }
     activeSources.add(src);
+    voiceLevelMeter?.setAssistantSpeaking(true);
     setStatus('speaking');
 
     src.onended = () => {
@@ -119,6 +125,9 @@ export function createVoiceClient({
         src.disconnect();
       } catch {
         // Ignore disconnect errors.
+      }
+      if (activeSources.size === 0) {
+        voiceLevelMeter?.setAssistantSpeaking(false);
       }
       if (epoch === playbackEpoch && activeSources.size === 0 && isReady && status === 'speaking') {
         setStatus('listening');
@@ -139,6 +148,15 @@ export function createVoiceClient({
   }
 
   function stopCaptureHardware() {
+    if (voiceLevelMeter) {
+      try {
+        voiceLevelMeter.close();
+      } catch {
+        // Ignore meter close errors.
+      }
+      voiceLevelMeter = null;
+    }
+
     if (workletNode) {
       try {
         workletNode.port.onmessage = null;
@@ -221,6 +239,25 @@ export function createVoiceClient({
       }
 
       mediaStream = stream;
+      voiceLevelMeter = createVoiceLevelMeter({
+        onCue(cue) {
+          if (muted || ws !== currentWs) return;
+          if (typeof onVoiceCue === 'function') {
+            onVoiceCue(cue);
+          } else if (currentWs.readyState === WebSocket.OPEN) {
+            currentWs.send(
+              JSON.stringify({
+                type: 'voice_cue',
+                voiceCue: cue.voiceCue,
+                voiceLevelDropDb: cue.voiceLevelDropDb,
+                messageId: cue.messageId ?? null,
+              }),
+            );
+          }
+        },
+      });
+      voiceLevelMeter.attach(mediaStream);
+
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       captureCtx = new AudioCtx();
       if (captureCtx.state === 'suspended') {
@@ -356,6 +393,12 @@ export function createVoiceClient({
       }
 
       if (msg.type === 'transcript') {
+        if (msg.role === 'caller' && msg.final && !muted && voiceLevelMeter) {
+          voiceLevelMeter.completeTurn({
+            transcript: msg.text,
+            messageId: msg.messageId ?? null,
+          });
+        }
         onTranscript(msg);
         return;
       }
@@ -393,6 +436,7 @@ export function createVoiceClient({
 
   function setMuted(nextMuted) {
     muted = Boolean(nextMuted);
+    voiceLevelMeter?.reset();
     if (workletNode) {
       try {
         workletNode.port.postMessage({ type: 'mute', muted });
@@ -455,10 +499,24 @@ export function createVoiceClient({
     setStatus('idle');
   }
 
+  function sendVoiceCue(cue) {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !cue) return false;
+    ws.send(
+      JSON.stringify({
+        type: 'voice_cue',
+        voiceCue: cue.voiceCue,
+        voiceLevelDropDb: cue.voiceLevelDropDb,
+        messageId: cue.messageId ?? null,
+      }),
+    );
+    return true;
+  }
+
   return {
     start,
     setMuted,
     sendTextTurn,
+    sendVoiceCue,
     end,
     disconnect,
     flushPlayback,

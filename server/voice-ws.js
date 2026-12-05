@@ -283,6 +283,17 @@ export function createVoiceProxy({
             name: fc.name,
             args: fc.args ?? {},
           });
+          if (responseBody?.output?.ok === false || responseBody?.ok === false) {
+            ok = false;
+          }
+        } else if (typeof sessions?.applyExtractedIncident === 'function') {
+          const applied = sessions.applyExtractedIncident(entry.sessionId, {
+            toolName: fc.name,
+            args: fc.args ?? {},
+            callId: fc.id,
+          });
+          ok = Boolean(applied.ok);
+          responseBody = { output: applied.toolResponse ?? { ok } };
         } else {
           responseBody = { output: { ok: true, recorded: true } };
         }
@@ -777,6 +788,27 @@ export function createVoiceProxy({
       if (msg.type === 'text') {
         if (typeof msg.text === 'string' && msg.text.trim()) {
           await injectCallerTextTurn(entry.sessionId, msg.text, { channel: 'voice' });
+        }
+        return;
+      }
+
+      if (msg.type === 'voice_cue') {
+        if (typeof sessions?.recordVoiceCue === 'function') {
+          const result = sessions.recordVoiceCue(entry.sessionId, {
+            voiceCue: msg.voiceCue,
+            voiceLevelDropDb: msg.voiceLevelDropDb ?? msg.dropDb,
+            messageId: typeof msg.messageId === 'string' ? msg.messageId : null,
+          });
+          sendJsonToBrowser(entry, {
+            type: 'voice_cue_ack',
+            ok: Boolean(result.ok),
+            ...(result.ok
+              ? {
+                  voiceCue: result.observation.voiceCue,
+                  voiceLevelDropDb: result.observation.voiceLevelDropDb,
+                }
+              : { error: result.error }),
+          });
         }
         return;
       }

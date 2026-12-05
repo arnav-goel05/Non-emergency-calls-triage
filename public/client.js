@@ -1,5 +1,8 @@
 import { createCallClock } from './call-clock.js';
+import { createDistressCard } from './distress.js';
+import { createIncidentReportCard } from './incident.js';
 import { createIncidentMap } from './incident-map.js';
+import { createPersonDescriptionCard } from './person-description.js';
 import { createVoiceClient } from './voice.js';
 
 const element = (id) => document.getElementById(id);
@@ -24,48 +27,6 @@ const operatorView = element('operator-view');
 const callerView = element('caller-view');
 const voiceError = element('voice-error');
 const timers = [element('caller-timer'), element('case-timer')];
-const tabs = [...element('report-tabs').querySelectorAll('button')];
-
-const portraitByFeeling = {
-  calm: 'calm',
-  relieved: 'calm',
-  confused: 'unsure',
-  unsure: 'unsure',
-  overwhelmed: 'overwhelmed',
-  panicked: 'overwhelmed',
-  terrified: 'overwhelmed',
-};
-
-const factNames = {
-  incident: 'Caller account',
-  location: 'Location',
-  unit: 'Unit or landmark',
-  callerLocation: 'Caller location',
-};
-
-const outfitColors = {
-  beige: '#c7ac83',
-  black: '#34353b',
-  blue: '#4776ad',
-  brown: '#795848',
-  burgundy: '#774250',
-  charcoal: '#50565e',
-  gray: '#79828c',
-  grey: '#79828c',
-  green: '#527b59',
-  khaki: '#a0926e',
-  maroon: '#793942',
-  navy: '#375475',
-  olive: '#778358',
-  orange: '#ba6b3f',
-  pink: '#bf7d97',
-  purple: '#876397',
-  red: '#9e4148',
-  tan: '#b99663',
-  teal: '#407e83',
-  white: '#fff',
-  yellow: '#b7963f',
-};
 
 const dispatchLabels = {
   sent: 'Sent',
@@ -92,8 +53,19 @@ const incidentMap = sharedCallerPage
         }),
     });
 const shownMessages = new Map();
-const renderedReports = new WeakMap();
-const renderedDescriptions = new WeakMap();
+const incidentCard = sharedCallerPage
+  ? null
+  : createIncidentReportCard({
+      focusSourceTurn,
+      hasTurn: (turnId) => shownMessages.has(turnId),
+    });
+const personCard = sharedCallerPage
+  ? null
+  : createPersonDescriptionCard({
+      focusSourceTurn,
+      hasTurn: (turnId) => shownMessages.has(turnId),
+    });
+const feelingCard = sharedCallerPage ? null : createDistressCard(focusSourceTurn);
 
 let access;
 let savedIncidents = [];
@@ -106,8 +78,6 @@ let focusReview = false;
 let sessionUnavailable = false;
 let voiceStatus = 'idle';
 let localVoiceStartedAt = null;
-let currentStatedTurnId;
-let currentCueTurnId;
 
 const voiceClient = createVoiceClient({
   onStatusChange(nextStatus) {
@@ -121,6 +91,22 @@ const voiceClient = createVoiceClient({
   },
   onError(message) {
     showError(voiceError, message);
+  },
+  onVoiceCue(cue) {
+    const creds = sharedCallerPage ? access : callerAccess;
+    if (!creds?.id || !creds?.token || !cue) return;
+    void request(`/api/sessions/${creds.id}/voice-cue`, {
+      method: 'POST',
+      credentials: creds,
+      body: {
+        voiceCue: cue.voiceCue,
+        voiceLevelDropDb: cue.voiceLevelDropDb,
+        messageId: cue.messageId ?? null,
+      },
+      timeout: 4_000,
+    }).catch(() => {
+      // Non-fatal acoustic cue telemetry failure; never interrupt voice call.
+    });
   },
   onEnded() {
     voiceStatus = 'idle';
@@ -341,154 +327,13 @@ function updateMessages() {
   else if (anchored) messagesList.scrollTop = messagesList.scrollHeight;
 }
 
-function renderDescription(id, description = {}) {
-  const panel = element(id);
-  const entries = Object.entries(description ?? {});
-  const marker = JSON.stringify(entries);
-  if (renderedDescriptions.get(panel) === marker) return;
-  renderedDescriptions.set(panel, marker);
-
-  panel.querySelector('.description-copy p').textContent = entries.length
-    ? 'Reported by caller'
-    : 'No clothing reported yet.';
-  const list = panel.querySelector('.clothing-list');
-  list.hidden = entries.length === 0;
-  list.replaceChildren(
-    ...entries.map(([, item]) => {
-      const row = document.createElement('li');
-      if (outfitColors[item?.color]) row.style.setProperty('--outfit-color', outfitColors[item.color]);
-      const label = [item?.color, item?.garment].filter(Boolean).join(' ');
-      row.textContent = label ? label.charAt(0).toUpperCase() + label.slice(1) : '';
-      return row;
-    }),
-  );
-
-  for (const shape of panel.querySelectorAll('[data-outfit]')) {
-    const slots = shape.dataset.outfit.split(' ');
-    const piece = slots.map((slot) => description?.[slot]).find(Boolean);
-    const color = outfitColors[piece?.color];
-    if (color) shape.setAttribute('fill', color);
-    else shape.removeAttribute('fill');
-    if (['headwear', 'footwear'].includes(slots[0])) {
-      if (piece) shape.removeAttribute('display');
-      else shape.setAttribute('display', 'none');
-    }
-  }
-}
-
-function renderReport(id, rows, criticalFacts = []) {
-  const list = element(id);
-  const data = rows.filter(Boolean).map((row) => ({
-    ...row,
-    linked: Boolean(row.turnId && shownMessages.has(row.turnId)),
-  }));
-  const marker = JSON.stringify([data, criticalFacts]);
-  if (renderedReports.get(list) === marker) return;
-  renderedReports.set(list, marker);
-
-  list.replaceChildren(
-    ...data.map(({ key, label, value, turnId, linked }) => {
-      const name = document.createElement('dt');
-      name.textContent = label;
-      const detail = document.createElement('dd');
-      if (linked) {
-        const source = document.createElement('button');
-        source.type = 'button';
-        source.className = 'report-source';
-        source.textContent = value;
-        source.title = 'View source turn';
-        source.setAttribute('aria-label', value + '. View source turn');
-        source.addEventListener('click', () => focusSourceTurn(turnId));
-        detail.append(source);
-      } else {
-        detail.textContent = value;
-      }
-      if (['threat', 'injuries'].includes(key)) detail.classList.add('report-headline');
-      if (criticalFacts.includes(key)) detail.classList.add('critical');
-      const row = document.createElement('div');
-      row.append(name, detail);
-      return row;
-    }),
-  );
-}
-
 function updateFacts() {
-  const incident = snapshot?.incident;
-  const fields = incident?.fields ?? {};
-  const threatReview = incident?.review === 'immediate-threat';
-
-  const fact = (key, label = factNames[key], fallback) => {
-    const field = fields[key];
-    if (!field && !fallback) return null;
-    return { key, label, value: field?.value ?? fallback, turnId: field?.source?.messageId };
-  };
-
-  const shared = [fact('location'), fact('unit'), fact('callerLocation')];
-  const threatStatus =
-    { active: 'Threat ongoing', ended: 'Threat ended', denied: 'Threat denied by caller' }[fields.threat?.kind] ??
-    'Unknown';
-  const injuryStatus =
-    { none: 'No injuries reported', reported: 'Injuries reported' }[fields.injuries?.kind] ?? 'Unknown';
-
-  const status = fact('threat', 'Status', threatStatus);
-  if (status && status.value === fields.incident?.value) status.value = threatStatus;
-  const criticalFacts = [threatReview && 'threat'].filter(Boolean);
-
-  renderReport('threat-facts', [status, ...shared, fact('incident')], criticalFacts);
-
-  const injury = fact('injuries', 'Status', injuryStatus);
-  const injuryAccount = fields.injuries?.evidence
-    ? { ...injury, key: 'injuryAccount', label: 'Caller account', value: fields.injuries.evidence }
-    : null;
-  renderReport('injuries-facts', [{ ...injury, value: injuryStatus }, ...shared, injuryAccount]);
-
-  renderDescription('caller-description', incident?.descriptions?.caller);
-  renderDescription('other-description', incident?.descriptions?.other);
+  incidentCard?.update(snapshot?.incident ?? null);
+  personCard?.update(snapshot?.incident?.descriptions ?? null);
 }
 
 function updateFeelingCard() {
-  const distress = snapshot?.distress;
-  const card = element('feeling-card');
-  const statedEl = element('stated-feeling');
-  const quoteEl = element('stated-quote');
-  const portraitEl = element('feeling-portrait');
-  const observationEl = element('voice-observation');
-  const statedSource = element('stated-source');
-  const cueSource = element('cue-source');
-
-  const next = distress?.stated ?? null;
-  const cue = distress?.observation ?? null;
-  const nextStatedKey = next ? `${next.turnId ?? ''}:${next.feeling}:${next.quote ?? ''}` : null;
-  const nextCueKey = cue ? `${cue.turnId ?? ''}:${cue.dropDb}` : null;
-
-  if (currentStatedTurnId !== nextStatedKey) {
-    currentStatedTurnId = nextStatedKey;
-    statedEl.textContent = next?.feeling
-      ? next.feeling.charAt(0).toUpperCase() + next.feeling.slice(1)
-      : 'Unknown';
-    quoteEl.hidden = !next?.quote;
-    quoteEl.textContent = next?.quote ? '“' + next.quote + '”' : '';
-    portraitEl.hidden = !next?.feeling;
-    if (next?.feeling) {
-      const image = portraitByFeeling[next.feeling.toLowerCase()] ?? 'worried';
-      card.dataset.portrait = image;
-      portraitEl.src = '/assets/feeling-' + image + '.jpg';
-    } else {
-      delete card.dataset.portrait;
-      portraitEl.removeAttribute('src');
-    }
-    statedSource.hidden = !next?.turnId;
-    statedSource.dataset.turnId = next?.turnId ?? '';
-  }
-
-  if (currentCueTurnId !== nextCueKey) {
-    currentCueTurnId = nextCueKey;
-    observationEl.textContent = cue
-      ? `Speech level dropped about ${cue.dropDb} dB from the previous comparable caller turn. The cause is uncertain.`
-      : 'No clear voice cue.';
-    cueSource.hidden = !cue?.turnId;
-    cueSource.dataset.turnId = cue?.turnId ?? '';
-  }
+  feelingCard?.update(snapshot?.distress ?? null);
 }
 
 function updatePriorityAlert() {
@@ -657,8 +502,6 @@ function clearSession() {
   focusReview = false;
   voiceStatus = 'idle';
   localVoiceStartedAt = null;
-  currentStatedTurnId = undefined;
-  currentCueTurnId = undefined;
   shownMessages.clear();
   messagesList.replaceChildren();
   messagesList.hidden = true;
@@ -675,12 +518,10 @@ function clearSession() {
   callClock.reset();
   updatePriorityAlert();
   updateDispatchPanel();
-  updateFacts();
-  updateFeelingCard();
+  incidentCard?.reset();
+  personCard?.reset();
+  feelingCard?.reset();
   incidentMap?.update(null, null);
-  selectTab(tabs[0]);
-  const people = element('person-picker').querySelectorAll('button');
-  selectPerson(people, people[0]);
 }
 
 function applySnapshot(next) {
@@ -885,49 +726,6 @@ element('alert-source').addEventListener('click', () => {
         : element('report-heading'));
   target.focus({ preventScroll: Boolean(turn) });
   if (turn) turn.scrollIntoView({ block: 'nearest' });
-});
-
-for (const sourceBtn of [element('stated-source'), element('cue-source')]) {
-  sourceBtn.addEventListener('click', () => focusSourceTurn(sourceBtn.dataset.turnId));
-}
-
-function selectTab(active) {
-  for (const tab of tabs) {
-    const selected = tab === active;
-    tab.setAttribute('aria-selected', String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    element(tab.getAttribute('aria-controls')).inert = !selected;
-  }
-}
-
-for (const tab of tabs) {
-  tab.addEventListener('click', () => selectTab(tab));
-  tab.addEventListener('keydown', (event) => {
-    const next = {
-      Home: tabs[0],
-      End: tabs[1],
-      ArrowLeft: tabs.find((item) => item !== tab),
-      ArrowRight: tabs.find((item) => item !== tab),
-    }[event.key];
-    if (!next) return;
-    event.preventDefault();
-    selectTab(next);
-    next.focus();
-  });
-}
-
-function selectPerson(buttons, active) {
-  for (const button of buttons) {
-    const selected = button === active;
-    button.setAttribute('aria-pressed', String(selected));
-    element(button.getAttribute('aria-controls')).inert = !selected;
-  }
-}
-
-element('person-picker').addEventListener('click', (event) => {
-  if (event.target instanceof HTMLButtonElement) {
-    selectPerson(event.currentTarget.querySelectorAll('button'), event.target);
-  }
 });
 
 startVoice.addEventListener('click', () => {

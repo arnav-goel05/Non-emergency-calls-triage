@@ -407,6 +407,36 @@ export function createAtlasServer(options = {}) {
           return;
         }
 
+        if (subroute === 'voice-cue' && method === 'POST') {
+          const auth = requireAuth(req, url, sessionId);
+          if (!auth.ok) {
+            sendJson(res, auth.status, { error: auth.error });
+            return;
+          }
+          if (auth.role !== 'caller') {
+            sendJson(res, 403, { error: 'Caller authorization required.' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = sessions.recordVoiceCue(sessionId, {
+            voiceCue: body.voiceCue,
+            voiceLevelDropDb: body.voiceLevelDropDb ?? body.dropDb,
+            messageId: typeof body.messageId === 'string' ? body.messageId : null,
+          });
+          if (!result.ok) {
+            sendJson(res, result.status, { error: result.error });
+            return;
+          }
+          sendJson(res, 201, {
+            ok: true,
+            recorded: true,
+            voiceCue: result.observation.voiceCue,
+            voiceLevelDropDb: result.observation.voiceLevelDropDb,
+            sourceTurnId: result.sourceTurnId,
+          });
+          return;
+        }
+
         if (subroute === 'diagnostics' && method === 'GET') {
           const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
           if (!auth.ok) {

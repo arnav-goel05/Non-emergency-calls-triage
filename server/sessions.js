@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { applyAcousticCue, applyToolCall } from './extraction.js';
 import { incidentMapKey } from './sg-geocoder.js';
 
 const VALID_MESSAGE_ROLES = new Set(['caller', 'assistant', 'operator', 'session']);
@@ -40,6 +41,8 @@ export function createDefaultIncidentState() {
       caller: {},
       other: {},
     },
+    changes: [],
+    proposedAction: null,
     revision: {
       messageSequence: 0,
       editSequence: 0,
@@ -576,6 +579,187 @@ export function createSessionService({ db, observability, sse }) {
     return updatedRow;
   }
 
+  function getLatestCallerTurn(sessionId) {
+    const rows = db.listMessages(sessionId);
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i].role === 'caller') {
+        return formatMessageRow(rows[i]);
+      }
+    }
+    return null;
+  }
+
+  function findCallerTurn(sessionId, messageId) {
+    if (typeof messageId === 'string' && messageId.trim()) {
+      const target = messageId.trim();
+      const rows = db.listMessages(sessionId);
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        if (rows[i].id === target && rows[i].role === 'caller') {
+          return formatMessageRow(rows[i]);
+        }
+      }
+    }
+    return getLatestCallerTurn(sessionId);
+  }
+
+  function applyExtractedIncident(sessionId, { toolName, args, callId = null, sourceTurn = null } = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'Session not found.',
+        toolResponse: { ok: false, error: 'Session not found.' },
+      };
+    }
+
+    const currentIncident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
+    const currentDistress = safeParseJson(row.distress_json, createDefaultDistressState());
+    const resolvedSourceTurn = sourceTurn ?? getLatestCallerTurn(sessionId);
+
+    const result = applyToolCall(
+      { ...currentIncident, distress: currentDistress },
+      toolName,
+      args,
+      resolvedSourceTurn,
+    );
+
+    if (!result.ok) {
+      observability.emit({
+        sessionId,
+        category: 'gemini',
+        event: 'tool.call',
+        level: 'warn',
+        payload: {
+          callId,
+          toolName: typeof toolName === 'string' ? toolName : null,
+          ok: false,
+          error: result.error,
+          sourceTurnId: resolvedSourceTurn?.id ?? null,
+        },
+      });
+      return {
+        ok: false,
+        status: 400,
+        error: result.error,
+        toolResponse: { ok: false, error: result.error },
+      };
+    }
+
+    const { distress: nextDistress, ...nextIncident } = result.incident;
+    nextIncident.revision = {
+      messageSequence: Math.max(
+        currentIncident.revision?.messageSequence ?? 0,
+        resolvedSourceTurn?.seq ?? 0,
+      ),
+      editSequence: nextIncident.revision?.editSequence ?? (currentIncident.revision?.editSequence ?? 0) + 1,
+    };
+
+    const now = Date.now();
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      updated_at: now,
+      incident_state_json: JSON.stringify(nextIncident),
+      distress_json: JSON.stringify(nextDistress ?? currentDistress),
+    });
+
+    observability.emit({
+      sessionId,
+      category: 'gemini',
+      event: 'tool.call',
+      level: 'info',
+      payload: {
+        callId,
+        toolName: result.toolName,
+        ok: true,
+        sourceTurnId: resolvedSourceTurn?.id ?? null,
+        delta: result.delta,
+      },
+    });
+
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+
+    return {
+      ok: true,
+      toolName: result.toolName,
+      sourceTurnId: resolvedSourceTurn?.id ?? null,
+      delta: result.delta,
+      toolResponse: result.toolResponse,
+      snapshot: buildSnapshot(updatedRow, 'operator'),
+    };
+  }
+
+  function recordVoiceCue(sessionId, { voiceCue, voiceLevelDropDb, dropDb, messageId = null } = {}) {
+    const row = db.getSessionRow(sessionId);
+    if (!row) {
+      return { ok: false, status: 404, error: 'Session not found.' };
+    }
+
+    const currentIncident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
+    const currentDistress = safeParseJson(row.distress_json, createDefaultDistressState());
+    const sourceTurn = findCallerTurn(sessionId, messageId);
+
+    const result = applyAcousticCue(
+      { ...currentIncident, distress: currentDistress },
+      {
+        voiceCue,
+        voiceLevelDropDb: voiceLevelDropDb ?? dropDb,
+        sourceTurn,
+      },
+    );
+
+    if (!result.ok) {
+      observability.emit({
+        sessionId,
+        category: 'voice',
+        event: 'voice.cue',
+        level: 'warn',
+        payload: {
+          ok: false,
+          error: result.error,
+          sourceTurnId: sourceTurn?.id ?? null,
+        },
+      });
+      return { ok: false, status: 400, error: result.error };
+    }
+
+    const { distress: nextDistress, ...nextIncident } = result.incident;
+    nextIncident.revision = {
+      messageSequence: currentIncident.revision?.messageSequence ?? 0,
+      editSequence: nextIncident.revision?.editSequence ?? (currentIncident.revision?.editSequence ?? 0) + 1,
+    };
+
+    const now = Date.now();
+    const updatedRow = db.updateSessionRow(sessionId, {
+      ...row,
+      updated_at: now,
+      incident_state_json: JSON.stringify(nextIncident),
+      distress_json: JSON.stringify(nextDistress),
+    });
+
+    observability.emit({
+      sessionId,
+      category: 'voice',
+      event: 'voice.cue',
+      level: 'info',
+      payload: {
+        ok: true,
+        voiceCue: result.observation.voiceCue,
+        voiceLevelDropDb: result.observation.voiceLevelDropDb,
+        sourceTurnId: result.observation.turnId ?? null,
+      },
+    });
+
+    sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+
+    return {
+      ok: true,
+      observation: result.observation,
+      sourceTurnId: result.observation.turnId ?? null,
+      snapshot: buildSnapshot(updatedRow, 'operator'),
+    };
+  }
+
   function getDiagnostics(sessionId, { limit = 200, voiceStats = null } = {}) {
     const row = db.getSessionRow(sessionId);
     if (!row) return null;
@@ -597,6 +781,10 @@ export function createSessionService({ db, observability, sse }) {
     listHistory,
     addMessage,
     updateIncident,
+    getLatestCallerTurn,
+    applyExtractedIncident,
+    applyExtractedToolCall: applyExtractedIncident,
+    recordVoiceCue,
     markVoiceStarted,
     markVoiceEnded,
     releaseVoiceLease,

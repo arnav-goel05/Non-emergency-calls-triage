@@ -1,3 +1,5 @@
+import { EXTRACTION_TOOL_DECLARATIONS, EXTRACTION_TOOLS } from './extraction.js';
+
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
 export const DEFAULT_GEMINI_VOICE_NAME = 'Kore';
 export const DEFAULT_GEMINI_WS_ENDPOINT =
@@ -8,7 +10,12 @@ export const SPF_INTAKE_SYSTEM_INSTRUCTION = [
   'Speak naturally and concisely in clear English suited for callers in Singapore.',
   'Ask at most ONE short, calm, answerable question per reply (keep every response to 1-2 brief sentences). Never overwhelm the caller with multi-part interrogations.',
   'Gently collect essential intake details as the conversation unfolds: what is happening, the exact Singapore location (block, street, unit, or landmark), whether the caller is at the same location, whether there is an ongoing threat or any injuries, and any relevant person or clothing description.',
-  'CRITICAL AUTHORITY RULE: NEVER state, imply, or promise that police officers, patrol cars, or emergency units have been notified, dispatched, or are on the way until you receive an explicit message beginning with [OPERATOR SYSTEM UPDATE].',
+  'STRUCTURED EXTRACTION TOOLS: Call the structured tools immediately whenever the caller states relevant information, then continue speaking calmly:',
+  '- Call update_incident_facts whenever the caller reports or updates what is happening, incidentLocation (keep strictly separate from callerLocation when a third-party witness is calling from elsewhere), initialArea, unitOrLandmark, locationUncertain (true whenever unsure), ongoingThreat, injuries, suspectOnScene, weaponMentioned, or scam details (scamBank, scamTransferTiming, scamAmount).',
+  '- Call record_person_description whenever the caller describes clothing (headwear, outerwear, top, bottom, footwear) for either the other person (subject: "other") or themselves (subject: "caller").',
+  '- Call record_caller_feeling ONLY when the caller explicitly states in words how they feel (with their short verbatim quote) — NEVER infer feelings from voice tone alone.',
+  '- Call propose_police_action once you have clear SPF triage context (urgent-dispatch for immediate physical danger, priority-patrol for property crime/witness patrol response, or routine-guidance for non-emergency police matters such as suspected scams with no physical danger).',
+  'CRITICAL AUTHORITY RULE: NEVER state, imply, or promise that police officers, patrol cars, or emergency units have been notified, dispatched, or are on the way until you receive an explicit message beginning with [OPERATOR SYSTEM UPDATE]. Calling propose_police_action only notifies the human operator for review.',
   'Before receiving an [OPERATOR SYSTEM UPDATE], only reassure the caller that you are recording their details for the human operator and offer brief, sensible safety guidance if appropriate.',
   'Whenever you receive an [OPERATOR SYSTEM UPDATE], calmly relay the authorized update (such as the SPF Neighbourhood Police Centre, status, ETA, or routine SPF guidance) to the caller in one or two clear, reassuring sentences.',
 ].join(' ');
@@ -37,11 +44,24 @@ export function buildGeminiWsUrl({ geminiWsUrl, apiKey } = {}) {
   }
 }
 
+function normalizeToolsConfig(tools) {
+  if (tools === false) return null;
+  if (tools === null || tools === undefined) {
+    return EXTRACTION_TOOLS;
+  }
+  if (!Array.isArray(tools) || tools.length === 0) return null;
+  const first = tools[0];
+  if (first && typeof first === 'object' && typeof first.name === 'string' && !first.functionDeclarations) {
+    return [{ functionDeclarations: tools }];
+  }
+  return tools;
+}
+
 export function buildSetupFrame({
   model = DEFAULT_GEMINI_LIVE_MODEL,
   voiceName = DEFAULT_GEMINI_VOICE_NAME,
   systemInstruction = SPF_INTAKE_SYSTEM_INSTRUCTION,
-  tools = null,
+  tools = EXTRACTION_TOOL_DECLARATIONS,
 } = {}) {
   const setup = {
     model: normalizeModelName(model),
@@ -69,12 +89,15 @@ export function buildSetupFrame({
     },
   };
 
-  if (Array.isArray(tools) && tools.length > 0) {
-    setup.tools = tools;
+  const normalizedTools = normalizeToolsConfig(tools);
+  if (normalizedTools && normalizedTools.length > 0) {
+    setup.tools = normalizedTools;
   }
 
   return { setup };
 }
+
+export const buildSetupMessage = buildSetupFrame;
 
 export function buildRealtimeAudioFrame(pcmBase64, mimeType = 'audio/pcm;rate=16000') {
   return {
