@@ -9,7 +9,7 @@ import { createSseHub } from './sse.js';
 import { createSessionService } from './sessions.js';
 import { createVoiceProxy } from './voice-ws.js';
 import { sanitizeSecretText } from './gemini-live.js';
-import { resolveIncidentMap } from './sg-geocoder.js';
+import { resolveEligibleStation, resolveIncidentMap } from './sg-geocoder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -128,7 +128,12 @@ export function createAtlasServer(options = {}) {
   const db = createDatabase(config.dbPath);
   const observability = createObservability({ db, logJson: config.logJson });
   const sse = createSseHub({ observability, keepaliveMs: options.sseKeepaliveMs ?? 15_000 });
-  const sessions = createSessionService({ db, observability, sse });
+  const sessions = createSessionService({
+    db,
+    observability,
+    sse,
+    dispatchProgressMs: options.dispatchProgressMs ?? null,
+  });
   const voiceProxy = createVoiceProxy({
     sessions,
     observability,
@@ -381,7 +386,65 @@ export function createAtlasServer(options = {}) {
             sendJson(res, auth.status, { error: auth.error });
             return;
           }
-          sendJson(res, 501, { error: 'SPF dispatch approval will be enabled in Ticket 05.' });
+          const body = await readJsonBody(req);
+          const result = await sessions.approveDispatch(sessionId, body, {
+            resolveStation: (incident, stationId) =>
+              resolveEligibleStation(incident, stationId, {
+                fetcher: mapFetcher,
+                ...(mapTimeoutMs !== undefined ? { timeoutMs: mapTimeoutMs } : {}),
+                ...(mapMinIntervalMs !== undefined ? { minIntervalMs: mapMinIntervalMs } : {}),
+              }),
+            deliverVoiceUpdate: (text, meta) =>
+              voiceProxy.injectOperatorSystemUpdate(sessionId, text, {
+                actionType: meta?.actionType ?? 'dispatch',
+              }),
+          });
+          if (!result.ok) {
+            sendJson(res, result.status, {
+              error: result.error,
+              ...(result.code ? { code: result.code } : {}),
+            });
+            return;
+          }
+          sendJson(res, result.status, {
+            ok: true,
+            idempotent: result.idempotent,
+            duplicateIgnored: result.duplicateIgnored,
+            action: result.action,
+            voiceUpdateDelivered: result.voiceUpdateDelivered,
+            snapshot: result.snapshot,
+          });
+          return;
+        }
+
+        if (subroute === 'guidance' && method === 'POST') {
+          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
+          if (!auth.ok) {
+            sendJson(res, auth.status, { error: auth.error });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = sessions.approveGuidance(sessionId, body, {
+            deliverVoiceUpdate: (text, meta) =>
+              voiceProxy.injectOperatorSystemUpdate(sessionId, text, {
+                actionType: meta?.actionType ?? 'routine_guidance',
+              }),
+          });
+          if (!result.ok) {
+            sendJson(res, result.status, {
+              error: result.error,
+              ...(result.code ? { code: result.code } : {}),
+            });
+            return;
+          }
+          sendJson(res, result.status, {
+            ok: true,
+            idempotent: result.idempotent,
+            duplicateIgnored: result.duplicateIgnored,
+            action: result.action,
+            voiceUpdateDelivered: result.voiceUpdateDelivered,
+            snapshot: result.snapshot,
+          });
           return;
         }
 
@@ -529,6 +592,7 @@ export function createAtlasServer(options = {}) {
   }
 
   async function close() {
+    sessions.close();
     voiceProxy.closeAll();
     sse.closeAll();
     await new Promise((resolve) => {

@@ -103,9 +103,15 @@
           <section class="panel dispatch-panel" aria-labelledby="dispatch-heading">
             <h2 id="dispatch-heading" tabindex="-1">Dispatch help</h2>
             <p class="dispatch-empty" id="dispatch-empty">No units have been dispatched yet.</p>
+            <div class="dispatch-conflict" id="dispatch-conflict" role="alert" hidden>
+              <strong id="dispatch-conflict-title">Location changed after dispatch</strong>
+              <p id="dispatch-conflict-detail"></p>
+              <p id="dispatch-conflict-prompt" class="dispatch-conflict-prompt">Select station to send updated dispatch</p>
+            </div>
             <div class="dispatch-progress" id="dispatch-progress" hidden>
               <div class="dispatch-summary">
                 <strong id="dispatch-station"></strong>
+                <span id="dispatch-mode-badge" class="dispatch-mode-badge" hidden></span>
                 <span id="dispatch-eta"></span>
               </div>
               <ol class="dispatch-steps" id="dispatch-steps" aria-label="Simulated progress">
@@ -114,9 +120,20 @@
                 <li data-progress="arrived">Arrived</li>
               </ol>
               <details id="dispatch-details">
-                <summary>Submitted message</summary>
+                <summary>Submitted message &amp; pinned location</summary>
+                <p id="dispatch-pinned-location" class="dispatch-pinned-location" hidden></p>
                 <p id="dispatch-message"></p>
               </details>
+              <ul id="dispatch-history" class="dispatch-history" hidden></ul>
+            </div>
+            <div class="dispatch-guidance" id="dispatch-guidance" hidden>
+              <div class="dispatch-guidance-header">
+                <strong id="dispatch-guidance-title">Routine SPF Guidance (No Dispatch)</strong>
+                <span id="dispatch-guidance-badge" class="dispatch-no-unit-badge">No emergency unit dispatched</span>
+              </div>
+              <p id="dispatch-guidance-status" class="dispatch-guidance-status"></p>
+              <ol id="dispatch-guidance-steps" class="dispatch-guidance-steps"></ol>
+              <button type="button" id="dispatch-guidance-approve" class="secondary dispatch-guidance-btn">Approve SPF guidance (No dispatch)</button>
             </div>
             <p id="dispatch-announcement" class="sr-only" role="status"></p>
             <p id="dispatch-error" class="dispatch-error" role="alert" hidden></p>

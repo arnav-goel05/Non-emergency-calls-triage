@@ -1,4 +1,5 @@
 import { createCallClock } from './call-clock.js';
+import { createDispatchPanel } from './dispatch.js';
 import { createDistressCard } from './distress.js';
 import { createIncidentReportCard } from './incident.js';
 import { createIncidentMap } from './incident-map.js';
@@ -28,18 +29,6 @@ const callerView = element('caller-view');
 const voiceError = element('voice-error');
 const timers = [element('caller-timer'), element('case-timer')];
 
-const dispatchLabels = {
-  sent: 'Sent',
-  'en-route': 'En route',
-  arrived: 'Arrived',
-};
-const dispatchStages = Object.keys(dispatchLabels);
-const callerDispatchLabels = {
-  sent: 'Simulated dispatch sent.',
-  'en-route': 'Simulated help is en route.',
-  arrived: 'Simulated help has arrived.',
-};
-
 const callClock = createCallClock();
 const incidentMap = sharedCallerPage
   ? null
@@ -66,6 +55,46 @@ const personCard = sharedCallerPage
       hasTurn: (turnId) => shownMessages.has(turnId),
     });
 const feelingCard = sharedCallerPage ? null : createDistressCard(focusSourceTurn);
+const dispatchPanel = createDispatchPanel({
+  map: incidentMap,
+  read: () => ({
+    snapshot,
+    available: Boolean(access && !sessionUnavailable && !sharedCallerPage),
+  }),
+  approveDispatch: (attempt) =>
+    request('/api/sessions/' + access.id + '/dispatch', {
+      method: 'POST',
+      credentials: access,
+      body: {
+        id: attempt.id,
+        stationId: attempt.stationId,
+        mode: attempt.mode,
+        evidenceKey: attempt.evidenceKey,
+        locationRevision: attempt.locationRevision,
+      },
+      timeout: 8_000,
+    }),
+  approveGuidance: (attempt) =>
+    request('/api/sessions/' + access.id + '/guidance', {
+      method: 'POST',
+      credentials: access,
+      body: {
+        id: attempt.id,
+        guidanceType: attempt.guidanceType,
+        evidenceKey: attempt.evidenceKey,
+      },
+      timeout: 8_000,
+    }),
+  refresh: async (nextSnapshot) => {
+    if (nextSnapshot && nextSnapshot.role === expectedRole) {
+      applySnapshot(nextSnapshot);
+      return;
+    }
+    if (!access) return;
+    const latest = await request('/api/sessions/' + access.id, { credentials: access });
+    applySnapshot(latest);
+  },
+});
 
 let access;
 let savedIncidents = [];
@@ -342,6 +371,7 @@ function updatePriorityAlert() {
   const source = current?.source;
   alert.hidden = !current;
   alert.dataset.severity = current?.severity ?? '';
+  alert.dataset.code = current?.code ?? '';
   alert.dataset.sourceTurn = source?.messageId ?? '';
 
   const title = element('alert-title');
@@ -349,8 +379,8 @@ function updatePriorityAlert() {
   const announcement = element('priority-announcement');
   const sourceButton = element('alert-source');
 
-  const target = source?.messageId
-    ? 'View source turn'
+  const linkLabel = source?.messageId
+    ? 'Show in transcript'
     : source?.stationId
       ? 'Open incident map'
       : source?.actionId
@@ -361,56 +391,18 @@ function updatePriorityAlert() {
 
   title.textContent = current?.title ?? '';
   detail.textContent = current?.detail ?? '';
-  sourceButton.textContent = current?.detail ?? '';
-  detail.hidden = Boolean(target);
-  sourceButton.hidden = !target;
-  if (target && current?.detail) {
-    sourceButton.setAttribute(
-      'aria-label',
-      current.detail + (/[.!?]$/.test(current.detail) ? ' ' : '. ') + target,
-    );
+  detail.hidden = !current?.detail;
+  sourceButton.textContent = linkLabel;
+  sourceButton.hidden = !linkLabel;
+  if (linkLabel && current?.title) {
+    sourceButton.setAttribute('aria-label', `${current.title}: ${linkLabel}`);
   }
   const announcementText = !current || callerViewOpen ? '' : `${current.title}. ${current.detail}`;
   if (announcement.textContent !== announcementText) announcement.textContent = announcementText;
 }
 
 function updateDispatchPanel() {
-  const empty = element('dispatch-empty');
-  const progress = element('dispatch-progress');
-  const stationName = element('dispatch-station');
-  const eta = element('dispatch-eta');
-  const message = element('dispatch-message');
-  const steps = [...element('dispatch-steps').children];
-  const callerStatus = element('caller-dispatch');
-
-  const latest = snapshot?.dispatchActions?.at(-1) ?? null;
-  const status = snapshot?.dispatchStatus ?? null;
-  const stage = status?.progress ?? latest?.progress ?? null;
-
-  callerStatus.hidden = !stage;
-  callerStatus.textContent = callerDispatchLabels[stage] ?? '';
-
-  if (stage && latest) {
-    progress.hidden = false;
-    empty.hidden = true;
-    stationName.textContent = latest.station?.name ?? 'SPF Patrol';
-    const remaining = status?.arrivesAt
-      ? Math.max(0, Math.ceil((status.arrivesAt - (snapshot?.serverTime ?? Date.now())) / 1000))
-      : 0;
-    const etaText = stage !== 'arrived' && remaining > 0 ? `Simulated ETA ${remaining} s` : '';
-    eta.textContent = etaText;
-    eta.hidden = !etaText;
-    message.textContent = latest.submittedMessage ?? '';
-    for (const step of steps) {
-      const isCurrent = step.dataset.progress === stage;
-      step.setAttribute('aria-current', isCurrent ? 'step' : 'false');
-      step.classList.toggle('reached', dispatchStages.indexOf(step.dataset.progress) <= dispatchStages.indexOf(stage));
-    }
-  } else {
-    progress.hidden = true;
-    empty.hidden = false;
-    empty.textContent = 'No units have been dispatched yet.';
-  }
+  dispatchPanel.update();
 }
 
 function render() {
