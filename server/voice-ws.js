@@ -393,8 +393,13 @@ export function createVoiceProxy({
       }
     } finally {
       entry.inFlightToolExecutions = Math.max(0, entry.inFlightToolExecutions - 1);
-      if (!entry.closed && entry.inFlightToolExecutions === 0 && entry.pendingToolResponses.length > 0) {
-        scheduleToolResponseBatchFlush(entry);
+      if (!entry.closed && entry.inFlightToolExecutions === 0) {
+        if (entry.pendingToolResponses.length > 0) {
+          scheduleToolResponseBatchFlush(entry);
+        } else {
+          clearToolResponseBatchTimer(entry);
+          entry.flushToolResponsesOnIdle = false;
+        }
       }
     }
   }
@@ -472,10 +477,10 @@ export function createVoiceProxy({
       }
       if (entry.pendingToolResponses.length > 0) {
         entry.pendingToolResponses = entry.pendingToolResponses.filter((r) => !cancelledSet.has(r.id));
-        if (entry.pendingToolResponses.length === 0) {
-          clearToolResponseBatchTimer(entry);
-          entry.flushToolResponsesOnIdle = false;
-        }
+      }
+      if (entry.pendingToolResponses.length === 0 && entry.pendingToolCallIds.size === 0) {
+        clearToolResponseBatchTimer(entry);
+        entry.flushToolResponsesOnIdle = false;
       }
       if (typeof onToolCallCancellation === 'function') {
         try {

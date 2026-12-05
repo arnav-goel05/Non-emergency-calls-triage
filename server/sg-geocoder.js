@@ -823,14 +823,83 @@ const SUB_UNIT_SEGMENT_RE =
 const INLINE_SUB_UNIT_RE =
   /(?:,\s*|\s+)(#\d+[a-z]?-\d+[a-z]?|(?:unit|level|lvl|floor|flr|storey)\s*[#a-z0-9-]+|lift\s+lobby(?:\s+[a-z0-9-]+)?|void\s+deck|ground\s+floor)\s*$/i;
 
-const SG_ROAD_DESIGNATOR_RE =
-  /\b(?:road|rd|street|st|avenue|ave|drive|dr|lorong|lor|walk|link|lane|crescent|cres|close|terrace|way|boulevard|blvd|central|turn|place|quay|ring)\b/i;
+const NAMED_SG_ROAD_SUFFIX_RE =
+  /\b([a-z]+(?:\s+[a-z]+){0,3})\s+(road|rd|street|st|avenue|ave|drive|dr|boulevard|blvd|crescent|cres|terrace|quay)\b/i;
+
+const NAMED_SG_LORONG_RE = /\b(?:lorong|lor)\s+(?:\d+[a-z]?|[a-z]+)\s+[a-z]+/i;
+
+const NON_STREET_MODIFIER_TOKENS = new Set([
+  'back',
+  'side',
+  'front',
+  'main',
+  'service',
+  'access',
+  'near',
+  'close',
+  'central',
+  'meeting',
+  'way',
+  'turn',
+  'place',
+  'left',
+  'right',
+  'upper',
+  'lower',
+  'inner',
+  'outer',
+  'small',
+  'narrow',
+  'private',
+  'public',
+  'exit',
+  'entry',
+  'loading',
+  'alley',
+  'path',
+  'walkway',
+  'driveway',
+  'out',
+  'up',
+  'down',
+  'opposite',
+  'across',
+  'next',
+  'around',
+  'towards',
+  'toward',
+  'along',
+]);
+
+function isNamedSingaporeRoad(rawAddress) {
+  const normalized = normalizeText(rawAddress);
+  if (!normalized) return false;
+  if (/^(?:close\s+to|turn\s+(?:left|right)|way\s+out|near|next\s+to|opposite|behind|beside|along)\b/i.test(normalized)) {
+    return false;
+  }
+  if (NAMED_SG_LORONG_RE.test(normalized)) {
+    const tokens = normalized.split(/\s+/).filter(Boolean);
+    return tokens.some(
+      (t) => !GENERIC_PLACE_TOKENS.has(t) && !NON_STREET_MODIFIER_TOKENS.has(t) && !/^\d+[a-z]?$/i.test(t),
+    );
+  }
+  const match = normalized.match(NAMED_SG_ROAD_SUFFIX_RE);
+  if (!match) return false;
+  const prefixTokens = match[1].split(/\s+/).filter(Boolean);
+  if (prefixTokens.length === 0) return false;
+  const lastPrefix = prefixTokens[prefixTokens.length - 1];
+  if (GENERIC_PLACE_TOKENS.has(lastPrefix) || NON_STREET_MODIFIER_TOKENS.has(lastPrefix)) {
+    return false;
+  }
+  return prefixTokens.some((t) => !GENERIC_PLACE_TOKENS.has(t) && !NON_STREET_MODIFIER_TOKENS.has(t));
+}
 
 /**
  * Detect when a unitOrLandmark field actually contains a specific Singapore address
  * (e.g. "Block 183 Toa Payoh Central, Lift Lobby B" or "200 Victoria Street, #02-11")
  * and split out the address vs. sub-building unit/lobby cleanly.
- * Returns null for pure units/lobbies, pure planning areas, or uncertain/ambiguous strings.
+ * Returns null for pure units/lobbies, generic directional phrases, pure planning areas,
+ * or uncertain/ambiguous strings.
  */
 export function extractPromotableAddressFromUnit(rawText) {
   if (typeof rawText !== 'string') return null;
@@ -869,11 +938,11 @@ export function extractPromotableAddressFromUnit(rawText) {
 
   const spokenNumbers = extractStreetOrBlockNumbers(address);
   const hasPostalCode = /\b\d{6}\b/.test(address);
-  const hasRoadDesignator = SG_ROAD_DESIGNATOR_RE.test(address);
   const curatedMatch = matchCuratedLandmark(address);
-  const hasExplicitStreetOrBlock = spokenNumbers.length > 0 || hasPostalCode || hasRoadDesignator;
+  const hasExplicitStreetOrBlock = spokenNumbers.length > 0 || hasPostalCode;
+  const namedRoad = !hasExplicitStreetOrBlock && !curatedMatch && isNamedSingaporeRoad(address);
 
-  if (!hasExplicitStreetOrBlock && !curatedMatch) {
+  if (!hasExplicitStreetOrBlock && !curatedMatch && !namedRoad) {
     return null;
   }
 

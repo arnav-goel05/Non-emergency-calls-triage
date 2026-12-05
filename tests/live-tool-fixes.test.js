@@ -418,7 +418,7 @@ test('Live Fix 2: unitOrLandmark block/street promotion pins Blk 183 + Toa Payoh
       isCuratedLandmark: true,
     });
 
-    // Negative cases MUST return null (no false promotions)
+    // Negative cases MUST return null (no false promotions, including generic road/directional words)
     for (const nonPromotable of [
       'Lift Lobby B',
       '#08-142',
@@ -428,6 +428,15 @@ test('Live Fix 2: unitOrLandmark block/street promotion pins Blk 183 + Toa Payoh
       'Blk 183',
       'maybe Block 183 Toa Payoh Central',
       'Block 183 or 185 Toa Payoh Central',
+      'back lane',
+      'close to lift',
+      'central corridor',
+      'service road',
+      'way out',
+      'turn left at lift',
+      'meeting place',
+      'side road',
+      'void deck ring',
     ]) {
       assert.equal(
         extractPromotableAddressFromUnit(nonPromotable),
@@ -435,6 +444,20 @@ test('Live Fix 2: unitOrLandmark block/street promotion pins Blk 183 + Toa Payoh
         `Must NOT promote "${nonPromotable}"`,
       );
     }
+
+    // Unnumbered named roads / curated landmarks have hasExplicitStreetOrBlock=false so they never clobber a pinned address
+    assert.deepEqual(extractPromotableAddressFromUnit('North Bridge Road, Level 2'), {
+      address: 'North Bridge Road',
+      unit: 'Level 2',
+      hasExplicitStreetOrBlock: false,
+      isCuratedLandmark: false,
+    });
+    assert.deepEqual(extractPromotableAddressFromUnit('Bugis Junction, Level 2'), {
+      address: 'Bugis Junction',
+      unit: 'Level 2',
+      hasExplicitStreetOrBlock: false,
+      isCuratedLandmark: true,
+    });
 
     // 2. End-to-end extraction resilience: Beat 1 sets initialArea='Toa Payoh', Beat 2 puts full address in unitOrLandmark
     const beat1 = applyToolCall(null, 'update_incident_facts', {
@@ -461,6 +484,20 @@ test('Live Fix 2: unitOrLandmark block/street promotion pins Blk 183 + Toa Payoh
     assert.equal(resolvedBeat2.incident.unit, 'Lift Lobby B');
     assert.equal(resolvedBeat2.stations[0].id, 'toa-payoh-npc');
     assert.equal(resolvedBeat2.stations[0].name, 'Toa Payoh NPC');
+
+    // Follow-up generic or unnumbered unitOrLandmark phrases MUST NEVER overwrite pinned Blk 183
+    for (const followUpUnit of ['back lane', 'close to lift', 'service road', 'North Bridge Road']) {
+      const followUp = applyToolCall(beat2.incident, 'update_incident_facts', {
+        unitOrLandmark: followUpUnit,
+      });
+      assert.equal(followUp.ok, true);
+      assert.equal(
+        followUp.incident.fields.location.value,
+        'Block 183 Toa Payoh Central',
+        `Follow-up unitOrLandmark "${followUpUnit}" must NOT overwrite clarified Blk 183 location`,
+      );
+      assert.equal(followUp.incident.fields.unit.value, followUpUnit);
+    }
 
     // Beat 4 correction via unitOrLandmark also shifts location to Blk 185 cleanly
     const beat4 = applyToolCall(beat2.incident, 'update_incident_facts', {
@@ -522,4 +559,115 @@ test('Live Fix 3: propose_police_action returns pending_operator_review with dis
   const updateDecl = EXTRACTION_TOOL_DECLARATIONS.find((d) => d.name === 'update_incident_facts');
   assert.match(updateDecl.parameters.properties.incidentLocation.description, /MUST contain any block number/i);
   assert.match(updateDecl.parameters.properties.unitOrLandmark.description, /Do NOT put block numbers or street addresses/i);
+});
+
+test('Live Fix 4: In-flight cancellation after empty turnComplete does not poison next burst, and close() cancels pending debounce cleanly', async () => {
+  const { dir, dbPath } = createTempDbPath('cancel-and-close');
+  const fakeGemini = createFakeGeminiServer();
+  const geminiWsUrl = await fakeGemini.listen();
+
+  let releaseFirstCall;
+  let firstCallStartedResolve;
+  const firstCallStarted = new Promise((resolve) => {
+    firstCallStartedResolve = resolve;
+  });
+
+  const app = createAtlasServer({
+    dbPath,
+    port: 0,
+    host: '127.0.0.1',
+    logJson: false,
+    geminiWsUrl,
+    geminiApiKey: 'test-key-cancel-close',
+    toolResponseBatchMs: 140,
+    onGeminiToolCall: async ({ callId }) => {
+      if (callId === 'inflight_cancel_1') {
+        firstCallStartedResolve();
+        await new Promise((resolve) => {
+          releaseFirstCall = resolve;
+        });
+      }
+      return { output: { ok: true, callId } };
+    },
+  });
+
+  let browser;
+  try {
+    const { url } = await app.listen(0, '127.0.0.1');
+    const created = await apiJson(url, '/api/sessions', { method: 'POST', body: {} });
+    const { id, callerToken } = created.data;
+
+    browser = openBrowserVoiceWs(url, id, callerToken);
+    await browser.openPromise;
+    const geminiConn = await fakeGemini.waitForConnection(0);
+    await geminiConn.waitForMessage((m) => Boolean(m.setup));
+    geminiConn.sendJson({ setupComplete: {} });
+    await browser.waitForMessage((m) => m.type === 'ready');
+
+    // 1. Start an async toolCall, receive empty turnComplete while in-flight, then cancel it while still in-flight
+    geminiConn.sendJson({
+      toolCall: {
+        functionCalls: [{ id: 'inflight_cancel_1', name: 'update_incident_facts', args: {} }],
+      },
+    });
+    await firstCallStarted;
+    geminiConn.sendJson({ serverContent: { turnComplete: true } });
+    await new Promise((r) => setTimeout(r, 15));
+    geminiConn.sendJson({ toolCallCancellation: { ids: ['inflight_cancel_1'] } });
+    await new Promise((r) => setTimeout(r, 15));
+    releaseFirstCall();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(
+      geminiConn.messages.filter((m) => Boolean(m.toolResponse)).length,
+      0,
+      'Cancelled in-flight tool call must send zero toolResponse frames',
+    );
+
+    // 2. Next turn emits a 2-frame burst spaced 30ms apart -> MUST still coalesce into ONE frame (no stale flushToolResponsesOnIdle!)
+    geminiConn.sendJson({
+      toolCall: {
+        functionCalls: [{ id: 'next_burst_1', name: 'update_incident_facts', args: {} }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(
+      geminiConn.messages.filter((m) => Boolean(m.toolResponse)).length,
+      0,
+      'Frame 1 of next burst must NOT flush prematurely due to stale flushToolResponsesOnIdle',
+    );
+    geminiConn.sendJson({
+      toolCall: {
+        functionCalls: [{ id: 'next_burst_2', name: 'record_caller_feeling', args: {} }],
+      },
+    });
+    geminiConn.sendJson({ serverContent: { turnComplete: true } });
+
+    const nextBatch = await geminiConn.waitForMessage((m) => Boolean(m.toolResponse));
+    assert.equal(geminiConn.messages.filter((m) => Boolean(m.toolResponse)).length, 1);
+    assert.deepEqual(
+      nextBatch.toolResponse.functionResponses.map((r) => r.id),
+      ['next_burst_1', 'next_burst_2'],
+    );
+
+    // 3. Trigger a toolCall whose debounce timer is pending, then close session before debounce fires -> zero extra toolResponse sent
+    geminiConn.sendJson({
+      toolCall: {
+        functionCalls: [{ id: 'pending_before_close', name: 'update_incident_facts', args: {} }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    app.voiceProxy.closeSession(id, { hungUp: false, reason: 'test_close_during_debounce' });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(
+      geminiConn.messages.filter((m) => Boolean(m.toolResponse)).length,
+      1,
+      'Closing session while debounce timer is pending must cancel timer and never send after close',
+    );
+  } finally {
+    browser?.close();
+    await app.close();
+    await fakeGemini.close();
+    cleanupTempDir(dir);
+  }
 });
