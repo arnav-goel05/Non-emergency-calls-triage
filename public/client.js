@@ -4,6 +4,7 @@ import { createDistressCard } from './distress.js';
 import { createIncidentReportCard } from './incident.js';
 import { createIncidentMap } from './incident-map.js';
 import { createPersonDescriptionCard } from './person-description.js';
+import { createCallerCueCard, createScenarioLauncher, createSetupScenarioCards } from './scenarios.js';
 import { createVoiceClient } from './voice.js';
 
 const element = (id) => document.getElementById(id);
@@ -107,6 +108,30 @@ let focusReview = false;
 let sessionUnavailable = false;
 let voiceStatus = 'idle';
 let localVoiceStartedAt = null;
+
+const scenarioLauncherHost = element('scenario-launcher');
+const scenarioLauncher = sharedCallerPage
+  ? null
+  : createScenarioLauncher({
+      container: scenarioLauncherHost,
+      getActiveScenarioId: () => snapshot?.scenarioId ?? null,
+      onSelectScenario: handleSelectScenario,
+    });
+const setupScenarioCards = sharedCallerPage
+  ? null
+  : createSetupScenarioCards({
+      container: element('setup-scenario-grid'),
+      onSelectScenario: handleSelectScenario,
+    });
+const callerCueCard = createCallerCueCard({
+  container: element('caller-cue-card'),
+  getScenarioId: () => snapshot?.scenarioId ?? null,
+  canSendLine: () => {
+    const creds = sharedCallerPage ? access : callerAccess;
+    return Boolean(snapshot && !sessionUnavailable && !snapshot.incidentClosed && !snapshot.voiceHungUp && creds?.id && creds?.token);
+  },
+  onSendLine: sendCueLine,
+});
 
 const voiceClient = createVoiceClient({
   onStatusChange(nextStatus) {
@@ -418,6 +443,18 @@ function render() {
   callerView.setAttribute('aria-current', callerViewOpen ? 'page' : 'false');
 
   copyButton.hidden = callerViewOpen || !active;
+  if (scenarioLauncherHost) {
+    scenarioLauncherHost.hidden = sharedCallerPage;
+  }
+  scenarioLauncher?.setBusy(starting);
+  scenarioLauncher?.update();
+  setupScenarioCards?.setBusy(starting);
+  callerCueCard.update({
+    scenarioId: snapshot?.scenarioId ?? null,
+    sessionKey: snapshot?.id ?? null,
+    isCallActive: connected,
+    isCallEnded: Boolean(snapshot?.incidentClosed || ended),
+  });
   element('setup').hidden = callerViewOpen || Boolean(access);
   element('operator').hidden = callerViewOpen || !active;
   element('caller').hidden = !callerViewOpen;
@@ -514,6 +551,8 @@ function clearSession() {
   personCard?.reset();
   feelingCard?.reset();
   incidentMap?.update(null, null);
+  callerCueCard.setScenario(null, { resetProgress: true });
+  scenarioLauncher?.update();
 }
 
 function applySnapshot(next) {
@@ -639,13 +678,17 @@ async function createIncident(path, options = {}) {
   startButton.disabled = true;
   render();
   try {
-    const next = await request(path, { ...options, method: 'POST', body: {} });
+    const { scenario = null, body = {}, ...requestOptions } = options;
+    const next = await request(path, { ...requestOptions, method: 'POST', body });
     openIncident({ id: next.id, token: next.operatorToken }, next);
     showError(errorBox);
-    statusBox.textContent = 'Incident started. The caller link is ready.';
+    statusBox.textContent = scenario
+      ? `Scenario ${scenario.number} started: ${scenario.shortTitle}. Open Caller view or share the caller link for Presenter Cue Cards.`
+      : 'Incident started. The caller link is ready.';
     element('case-heading').focus();
   } catch (failure) {
     showError(errorBox, failure.status ? failure.message : 'The incident could not be created. Try again.');
+    throw failure;
   } finally {
     starting = false;
     startButton.disabled = false;
@@ -653,15 +696,67 @@ async function createIncident(path, options = {}) {
   }
 }
 
+async function handleSelectScenario(scenario) {
+  if (sharedCallerPage || starting) return;
+  if (!scenario) {
+    if (!access || !snapshot || snapshot.incidentClosed) return;
+    const updated = await request('/api/sessions/' + access.id + '/incident', {
+      method: 'PATCH',
+      credentials: access,
+      body: { scenarioId: null },
+    });
+    if (updated?.snapshot) {
+      applySnapshot(updated.snapshot);
+    }
+    statusBox.textContent = 'Scenario cue card cleared.';
+    return;
+  }
+
+  const body = { scenarioId: scenario.id };
+  if (access && !sessionUnavailable) {
+    await createIncident('/api/sessions/' + access.id + '/fresh', { body, scenario });
+  } else {
+    await createIncident('/api/sessions', { credentials: null, body, scenario });
+  }
+}
+
+async function sendCueLine(text) {
+  const creds = sharedCallerPage ? access : callerAccess;
+  if (!creds?.id || !creds?.token) {
+    throw new Error('Caller credentials are missing for this session.');
+  }
+  if (snapshot?.incidentClosed || snapshot?.voiceHungUp) {
+    throw new Error('This call has already ended.');
+  }
+  showError(voiceError);
+
+  if (voiceStatus === 'idle') {
+    localVoiceStartedAt = callClock.now() ?? Date.now();
+    muteButton.setAttribute('aria-pressed', 'false');
+    void voiceClient.start({ sessionId: creds.id, callerToken: creds.token });
+  }
+
+  const result = await request(`/api/sessions/${creds.id}/voice-text`, {
+    method: 'POST',
+    credentials: creds,
+    body: { text, channel: 'voice' },
+    timeout: 10_000,
+  });
+  if (result?.snapshot && result.snapshot.role === expectedRole) {
+    applySnapshot(result.snapshot);
+  }
+  return result;
+}
+
 element('operator-setup').addEventListener('submit', (event) => {
   event.preventDefault();
   if (access || sharedCallerPage || starting) return;
-  void createIncident('/api/sessions', { credentials: null });
+  void createIncident('/api/sessions', { credentials: null }).catch(() => {});
 });
 
 freshIncident.addEventListener('click', () => {
   if (sessionUnavailable || !access || starting) return;
-  void createIncident('/api/sessions/' + access.id + '/fresh');
+  void createIncident('/api/sessions/' + access.id + '/fresh').catch(() => {});
 });
 
 incidentHistory.addEventListener('change', () => {

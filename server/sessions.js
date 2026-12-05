@@ -22,6 +22,30 @@ import { incidentMapKey } from './sg-geocoder.js';
 
 const VALID_MESSAGE_ROLES = new Set(['caller', 'assistant', 'operator', 'session']);
 const VALID_CHANNELS = new Set(['text', 'voice', 'system']);
+export const VALID_SCENARIO_IDS = Object.freeze(
+  new Set(['active-threat-toa-payoh', 'witness-breakin-bugis', 'scam-fraud-guidance']),
+);
+
+function normalizeScenarioId(value) {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== 'string') {
+    return { ok: false, status: 400, error: 'scenarioId must be a valid SPF scenario ID or null.' };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  if (!VALID_SCENARIO_IDS.has(trimmed)) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Unknown scenarioId "${trimmed}". Expected one of: ${[...VALID_SCENARIO_IDS].join(', ')}.`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
 
 function randomHex(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
@@ -284,6 +308,10 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
   }
 
   function createSession({ title = 'Active incident', scenarioId = null, parentSessionId = null } = {}) {
+    const parsedScenario = normalizeScenarioId(scenarioId);
+    if (!parsedScenario.ok) {
+      throw Object.assign(new Error(parsedScenario.error), { status: parsedScenario.status });
+    }
     const now = Date.now();
     const id = randomHex(12); // 24 hex characters, matching Atlas case/link format
     const operatorToken = randomHex(32); // 64 hex characters
@@ -294,7 +322,7 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       operator_token: operatorToken,
       caller_token: callerToken,
       title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 140) : 'Active incident',
-      scenario_id: typeof scenarioId === 'string' && scenarioId.trim() ? scenarioId.trim().slice(0, 64) : null,
+      scenario_id: parsedScenario.value,
       parent_session_id: parentSessionId ?? null,
       created_at: now,
       updated_at: now,
@@ -334,10 +362,14 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     if (!previous) {
       return { ok: false, status: 404, error: 'Session not found.' };
     }
+    const parsedScenario = normalizeScenarioId(options.scenarioId ?? null);
+    if (!parsedScenario.ok) {
+      return parsedScenario;
+    }
 
     const created = createSession({
       title: options.title || 'Active incident',
-      scenarioId: options.scenarioId ?? null,
+      scenarioId: parsedScenario.value,
       parentSessionId: previousSessionId,
     });
 
@@ -462,8 +494,11 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     if (patch.title !== undefined && (typeof patch.title !== 'string' || !patch.title.trim())) {
       return { ok: false, status: 400, error: 'title must be a non-empty string.' };
     }
-    if (patch.scenarioId !== undefined && patch.scenarioId !== null && typeof patch.scenarioId !== 'string') {
-      return { ok: false, status: 400, error: 'scenarioId must be a string or null.' };
+    if (patch.scenarioId !== undefined) {
+      const parsedScenario = normalizeScenarioId(patch.scenarioId);
+      if (!parsedScenario.ok) {
+        return parsedScenario;
+      }
     }
     if (patch.fields !== undefined && !isPlainObject(patch.fields)) {
       return { ok: false, status: 400, error: 'fields must be an object.' };

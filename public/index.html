@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/incident-map.css">
   <link rel="stylesheet" href="/dispatch.css">
   <link rel="stylesheet" href="/distress.css">
+  <link rel="stylesheet" href="/scenarios.css">
   <script type="module" src="/client.js"></script>
 </head>
 <body>
@@ -18,7 +19,10 @@
       <button type="button" id="operator-view">Operator</button>
       <button type="button" id="caller-view">Caller</button>
     </nav>
-    <button class="secondary studio-tool" id="copy" type="button" hidden>Copy caller link</button>
+    <div class="studio-tools" id="studio-tools">
+      <div class="scenario-launcher" id="scenario-launcher" hidden></div>
+      <button class="secondary studio-tool" id="copy" type="button" hidden>Copy caller link</button>
+    </div>
   </header>
 
   <main class="shell">
@@ -26,11 +30,20 @@
     <p id="error" class="notice" role="alert" hidden></p>
 
     <section class="setup panel" id="setup" aria-labelledby="setup-heading" hidden>
-      <h1 id="setup-heading">Start a demo session</h1>
-      <p>Open a simulated Singapore Police Force intake call and share the caller link.</p>
-      <form id="operator-setup">
-        <button class="primary" id="start" type="submit">Start demo session</button>
-      </form>
+      <div class="setup-intro">
+        <h1 id="setup-heading">Start a demo session</h1>
+        <p>Open a simulated Singapore Police Force intake call and share the caller link, or launch one of the three SPF scenarios with local Caller Presenter Cue Cards.</p>
+        <form id="operator-setup">
+          <button class="primary" id="start" type="submit">Start demo session</button>
+        </form>
+      </div>
+      <div class="setup-scenarios" id="setup-scenarios" aria-labelledby="setup-scenarios-heading">
+        <div class="setup-scenarios-header">
+          <h2 id="setup-scenarios-heading">Quick-start SPF scenarios</h2>
+          <span class="cue-card-local-badge">Local cue cards only</span>
+        </div>
+        <div class="setup-scenario-grid" id="setup-scenario-grid"></div>
+      </div>
     </section>
 
     <article class="operator" id="operator" aria-labelledby="case-heading" hidden>
@@ -226,6 +239,7 @@
         <audio id="voice-audio" autoplay playsinline muted hidden></audio>
         <audio id="operator-audio" playsinline hidden></audio>
       </section>
+      <aside class="panel cue-card" id="caller-cue-card" aria-labelledby="cue-card-title" hidden></aside>
     </article>
 
     <dialog id="link-dialog" aria-labelledby="link-title">
