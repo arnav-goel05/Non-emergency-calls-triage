@@ -6,6 +6,7 @@ const MAX_WS_BUFFERED_BYTES = 256 * 1024;
 const LOCAL_BARGE_IN_RMS_THRESHOLD = 0.06;
 const LOCAL_BARGE_IN_CONSECUTIVE_FRAMES = 3;
 const ECHO_BLANKING_MS = 300;
+const EXTERNAL_SPEECH_TAIL_MS = 300;
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -47,14 +48,50 @@ export function createVoiceClient({
   let status = 'idle';
   let isReady = false;
   let muted = false;
+  let externalSpeechMuted = false;
+  let externalSpeechActive = false;
+  let externalMuteTailTimer = null;
   let micAvailable = false;
   let ending = false;
 
+  const readyWaiters = new Set();
   const activeSources = new Set();
   let nextPlayTime = 0;
   let playbackEpoch = 0;
   let playbackStartedAt = 0;
   let highRmsStreak = 0;
+
+  function isCaptureMuted() {
+    return muted || externalSpeechMuted;
+  }
+
+  function clearExternalMuteTailTimer() {
+    if (externalMuteTailTimer !== null) {
+      clearTimeout(externalMuteTailTimer);
+      externalMuteTailTimer = null;
+    }
+  }
+
+  function resolveReadyWaiters(ready) {
+    if (readyWaiters.size === 0) return;
+    const pending = [...readyWaiters];
+    readyWaiters.clear();
+    for (const resolve of pending) {
+      resolve(Boolean(ready));
+    }
+  }
+
+  function syncCaptureMute() {
+    const captureMuted = isCaptureMuted();
+    voiceLevelMeter?.setMuted(captureMuted);
+    if (workletNode) {
+      try {
+        workletNode.port.postMessage({ type: 'mute', muted: captureMuted });
+      } catch {
+        // Ignore postMessage failure if closing.
+      }
+    }
+  }
 
   function setStatus(next) {
     if (status === next) return;
@@ -62,8 +99,9 @@ export function createVoiceClient({
     onStatusChange(next);
   }
 
-  function flushPlayback() {
+  function flushPlayback({ notifyServer = false } = {}) {
     playbackEpoch += 1;
+    const hadPlayback = activeSources.size > 0;
     for (const src of activeSources) {
       try {
         src.onended = null;
@@ -81,6 +119,13 @@ export function createVoiceClient({
     nextPlayTime = 0;
     highRmsStreak = 0;
     voiceLevelMeter?.setAssistantSpeaking(false);
+    if (notifyServer && hadPlayback && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'barge_in' }));
+      } catch {
+        // Ignore send errors on closing sockets.
+      }
+    }
     if (status === 'speaking' && isReady) {
       setStatus('listening');
     }
@@ -241,7 +286,7 @@ export function createVoiceClient({
       mediaStream = stream;
       voiceLevelMeter = createVoiceLevelMeter({
         onCue(cue) {
-          if (muted || ws !== currentWs) return;
+          if (isCaptureMuted() || ws !== currentWs) return;
           if (typeof onVoiceCue === 'function') {
             onVoiceCue(cue);
           } else if (currentWs.readyState === WebSocket.OPEN) {
@@ -257,7 +302,7 @@ export function createVoiceClient({
         },
       });
       voiceLevelMeter.attach(mediaStream);
-      if (muted) {
+      if (isCaptureMuted()) {
         voiceLevelMeter.setMuted(true);
       }
 
@@ -290,13 +335,15 @@ export function createVoiceClient({
       workletNode.connect(silentGain);
       silentGain.connect(captureCtx.destination);
 
-      if (muted) {
+      if (isCaptureMuted()) {
         workletNode.port.postMessage({ type: 'mute', muted: true });
+      }
+      if (muted) {
         for (const track of mediaStream.getAudioTracks()) track.enabled = false;
       }
 
       workletNode.port.onmessage = (event) => {
-        if (ws !== currentWs || !isReady || muted) return;
+        if (ws !== currentWs || !isReady || isCaptureMuted()) return;
         const { pcm, rms } = event.data || {};
         if (typeof rms === 'number') {
           onMicRms(rms);
@@ -381,12 +428,15 @@ export function createVoiceClient({
 
       if (msg.type === 'ready') {
         isReady = true;
+        resolveReadyWaiters(true);
         setStatus('listening');
         return;
       }
 
       if (msg.type === 'audio' && typeof msg.data === 'string') {
-        schedulePcm24k(msg.data);
+        if (!externalSpeechActive) {
+          schedulePcm24k(msg.data);
+        }
         return;
       }
 
@@ -396,7 +446,7 @@ export function createVoiceClient({
       }
 
       if (msg.type === 'transcript') {
-        if (msg.role === 'caller' && msg.final && !muted && voiceLevelMeter) {
+        if (msg.role === 'caller' && msg.final && !isCaptureMuted() && voiceLevelMeter) {
           voiceLevelMeter.completeTurn({
             transcript: msg.text,
             messageId: msg.messageId ?? null,
@@ -408,8 +458,12 @@ export function createVoiceClient({
 
       if (msg.type === 'ended') {
         ending = true;
+        clearExternalMuteTailTimer();
+        externalSpeechActive = false;
+        externalSpeechMuted = false;
         stopAudioHardware();
         isReady = false;
+        resolveReadyWaiters(false);
         setStatus('idle');
         onEnded(msg);
         return;
@@ -422,6 +476,7 @@ export function createVoiceClient({
 
     socket.addEventListener('error', () => {
       if (ws !== socket || ending) return;
+      resolveReadyWaiters(false);
       onError('Could not connect to the voice service.');
     });
 
@@ -429,6 +484,10 @@ export function createVoiceClient({
       if (ws !== socket) return;
       ws = null;
       isReady = false;
+      clearExternalMuteTailTimer();
+      externalSpeechActive = false;
+      externalSpeechMuted = false;
+      resolveReadyWaiters(false);
       stopAudioHardware();
       if (!ending && event.code !== 1000 && event.code !== 1001) {
         onError(event.reason || 'Voice connection closed unexpectedly.');
@@ -439,14 +498,7 @@ export function createVoiceClient({
 
   function setMuted(nextMuted) {
     muted = Boolean(nextMuted);
-    voiceLevelMeter?.setMuted(muted);
-    if (workletNode) {
-      try {
-        workletNode.port.postMessage({ type: 'mute', muted });
-      } catch {
-        // Ignore postMessage failure if closing.
-      }
-    }
+    syncCaptureMute();
     if (mediaStream) {
       for (const track of mediaStream.getAudioTracks()) {
         track.enabled = !muted;
@@ -455,6 +507,68 @@ export function createVoiceClient({
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'mute', muted }));
     }
+  }
+
+  /**
+   * Suppresses outgoing 16kHz mic PCM frames while simulated Caller speech plays
+   * aloud on speakers, keeping this state strictly separate from the user's manual
+   * Mute button. When deactivated, incoming Gemini playback resumes immediately
+   * while outgoing mic frames remain suppressed for a brief echo tail (default 300ms).
+   */
+  function setExternalSpeechMuted(active, { tailMs = EXTERNAL_SPEECH_TAIL_MS } = {}) {
+    clearExternalMuteTailTimer();
+    if (active) {
+      externalSpeechActive = true;
+      externalSpeechMuted = true;
+      highRmsStreak = 0;
+      syncCaptureMute();
+      return;
+    }
+
+    externalSpeechActive = false;
+    if (!externalSpeechMuted) return;
+
+    const delay = Number.isFinite(tailMs) && tailMs > 0 ? tailMs : 0;
+    if (delay > 0) {
+      externalMuteTailTimer = setTimeout(() => {
+        externalMuteTailTimer = null;
+        externalSpeechMuted = false;
+        syncCaptureMute();
+      }, delay);
+    } else {
+      externalSpeechMuted = false;
+      syncCaptureMute();
+    }
+  }
+
+  function waitUntilReady(timeoutMs = 3000, { signal = null } = {}) {
+    if (isReady) return Promise.resolve(true);
+    if (!ws || signal?.aborted) return Promise.resolve(false);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+
+      function done(ready) {
+        if (settled) return;
+        settled = true;
+        readyWaiters.delete(done);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        signal?.removeEventListener('abort', onAbort);
+        resolve(Boolean(ready));
+      }
+
+      function onAbort() {
+        done(false);
+      }
+
+      readyWaiters.add(done);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => done(false), Math.max(0, timeoutMs));
+    });
   }
 
   function sendTextTurn(text) {
@@ -468,6 +582,10 @@ export function createVoiceClient({
     const socket = ws;
     ws = null;
     isReady = false;
+    clearExternalMuteTailTimer();
+    externalSpeechActive = false;
+    externalSpeechMuted = false;
+    resolveReadyWaiters(false);
     stopAudioHardware();
     if (socket) {
       try {
@@ -489,6 +607,10 @@ export function createVoiceClient({
     const socket = ws;
     ws = null;
     isReady = false;
+    clearExternalMuteTailTimer();
+    externalSpeechActive = false;
+    externalSpeechMuted = false;
+    resolveReadyWaiters(false);
     stopAudioHardware();
     if (socket) {
       try {
@@ -518,6 +640,8 @@ export function createVoiceClient({
   return {
     start,
     setMuted,
+    setExternalSpeechMuted,
+    waitUntilReady,
     sendTextTurn,
     sendVoiceCue,
     end,
@@ -525,6 +649,7 @@ export function createVoiceClient({
     flushPlayback,
     getStatus: () => status,
     isMuted: () => muted,
+    isExternalSpeechMuted: () => externalSpeechMuted,
     isMicAvailable: () => micAvailable,
   };
 }

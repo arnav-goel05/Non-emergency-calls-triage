@@ -10,3 +10,20 @@
 .feeling-cue p { color: #34445e; font-size: 14px; line-height: 1.35; }
 .feeling-source { min-height: 24px; padding: 2px 0; border: 0; border-radius: 3px; color: #285284; background: transparent; font-size: 12px; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .turn:focus-visible { outline: 2px solid #285284; outline-offset: 2px; }
+@media (min-width: 960px) {
+  .incident-column > .feeling { min-height: 0; }
+  .feeling-main {
+    min-height: 70px;
+    gap: 3px;
+    padding: clamp(8px, 0.95vh, 11px) clamp(11px, 1.05vw, 15px);
+  }
+  .feeling[data-portrait] .feeling-main { padding-right: 35%; }
+  .feeling-portrait { width: 41%; }
+  .feeling-main h3 { margin: 0 0 1px; }
+  .feeling-caption { gap: 1px; }
+  .feeling .feeling-label { font-size: 11px; line-height: 1.25; }
+  .feeling blockquote { font-size: 12.5px; line-height: 1.26; }
+  .feeling-cue { gap: 1px; padding: 6px clamp(11px, 1.05vw, 15px) 8px; }
+  .feeling-cue p { font-size: 12.5px; line-height: 1.26; }
+  .feeling-source { min-height: 18px; padding: 0; font-size: 11.5px; }
+}

@@ -1,4 +1,5 @@
 import { createCallClock } from './call-clock.js';
+import { createCallerSpeech } from './caller-speech.js';
 import { createDispatchPanel } from './dispatch.js';
 import { createDistressCard } from './distress.js';
 import { createIncidentReportCard } from './incident.js';
@@ -108,6 +109,18 @@ let focusReview = false;
 let sessionUnavailable = false;
 let voiceStatus = 'idle';
 let localVoiceStartedAt = null;
+let activeCallerSpeechAbort = null;
+
+const callerSpeech = createCallerSpeech();
+
+function cancelCallerSpeech() {
+  if (activeCallerSpeechAbort) {
+    activeCallerSpeechAbort.abort();
+    activeCallerSpeechAbort = null;
+  }
+  callerSpeech.cancel();
+  voiceClient.setExternalSpeechMuted(false, { tailMs: 0 });
+}
 
 const scenarioLauncherHost = element('scenario-launcher');
 const scenarioLauncher = sharedCallerPage
@@ -126,6 +139,12 @@ const setupScenarioCards = sharedCallerPage
 const callerCueCard = createCallerCueCard({
   container: element('caller-cue-card'),
   getScenarioId: () => snapshot?.scenarioId ?? null,
+  callerAudioSupported: callerSpeech.isSupported(),
+  onCallerAudioToggle(enabled) {
+    if (!enabled && callerSpeech.isSpeaking()) {
+      callerSpeech.cancel();
+    }
+  },
   canSendLine: () => {
     const creds = sharedCallerPage ? access : callerAccess;
     return Boolean(snapshot && !sessionUnavailable && !snapshot.incidentClosed && !snapshot.voiceHungUp && creds?.id && creds?.token);
@@ -163,6 +182,7 @@ const voiceClient = createVoiceClient({
     });
   },
   onEnded() {
+    cancelCallerSpeech();
     voiceStatus = 'idle';
     localVoiceStartedAt = null;
     muteButton.setAttribute('aria-pressed', 'false');
@@ -521,6 +541,7 @@ function closeEventStream() {
 }
 
 function clearSession() {
+  cancelCallerSpeech();
   voiceClient.disconnect();
   closeEventStream();
   access = undefined;
@@ -575,7 +596,10 @@ function applySnapshot(next) {
     updateHistorySelect();
   }
   if (next.voiceHungUp && voiceStatus !== 'idle') {
+    cancelCallerSpeech();
     voiceClient.disconnect();
+  } else if (next.voiceHungUp || next.incidentClosed) {
+    cancelCallerSpeech();
   }
   render();
   if (focusReview && snapshot?.role === 'operator') {
@@ -674,6 +698,7 @@ function openIncident(credentials, created) {
 
 async function createIncident(path, options = {}) {
   if (starting || sharedCallerPage) return;
+  cancelCallerSpeech();
   starting = true;
   startButton.disabled = true;
   render();
@@ -698,6 +723,7 @@ async function createIncident(path, options = {}) {
 
 async function handleSelectScenario(scenario) {
   if (sharedCallerPage || starting) return;
+  cancelCallerSpeech();
   if (!scenario) {
     if (!access || !snapshot || snapshot.incidentClosed) return;
     const updated = await request('/api/sessions/' + access.id + '/incident', {
@@ -720,7 +746,7 @@ async function handleSelectScenario(scenario) {
   }
 }
 
-async function sendCueLine(text) {
+async function sendCueLine(text, { scenarioId = null, speakAloud = false, setPhase = null } = {}) {
   const creds = sharedCallerPage ? access : callerAccess;
   if (!creds?.id || !creds?.token) {
     throw new Error('Caller credentials are missing for this session.');
@@ -730,22 +756,83 @@ async function sendCueLine(text) {
   }
   showError(voiceError);
 
-  if (voiceStatus === 'idle') {
-    localVoiceStartedAt = callClock.now() ?? Date.now();
-    muteButton.setAttribute('aria-pressed', 'false');
-    void voiceClient.start({ sessionId: creds.id, callerToken: creds.token });
-  }
+  const shouldSpeak = Boolean(speakAloud && callerSpeech.isSupported());
 
-  const result = await request(`/api/sessions/${creds.id}/voice-text`, {
-    method: 'POST',
-    credentials: creds,
-    body: { text, channel: 'voice' },
-    timeout: 10_000,
-  });
-  if (result?.snapshot && result.snapshot.role === expectedRole) {
-    applySnapshot(result.snapshot);
+  if (activeCallerSpeechAbort) {
+    activeCallerSpeechAbort.abort();
+    activeCallerSpeechAbort = null;
   }
-  return result;
+  const speechAbort = new AbortController();
+  activeCallerSpeechAbort = speechAbort;
+
+  let externalMutePendingRelease = false;
+  let releaseTailMs = 0;
+
+  try {
+    if (voiceStatus === 'idle') {
+      localVoiceStartedAt = callClock.now() ?? Date.now();
+      muteButton.setAttribute('aria-pressed', 'false');
+      if (shouldSpeak) {
+        setPhase?.('connecting');
+      }
+      void voiceClient.start({ sessionId: creds.id, callerToken: creds.token });
+      if (shouldSpeak) {
+        voiceClient.setExternalSpeechMuted(true);
+        externalMutePendingRelease = true;
+        await voiceClient.waitUntilReady(2500, { signal: speechAbort.signal });
+      }
+    } else if (shouldSpeak && voiceStatus === 'connecting') {
+      setPhase?.('connecting');
+      voiceClient.setExternalSpeechMuted(true);
+      externalMutePendingRelease = true;
+      await voiceClient.waitUntilReady(2500, { signal: speechAbort.signal });
+    }
+
+    if (speechAbort.signal.aborted || snapshot?.incidentClosed || snapshot?.voiceHungUp) {
+      return { cancelled: true };
+    }
+
+    if (shouldSpeak) {
+      voiceClient.flushPlayback({ notifyServer: true });
+      voiceClient.setExternalSpeechMuted(true);
+      externalMutePendingRelease = true;
+      setPhase?.('speaking');
+
+      await callerSpeech.speak(text, {
+        scenarioId: scenarioId ?? snapshot?.scenarioId ?? null,
+        signal: speechAbort.signal,
+      });
+
+      if (speechAbort.signal.aborted || snapshot?.incidentClosed || snapshot?.voiceHungUp) {
+        return { cancelled: true };
+      }
+
+      // Immediately resume incoming Gemini audio while keeping outgoing mic suppressed for a 300ms echo tail.
+      voiceClient.setExternalSpeechMuted(false, { tailMs: 300 });
+      externalMutePendingRelease = false;
+      releaseTailMs = 300;
+    }
+
+    setPhase?.('sending');
+
+    const result = await request(`/api/sessions/${creds.id}/voice-text`, {
+      method: 'POST',
+      credentials: creds,
+      body: { text, channel: 'voice' },
+      timeout: 10_000,
+    });
+    if (result?.snapshot && result.snapshot.role === expectedRole) {
+      applySnapshot(result.snapshot);
+    }
+    return result;
+  } finally {
+    if (activeCallerSpeechAbort === speechAbort) {
+      activeCallerSpeechAbort = null;
+    }
+    if (externalMutePendingRelease) {
+      voiceClient.setExternalSpeechMuted(false, { tailMs: releaseTailMs });
+    }
+  }
 }
 
 element('operator-setup').addEventListener('submit', (event) => {
@@ -836,13 +923,17 @@ muteButton.addEventListener('click', () => {
 });
 
 endVoice.addEventListener('click', () => {
+  cancelCallerSpeech();
   voiceClient.end();
   muteButton.setAttribute('aria-pressed', 'false');
   render();
   (startVoice.hidden ? element('call-title') : startVoice).focus();
 });
 
+window.addEventListener('beforeunload', cancelCallerSpeech);
+
 window.addEventListener('pagehide', () => {
+  cancelCallerSpeech();
   voiceClient.disconnect();
   closeEventStream();
 });

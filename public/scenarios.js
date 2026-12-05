@@ -254,6 +254,76 @@ function createSendIcon() {
   return svg;
 }
 
+function createSpeakerOnIcon() {
+  const svg = createSvgElement('svg', {
+    'aria-hidden': 'true',
+    width: 13,
+    height: 13,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.65,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    class: 'cue-audio-icon',
+  });
+  svg.append(
+    createSvgElement('path', { d: 'M2.2 6.2v3.6h2.7L8.4 13V3L4.9 6.2H2.2Z' }),
+    createSvgElement('path', { d: 'M11 5.6a3.4 3.4 0 0 1 0 4.8' }),
+    createSvgElement('path', { d: 'M12.9 3.8a5.8 5.8 0 0 1 0 8.4' }),
+  );
+  return svg;
+}
+
+function createSpeakerOffIcon() {
+  const svg = createSvgElement('svg', {
+    'aria-hidden': 'true',
+    width: 13,
+    height: 13,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.65,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    class: 'cue-audio-icon',
+  });
+  svg.append(
+    createSvgElement('path', { d: 'M2.2 6.2v3.6h2.7L8.4 13V3L4.9 6.2H2.2Z' }),
+    createSvgElement('path', { d: 'M11 6l3.2 4M14.2 6 11 10' }),
+  );
+  return svg;
+}
+
+const CALLER_AUDIO_STORAGE_KEY = 'atlas-caller-audio-enabled';
+
+function readCallerAudioPreference() {
+  try {
+    const raw = sessionStorage.getItem(CALLER_AUDIO_STORAGE_KEY);
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function writeCallerAudioPreference(enabled) {
+  try {
+    sessionStorage.setItem(CALLER_AUDIO_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+}
+
+function detectBrowserSpeechSupport() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      typeof window.speechSynthesis?.speak === 'function' &&
+      typeof window.speechSynthesis?.cancel === 'function' &&
+      typeof window.SpeechSynthesisUtterance === 'function',
+  );
+}
+
 /**
  * Compact top-bar Scenarios dropdown/popover launcher.
  * Starts a fresh session pre-loaded with local Presenter Cue Cards only —
@@ -636,6 +706,8 @@ export function createCallerCueCard({
   onSendLine = async () => {},
   getScenarioId = () => null,
   canSendLine = null,
+  callerAudioSupported = detectBrowserSpeechSupport(),
+  onCallerAudioToggle = null,
   container = null,
 } = {}) {
   const root = container ?? document.createElement('aside');
@@ -645,12 +717,15 @@ export function createCallerCueCard({
   root.hidden = true;
   root.replaceChildren();
 
+  const speechSupported = Boolean(callerAudioSupported);
+  let callerAudioEnabled = readCallerAudioPreference();
   let currentScenarioId = null;
   let currentSessionKey = null;
   let collapsed = false;
   let callActive = false;
   let callEnded = false;
   let sendingBeatId = null;
+  let sendingPhase = null;
   let lastRenderSignature = null;
   const completedBeats = new Set();
   const sentBeats = new Set();
@@ -659,6 +734,9 @@ export function createCallerCueCard({
   // Header
   const header = document.createElement('header');
   header.className = 'cue-card-header';
+
+  const headerTop = document.createElement('div');
+  headerTop.className = 'cue-card-header-top';
 
   const headingGroup = document.createElement('div');
   headingGroup.className = 'cue-card-heading';
@@ -686,12 +764,6 @@ export function createCallerCueCard({
 
   headingGroup.append(eyebrowRow, titleEl, subtitleEl);
 
-  const headerControls = document.createElement('div');
-  headerControls.className = 'cue-card-controls';
-
-  const progressPill = document.createElement('span');
-  progressPill.className = 'cue-card-progress-pill';
-
   const toggleBtn = document.createElement('button');
   toggleBtn.type = 'button';
   toggleBtn.id = 'cue-card-toggle';
@@ -703,8 +775,28 @@ export function createCallerCueCard({
   toggleLabel.textContent = 'Hide cues';
   toggleBtn.append(toggleLabel, createChevronIcon());
 
-  headerControls.append(progressPill, toggleBtn);
-  header.append(headingGroup, headerControls);
+  headerTop.append(headingGroup, toggleBtn);
+
+  const headerControls = document.createElement('div');
+  headerControls.className = 'cue-card-controls';
+
+  const progressPill = document.createElement('span');
+  progressPill.className = 'cue-card-progress-pill';
+
+  const audioToggleBtn = document.createElement('button');
+  audioToggleBtn.type = 'button';
+  audioToggleBtn.id = 'cue-caller-audio-toggle';
+  audioToggleBtn.className = 'secondary cue-audio-toggle';
+
+  const audioIconHost = document.createElement('span');
+  audioIconHost.className = 'cue-audio-icon-host';
+  audioIconHost.setAttribute('aria-hidden', 'true');
+
+  const audioToggleLabel = document.createElement('span');
+  audioToggleBtn.append(audioIconHost, audioToggleLabel);
+
+  headerControls.append(progressPill, audioToggleBtn);
+  header.append(headerTop, headerControls);
 
   // Body
   const body = document.createElement('div');
@@ -777,24 +869,41 @@ export function createCallerCueCard({
       return;
     }
 
+    const speakAloud = Boolean(speechSupported && callerAudioEnabled);
     sendingBeatId = beat.id;
+    sendingPhase = speakAloud ? 'speaking' : 'sending';
     beatErrors.delete(beat.id);
     render();
 
     try {
-      await onSendLine(beat.line, {
+      const result = await onSendLine(beat.line, {
         scenarioId: scenario.id,
         beatId: beat.id,
         beatNumber: beat.beatNumber,
+        speakAloud,
+        setPhase(nextPhase) {
+          if (sendingBeatId !== beat.id) return;
+          if (sendingPhase === nextPhase) return;
+          sendingPhase = nextPhase;
+          render();
+        },
       });
+      if (sendingBeatId !== beat.id || result?.cancelled) {
+        return;
+      }
       sentBeats.add(beat.id);
       completedBeats.add(beat.id);
       announce(`Sent Beat ${beat.beatNumber} to live call.`);
     } catch (error) {
-      beatErrors.set(beat.id, error?.message || 'Could not send line to live call.');
+      if (sendingBeatId === beat.id) {
+        beatErrors.set(beat.id, error?.message || 'Could not send line to live call.');
+      }
     } finally {
-      sendingBeatId = null;
-      render();
+      if (sendingBeatId === beat.id) {
+        sendingBeatId = null;
+        sendingPhase = null;
+        render();
+      }
     }
   }
 
@@ -802,6 +911,7 @@ export function createCallerCueCard({
     const resolvedId = currentScenarioId ?? getScenarioId?.() ?? null;
     const scenario = getScenarioById(resolvedId);
     const sendAllowed = isSendAllowed();
+    const audioActive = Boolean(speechSupported && callerAudioEnabled);
 
     const nextSignature = scenario
       ? JSON.stringify([
@@ -811,7 +921,10 @@ export function createCallerCueCard({
           callActive,
           callEnded,
           sendAllowed,
+          audioActive,
+          speechSupported,
           sendingBeatId,
+          sendingPhase,
           [...completedBeats].sort(),
           [...sentBeats].sort(),
           [...beatErrors.entries()].sort(([a], [b]) => a.localeCompare(b)),
@@ -850,6 +963,18 @@ export function createCallerCueCard({
     toggleLabel.textContent = collapsed ? 'Show cues' : 'Hide cues';
     body.hidden = collapsed;
 
+    audioToggleBtn.disabled = !speechSupported;
+    audioToggleBtn.setAttribute('aria-pressed', String(audioActive));
+    audioToggleBtn.dataset.state = audioActive ? 'on' : 'off';
+    audioToggleBtn.dataset.supported = speechSupported ? 'true' : 'false';
+    audioIconHost.replaceChildren(audioActive ? createSpeakerOnIcon() : createSpeakerOffIcon());
+    audioToggleLabel.textContent = audioActive ? 'Caller audio: On' : 'Caller audio: Off';
+    audioToggleBtn.title = !speechSupported
+      ? 'Browser speech synthesis is unavailable; Send line will send text silently.'
+      : audioActive
+        ? 'Simulated Caller voice speaks aloud before sending to Gemini Live. Click for silent text injection.'
+        : 'Silent text injection is active. Click to speak Caller lines aloud.';
+
     titleEl.textContent = `${scenario.number}. ${scenario.shortTitle}`;
     subtitleEl.textContent = `${scenario.locationLabel} · ${scenario.category}`;
 
@@ -860,8 +985,12 @@ export function createCallerCueCard({
     callHint.textContent = callEnded
       ? 'Call ended — choose a scenario from the top bar to start a fresh run.'
       : callActive
-        ? 'Call live — read a beat aloud into your mic, or click Send line as a failsafe.'
-        : 'Tap Start call to speak aloud, or click Send line to connect & send directly to Gemini Live.';
+        ? audioActive
+          ? 'Call live — read a beat aloud into your mic, or click Send line to play the caller voice & send.'
+          : 'Call live — read a beat aloud into your mic, or click Send line for silent text injection.'
+        : audioActive
+          ? 'Tap Start call to speak aloud, or click Send line to connect, play caller voice & send.'
+          : 'Tap Start call to speak aloud, or click Send line to connect & send directly to Gemini Live.';
     callHint.dataset.live = callActive && !callEnded ? 'true' : 'false';
 
     resetBtn.hidden = completedBeats.size === 0 && sentBeats.size === 0;
@@ -991,17 +1120,28 @@ export function createCallerCueCard({
         const isThisSending = sendingBeatId === beat.id;
         const alreadySent = sentBeats.has(beat.id);
         sendBtn.disabled = Boolean(sendingBeatId) || !sendAllowed;
+        if (isThisSending && sendingPhase) {
+          sendBtn.dataset.phase = sendingPhase;
+        }
         if (!sendAllowed) {
           sendBtn.title = callEnded
             ? 'This call has ended.'
             : 'Session unavailable.';
+        } else if (audioActive) {
+          sendBtn.title = 'Play this caller line aloud, then send it to Gemini 4 Live.';
         } else {
           sendBtn.title = 'Send this line directly into the active Gemini 4 Live session.';
         }
 
         const sendLabel = document.createElement('span');
         if (isThisSending) {
-          sendLabel.textContent = 'Sending…';
+          if (sendingPhase === 'connecting') {
+            sendLabel.textContent = 'Connecting…';
+          } else if (sendingPhase === 'speaking') {
+            sendLabel.textContent = 'Speaking…';
+          } else {
+            sendLabel.textContent = 'Sending…';
+          }
         } else if (alreadySent) {
           sendLabel.textContent = 'Send again';
         } else {
@@ -1045,6 +1185,15 @@ export function createCallerCueCard({
     render();
   }
 
+  function onAudioToggleClick() {
+    if (!speechSupported) return;
+    callerAudioEnabled = !callerAudioEnabled;
+    writeCallerAudioPreference(callerAudioEnabled);
+    onCallerAudioToggle?.(callerAudioEnabled);
+    announce(callerAudioEnabled ? 'Caller audio turned on.' : 'Caller audio turned off.');
+    render();
+  }
+
   function onResetClick() {
     completedBeats.clear();
     sentBeats.clear();
@@ -1054,6 +1203,7 @@ export function createCallerCueCard({
   }
 
   toggleBtn.addEventListener('click', onToggleClick);
+  audioToggleBtn.addEventListener('click', onAudioToggleClick);
   resetBtn.addEventListener('click', onResetClick);
 
   function setScenario(scenarioId, { resetProgress = false, sessionKey = null } = {}) {
@@ -1064,6 +1214,7 @@ export function createCallerCueCard({
       sentBeats.clear();
       beatErrors.clear();
       sendingBeatId = null;
+      sendingPhase = null;
     }
     if (sessionKey !== null) {
       currentSessionKey = sessionKey;
@@ -1120,16 +1271,24 @@ export function createCallerCueCard({
     render();
   }
 
+  function setCallerAudioEnabled(nextEnabled) {
+    callerAudioEnabled = Boolean(nextEnabled);
+    writeCallerAudioPreference(callerAudioEnabled);
+    render();
+  }
+
   function reset() {
     completedBeats.clear();
     sentBeats.clear();
     beatErrors.clear();
     sendingBeatId = null;
+    sendingPhase = null;
     render();
   }
 
   function destroy() {
     toggleBtn.removeEventListener('click', onToggleClick);
+    audioToggleBtn.removeEventListener('click', onAudioToggleClick);
     resetBtn.removeEventListener('click', onResetClick);
   }
 
@@ -1147,6 +1306,8 @@ export function createCallerCueCard({
     setCallActive,
     setCallEnded,
     setCollapsed,
+    setCallerAudioEnabled,
+    isCallerAudioEnabled: () => Boolean(speechSupported && callerAudioEnabled),
     markBeatCompleted,
     reset,
     destroy,

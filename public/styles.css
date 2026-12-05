@@ -13,6 +13,7 @@
   --blue-dark: #1836ac;
   --surface: #fcfdff;
   --line: #e6edf5;
+  --ink: #243048;
   --ink-muted: #526079;
   --gap: clamp(12px, 1.15vw, 21px);
   --gutter: clamp(16px, 2.8vw, 48px);
@@ -247,7 +248,32 @@ dialog input { width: 100%; margin: 12px 0; }
 .transcript { grid-area: transcript; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .panel-heading { display: flex; align-items: center; min-height: 51px; padding: 9px var(--panel-pad); }
 .panel-empty { color: var(--ink-muted); font-size: 14px; padding: 5px var(--panel-pad) 14px; }
-.turns { flex: 1; display: grid; align-content: start; gap: clamp(10px, 1vh, 14px); list-style: none; margin: 0; padding: 5px var(--panel-pad) 14px; overflow-y: auto; }
+.turns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: clamp(10px, 1vh, 14px);
+  list-style: none;
+  margin: 0;
+  padding: 5px var(--panel-pad) 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c8d7eb transparent;
+}
+.turns::-webkit-scrollbar,
+.incident-column::-webkit-scrollbar,
+.report-sheet::-webkit-scrollbar { width: 6px; height: 6px; }
+.turns::-webkit-scrollbar-track,
+.incident-column::-webkit-scrollbar-track,
+.report-sheet::-webkit-scrollbar-track { background: transparent; }
+.turns::-webkit-scrollbar-thumb,
+.incident-column::-webkit-scrollbar-thumb,
+.report-sheet::-webkit-scrollbar-thumb { background: #c8d7eb; border-radius: 999px; }
+.turns::-webkit-scrollbar-thumb:hover,
+.incident-column::-webkit-scrollbar-thumb:hover,
+.report-sheet::-webkit-scrollbar-thumb:hover { background: #9db6d8; }
 .turns:focus-visible { outline-offset: -3px; }
 .turn { min-width: 0; display: grid; grid-template-columns: 3rem minmax(0, 1fr); column-gap: 9px; align-items: baseline; }
 .turn time { color: #5d6d83; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -294,11 +320,194 @@ dialog input { width: 100%; margin: 12px 0; }
 .phone-start { margin-top: clamp(32px, 7vh, 80px); padding-inline: 18px; }
 .phone-card .notice { margin-top: 16px; font-size: 14px; }
 
-@media (min-width: 760px) and (min-height: 870px) {
-  body:has(.operator:not([hidden])) {
+@media (min-width: 960px) {
+  :root {
+    --gap: clamp(10px, 1vw, 15px);
+    --panel-pad: clamp(11px, 1.15vw, 16px);
+  }
+  html, body {
     height: 100dvh;
+    overflow: hidden;
+  }
+  body {
     background-attachment: fixed;
   }
+  .studio {
+    flex: 0 0 auto;
+    min-height: 54px;
+  }
+  .brand { font-size: 23px; gap: 7px; }
+  .brand svg { width: 22px; height: 24px; }
+  .views { padding: 3px; }
+  .views button { min-height: 31px; padding: 0 15px; font-size: 13.5px; }
+  .shell {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0 var(--gutter) clamp(10px, 1.4vh, 16px);
+  }
+  .shell:has(.setup:not([hidden])) {
+    overflow-y: auto;
+  }
+  .notice { flex: 0 0 auto; }
+
+  .operator {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    --case-columns: minmax(0, 2.15fr) minmax(300px, 1fr);
+  }
+  .case-title {
+    flex: 0 0 auto;
+    padding: clamp(7px, 1vh, 12px) 0;
+  }
+  .case-title-line {
+    --case-title-size: clamp(22px, 2vw, 31px);
+    gap: 5px 11px;
+  }
+  .case-elapsed { padding: 2px 9px; }
+  .case-number { margin-top: 2px; }
+  .case-actions { margin-top: 5px; gap: 6px 8px; }
+  .case-actions .secondary { min-height: 28px; padding: 3px 11px; }
+  .case-actions select { padding: 3px 10px; font-size: 13px; }
+  .case-alert {
+    padding: 7px 10px;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.28;
+  }
+  .case-alert p, #alert-source { margin-top: 2px; }
+
+  .case-grid {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: clamp(220px, 38vh, 320px) minmax(0, 1fr);
+  }
+  .location {
+    min-height: 0;
+  }
+  .transcript {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-heading {
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding: 8px var(--panel-pad) 7px;
+    border-bottom: 1px solid #edf3fa;
+  }
+  .panel-heading h2 { font-size: clamp(15px, 1.15vw, 18px); }
+  .panel-empty { padding: 10px var(--panel-pad) 14px; }
+  .turns {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    gap: 8px;
+    padding: 9px var(--panel-pad) 12px;
+  }
+  .turn { grid-template-columns: 2.85rem minmax(0, 1fr); column-gap: 8px; }
+  .turn time { font-size: 13px; }
+  .turn p { font-size: 14.5px; line-height: 1.44; }
+
+  .incident-column {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: clamp(8px, 0.95vh, 10px);
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: #c8d7eb transparent;
+  }
+  .incident-column > .panel {
+    flex: 0 0 auto;
+    padding: clamp(9px, 1vh, 12px) clamp(11px, 1.05vw, 15px);
+  }
+  .incident-column .panel h2 {
+    font-size: clamp(14.5px, 1.08vw, 17px);
+  }
+  .dispatch-panel {
+    min-height: 70px;
+    gap: 5px;
+  }
+  .detail-card-header { gap: 4px 8px; }
+  .detail-switch { padding: 2px; }
+  .detail-switch::before { inset: 2px auto 2px 2px; width: calc((100% - 4px) / 2); }
+  .detail-switch button { min-height: 24px; padding: 2px 8px; font-size: 11.5px; }
+  #report-tabs button { min-width: 82px; }
+  .incident-report, .person-description {
+    gap: clamp(6px, 0.8vh, 9px);
+  }
+  .report-sheet {
+    max-height: clamp(112px, 17.5vh, 158px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: #c8d7eb transparent;
+  }
+  .report-fields > div { padding: 3.5px 0; column-gap: 8px; }
+  .report-fields dt { font-size: 11px; line-height: 1.28; }
+  .report-fields dd { font-size: 12.5px; line-height: 1.32; }
+  .description-layout {
+    grid-template-columns: clamp(60px, 5.6vw, 80px) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .outfit-figure { min-height: 72px; padding: 3px 0; }
+  .outfit-figure svg { height: clamp(66px, 8.6vh, 84px); }
+  .clothing-list { margin-top: 0; font-size: 12.5px; line-height: 1.26; }
+  .clothing-list li { padding: 3px 0; }
+  .feeling { min-height: 0; gap: 0; }
+  .feeling h3 { font-size: clamp(16px, 1.4vw, 21px); }
+
+  .caller-workspace {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    overflow: hidden;
+    padding-block: clamp(10px, 2vh, 22px);
+  }
+  .caller-workspace > .cue-card {
+    max-height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .phone-card {
+    max-height: 100%;
+    padding: clamp(18px, 3.3vh, 38px) clamp(24px, 3vw, 38px) clamp(18px, 2.9vh, 34px);
+    border-radius: clamp(24px, 3vh, 34px);
+  }
+  .phone-duration { font-size: clamp(17px, 2.2vh, 20px); }
+  .phone-contact h1 {
+    margin-top: clamp(8px, 1.4vh, 14px);
+    font-size: clamp(28px, 3.8vh, 38px);
+  }
+  .phone-contact p { margin-top: 4px; font-size: 15px; }
+  .phone-avatar {
+    margin-top: clamp(14px, 2.5vh, 28px);
+    width: clamp(82px, 14.5vh, 126px);
+  }
+  .phone-avatar svg { width: 44%; height: 44%; }
+  .phone-actions { margin-top: clamp(14px, 2.9vh, 34px); }
+  .phone-control { gap: 5px; font-size: 14px; }
+  .phone-control > span { width: clamp(46px, 6.2vh, 54px); }
+  .phone-end { margin-top: clamp(14px, 2.7vh, 32px); }
+  .phone-end > span { width: clamp(52px, 7vh, 60px); }
+  .phone-start { margin-top: clamp(18px, 4vh, 48px); }
+  .phone-card .notice { margin-top: 10px; font-size: 13px; }
 }
 @media (760px <= width <= 960px) {
   .person-description { row-gap: 15px; }
