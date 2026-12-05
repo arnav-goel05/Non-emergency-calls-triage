@@ -811,6 +811,81 @@ function isPureAreaPhrase(rawText, matchedArea) {
   return strippedAliases.includes(cleaned);
 }
 
+export function isPurePlanningAreaText(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return false;
+  const matched = matchPlanningArea(rawText);
+  return Boolean(matched && isPureAreaPhrase(rawText, matched));
+}
+
+const SUB_UNIT_SEGMENT_RE =
+  /^(?:#\d+[a-z]?-\d+[a-z]?|(?:unit|level|lvl|floor|flr|storey)\s*[#a-z0-9-]+|lift\s+lobby(?:\s+[a-z0-9-]+)?|lobby\s+[a-z0-9-]+|void\s+deck|car\s*park|ground\s+floor|staircase|stairwell|corridor|flat|apartment|entrance|side\s+entrance|back\s+entrance|main\s+entrance)$/i;
+
+const INLINE_SUB_UNIT_RE =
+  /(?:,\s*|\s+)(#\d+[a-z]?-\d+[a-z]?|(?:unit|level|lvl|floor|flr|storey)\s*[#a-z0-9-]+|lift\s+lobby(?:\s+[a-z0-9-]+)?|void\s+deck|ground\s+floor)\s*$/i;
+
+const SG_ROAD_DESIGNATOR_RE =
+  /\b(?:road|rd|street|st|avenue|ave|drive|dr|lorong|lor|walk|link|lane|crescent|cres|close|terrace|way|boulevard|blvd|central|turn|place|quay|ring)\b/i;
+
+/**
+ * Detect when a unitOrLandmark field actually contains a specific Singapore address
+ * (e.g. "Block 183 Toa Payoh Central, Lift Lobby B" or "200 Victoria Street, #02-11")
+ * and split out the address vs. sub-building unit/lobby cleanly.
+ * Returns null for pure units/lobbies, pure planning areas, or uncertain/ambiguous strings.
+ */
+export function extractPromotableAddressFromUnit(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed || isUncertainLocationText(trimmed)) return null;
+
+  const addressSegments = [];
+  const unitSegments = [];
+
+  if (trimmed.includes(',')) {
+    for (const rawPart of trimmed.split(',')) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      if (SUB_UNIT_SEGMENT_RE.test(part)) {
+        unitSegments.push(part);
+      } else {
+        addressSegments.push(part);
+      }
+    }
+  } else {
+    addressSegments.push(trimmed);
+  }
+
+  let address = addressSegments.join(', ').trim();
+  const inlineUnits = [];
+  while (address) {
+    const match = address.match(INLINE_SUB_UNIT_RE);
+    if (!match) break;
+    inlineUnits.unshift(match[1].trim());
+    address = address.slice(0, match.index).replace(/,\s*$/, '').trim();
+  }
+
+  if (!address || isUncertainLocationText(address) || isPurePlanningAreaText(address)) {
+    return null;
+  }
+
+  const spokenNumbers = extractStreetOrBlockNumbers(address);
+  const hasPostalCode = /\b\d{6}\b/.test(address);
+  const hasRoadDesignator = SG_ROAD_DESIGNATOR_RE.test(address);
+  const curatedMatch = matchCuratedLandmark(address);
+  const hasExplicitStreetOrBlock = spokenNumbers.length > 0 || hasPostalCode || hasRoadDesignator;
+
+  if (!hasExplicitStreetOrBlock && !curatedMatch) {
+    return null;
+  }
+
+  const allUnits = [...inlineUnits, ...unitSegments].filter(Boolean);
+  return {
+    address,
+    unit: allUnits.length > 0 ? allUnits.join(', ') : null,
+    hasExplicitStreetOrBlock,
+    isCuratedLandmark: Boolean(curatedMatch),
+  };
+}
+
 function matchCuratedLandmark(rawText) {
   const normalized = normalizeText(rawText);
   const cleaned = stripUnitAndQualifiers(normalized);
@@ -1050,11 +1125,35 @@ export async function resolveIncidentMap(
 ) {
   const fields = getIncidentFields(incident);
   const key = incidentMapKey(incident);
-  const locationReport = extractFieldReport(fields.location);
+  const rawLocationReport = extractFieldReport(fields.location);
   const explicitAreaReport = extractFieldReport(fields.area ?? fields.initialArea);
   const unitReport = extractFieldReport(fields.unit);
   const callerReport = extractFieldReport(fields.callerLocation);
-  const flaggedNeedsReview = Boolean(incident?.locationNeedsReview || locationReport?.uncertain);
+  const flaggedNeedsReview = Boolean(incident?.locationNeedsReview || rawLocationReport?.uncertain);
+
+  // Resilient promotion: if location is absent or only a broad planning area, and unitOrLandmark
+  // holds a specific Singapore block/street/landmark (e.g. "Block 183 Toa Payoh Central, Lift Lobby B"),
+  // promote it cleanly so the incident pins reliably without losing the sub-unit detail.
+  let locationReport = rawLocationReport;
+  let effectiveUnitText = unitReport?.text ?? null;
+  let promotedFromAreaLocation = null;
+  if (!flaggedNeedsReview && unitReport) {
+    const locationMissingOrAreaOnly =
+      !rawLocationReport || isPurePlanningAreaText(rawLocationReport.text);
+    if (locationMissingOrAreaOnly) {
+      const promoted = extractPromotableAddressFromUnit(unitReport.text);
+      if (promoted) {
+        if (rawLocationReport && isPurePlanningAreaText(rawLocationReport.text)) {
+          promotedFromAreaLocation = rawLocationReport;
+        }
+        locationReport = {
+          ...unitReport,
+          text: promoted.address,
+        };
+        effectiveUnitText = promoted.unit;
+      }
+    }
+  }
 
   // Keep caller whereabouts strictly separate from the incident location.
   // Never copy callerLocation into incident or area, and omit caller note only when identical to incident location.
@@ -1075,7 +1174,7 @@ export async function resolveIncidentMap(
   const reported = locationReport
     ? {
         ...locationReport,
-        unit: unitReport?.text ?? null,
+        unit: effectiveUnitText,
       }
     : null;
 
@@ -1095,12 +1194,13 @@ export async function resolveIncidentMap(
   };
 
   // Resolve any explicitly provided initial planning area (strictly from incident area, never callerLocation).
+  const areaSourceReport = explicitAreaReport ?? promotedFromAreaLocation;
   const explicitAreaMatch =
-    explicitAreaReport && !isUncertainLocationText(explicitAreaReport.text)
-      ? matchPlanningArea(explicitAreaReport.text)
+    areaSourceReport && !isUncertainLocationText(areaSourceReport.text)
+      ? matchPlanningArea(areaSourceReport.text)
       : null;
   if (explicitAreaMatch) {
-    base.area = buildAreaRecord(explicitAreaMatch, explicitAreaReport);
+    base.area = buildAreaRecord(explicitAreaMatch, areaSourceReport);
     base.currentArea = base.area;
     base.lookupSource = 'local';
     base.status = 'initial_area';
@@ -1137,7 +1237,7 @@ export async function resolveIncidentMap(
       matchedAddress: landmark.matchedAddress,
       lat: landmark.lat,
       lon: landmark.lon,
-      unit: unitReport?.text ?? null,
+      unit: effectiveUnitText,
       granularity: 'exact',
       lookupSource: 'local',
       report: locationReport,
@@ -1237,7 +1337,7 @@ export async function resolveIncidentMap(
     matchedAddress,
     lat,
     lon,
-    unit: unitReport?.text ?? null,
+    unit: effectiveUnitText,
     granularity: 'exact',
     lookupSource: 'nominatim',
     report: locationReport,

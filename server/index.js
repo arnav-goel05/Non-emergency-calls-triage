@@ -148,6 +148,7 @@ export function createAtlasServer(options = {}) {
     onToolCallCancellation: options.onGeminiToolCallCancellation ?? null,
     metricsIntervalMs: options.voiceMetricsIntervalMs,
     maxAudioBufferedBytes: options.maxAudioBufferedBytes,
+    toolResponseBatchMs: options.toolResponseBatchMs,
   });
 
   function requireAuth(req, url, sessionId, { operatorOnly = false } = {}) {

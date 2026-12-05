@@ -18,6 +18,7 @@ import {
 
 const VOICE_WS_PATH_RE = /^\/api\/sessions\/([0-9a-f]{24})\/voice-ws$/i;
 export const MAX_AUDIO_BUFFERED_BYTES = 256 * 1024;
+export const DEFAULT_TOOL_RESPONSE_BATCH_MS = 250;
 const METRICS_INTERVAL_MS = 5_000;
 
 function readUpgradeToken(req, url) {
@@ -81,6 +82,7 @@ export function createVoiceProxy({
   onToolCallCancellation = null,
   metricsIntervalMs = METRICS_INTERVAL_MS,
   maxAudioBufferedBytes = MAX_AUDIO_BUFFERED_BYTES,
+  toolResponseBatchMs = DEFAULT_TOOL_RESPONSE_BATCH_MS,
 } = {}) {
   const wss = new WebSocketServer({ noServer: true });
   const activeSessions = new Map();
@@ -93,6 +95,10 @@ export function createVoiceProxy({
     Number.isFinite(maxAudioBufferedBytes) && maxAudioBufferedBytes >= 0
       ? maxAudioBufferedBytes
       : MAX_AUDIO_BUFFERED_BYTES;
+  const resolvedToolResponseBatchMs =
+    Number.isFinite(toolResponseBatchMs) && toolResponseBatchMs >= 0
+      ? toolResponseBatchMs
+      : DEFAULT_TOOL_RESPONSE_BATCH_MS;
 
   function isUpstreamConfigured() {
     return Boolean((typeof geminiWsUrl === 'string' && geminiWsUrl.trim()) || resolvedApiKey);
@@ -241,96 +247,155 @@ export function createVoiceProxy({
     return saved.message;
   }
 
+  function clearToolResponseBatchTimer(entry) {
+    if (entry.toolResponseBatchTimer) {
+      clearTimeout(entry.toolResponseBatchTimer);
+      entry.toolResponseBatchTimer = null;
+    }
+  }
+
+  function flushPendingToolResponses(entry, reason = 'empty_turn_complete') {
+    clearToolResponseBatchTimer(entry);
+    entry.flushToolResponsesOnIdle = false;
+    if (entry.closed || entry.pendingToolResponses.length === 0) return false;
+    const batched = entry.pendingToolResponses;
+    entry.pendingToolResponses = [];
+    const sent = sendJsonToGemini(entry, buildToolResponseFrame(batched));
+    observability?.emit({
+      sessionId: entry.sessionId,
+      category: 'gemini',
+      event: 'gemini.tool_response_batch',
+      payload: {
+        relayId: entry.relayId,
+        count: batched.length,
+        callIds: batched.map((r) => r.id),
+        names: batched.map((r) => r.name),
+        reason,
+        sent,
+      },
+    });
+    return sent;
+  }
+
+  function scheduleToolResponseBatchFlush(entry) {
+    if (entry.closed || entry.pendingToolResponses.length === 0) return;
+    if (entry.flushToolResponsesOnIdle && entry.inFlightToolExecutions === 0) {
+      flushPendingToolResponses(entry, 'empty_turn_complete');
+      return;
+    }
+    clearToolResponseBatchTimer(entry);
+    if (resolvedToolResponseBatchMs <= 0) {
+      if (entry.inFlightToolExecutions === 0) {
+        flushPendingToolResponses(entry, 'immediate');
+      }
+      return;
+    }
+    entry.toolResponseBatchTimer = setTimeout(() => {
+      entry.toolResponseBatchTimer = null;
+      if (!entry.closed && entry.inFlightToolExecutions === 0 && entry.pendingToolResponses.length > 0) {
+        flushPendingToolResponses(entry, 'debounce_fallback');
+      }
+    }, resolvedToolResponseBatchMs);
+    entry.toolResponseBatchTimer.unref?.();
+  }
+
   async function handleGeminiToolCalls(entry, functionCalls) {
     // Ensure caller's spoken words are persisted BEFORE tool validation so sourceTurnId exists.
     flushInputTranscript(entry, { reason: 'pre_tool_call' });
 
     const validCalls = functionCalls.filter((fc) => fc && fc.id && fc.name);
+    if (validCalls.length === 0) return;
+
+    // Pause any pending debounce flush while this burst frame executes so multi-frame bursts
+    // coalesce into ONE single toolResponse frame.
+    clearToolResponseBatchTimer(entry);
+    entry.inFlightToolExecutions += 1;
+    entry.awaitingPostToolTurn = true;
+
     // Pre-register every call ID before awaiting any handler so a mid-batch toolCallCancellation
     // cancels both in-flight and not-yet-started calls cleanly.
     for (const fc of validCalls) {
       entry.pendingToolCallIds.add(fc.id);
     }
-    if (validCalls.length > 0) {
-      entry.awaitingPostToolTurn = true;
-    }
 
-    const responses = [];
-    for (const fc of validCalls) {
-      if (entry.closed || !entry.pendingToolCallIds.has(fc.id)) {
-        continue;
-      }
-      const startedAt = Date.now();
+    try {
+      for (const fc of validCalls) {
+        if (entry.closed || !entry.pendingToolCallIds.has(fc.id)) {
+          continue;
+        }
+        const startedAt = Date.now();
 
-      observability?.emit({
-        sessionId: entry.sessionId,
-        category: 'gemini',
-        event: 'gemini.tool_call',
-        payload: {
-          relayId: entry.relayId,
-          callId: fc.id,
-          name: fc.name,
-        },
-      });
-
-      let responseBody;
-      let ok = true;
-      try {
-        if (typeof onToolCall === 'function') {
-          responseBody = await onToolCall({
-            sessionId: entry.sessionId,
+        observability?.emit({
+          sessionId: entry.sessionId,
+          category: 'gemini',
+          event: 'gemini.tool_call',
+          payload: {
+            relayId: entry.relayId,
             callId: fc.id,
             name: fc.name,
-            args: fc.args ?? {},
-          });
-          if (responseBody?.output?.ok === false || responseBody?.ok === false) {
-            ok = false;
+          },
+        });
+
+        let responseBody;
+        let ok = true;
+        try {
+          if (typeof onToolCall === 'function') {
+            responseBody = await onToolCall({
+              sessionId: entry.sessionId,
+              callId: fc.id,
+              name: fc.name,
+              args: fc.args ?? {},
+            });
+            if (responseBody?.output?.ok === false || responseBody?.ok === false) {
+              ok = false;
+            }
+          } else if (typeof sessions?.applyExtractedIncident === 'function') {
+            const applied = sessions.applyExtractedIncident(entry.sessionId, {
+              toolName: fc.name,
+              args: fc.args ?? {},
+              callId: fc.id,
+            });
+            ok = Boolean(applied.ok);
+            responseBody = { output: applied.toolResponse ?? { ok } };
+          } else {
+            responseBody = { output: { ok: true, recorded: true } };
           }
-        } else if (typeof sessions?.applyExtractedIncident === 'function') {
-          const applied = sessions.applyExtractedIncident(entry.sessionId, {
-            toolName: fc.name,
-            args: fc.args ?? {},
-            callId: fc.id,
-          });
-          ok = Boolean(applied.ok);
-          responseBody = { output: applied.toolResponse ?? { ok } };
-        } else {
-          responseBody = { output: { ok: true, recorded: true } };
+        } catch (err) {
+          ok = false;
+          responseBody = { output: { ok: false, error: sanitize(err?.message || 'Tool execution failed.') } };
         }
-      } catch (err) {
-        ok = false;
-        responseBody = { output: { ok: false, error: sanitize(err?.message || 'Tool execution failed.') } };
-      }
 
-      // Never send a toolResponse for a tool call that was cancelled during execution.
-      if (entry.closed || !entry.pendingToolCallIds.has(fc.id)) {
-        continue;
-      }
-      entry.pendingToolCallIds.delete(fc.id);
+        // Never buffer or send a toolResponse for a tool call that was cancelled during execution.
+        if (entry.closed || !entry.pendingToolCallIds.has(fc.id)) {
+          continue;
+        }
+        entry.pendingToolCallIds.delete(fc.id);
 
-      responses.push({
-        id: fc.id,
-        name: fc.name,
-        response: responseBody ?? { output: { ok: true } },
-      });
-
-      observability?.emit({
-        sessionId: entry.sessionId,
-        category: 'gemini',
-        event: 'gemini.tool_response',
-        level: ok ? 'info' : 'error',
-        payload: {
-          relayId: entry.relayId,
-          callId: fc.id,
+        entry.pendingToolResponses.push({
+          id: fc.id,
           name: fc.name,
-          ok,
-          latencyMs: Date.now() - startedAt,
-        },
-      });
-    }
+          response: responseBody ?? { output: { ok: true } },
+        });
 
-    if (responses.length > 0 && !entry.closed) {
-      sendJsonToGemini(entry, buildToolResponseFrame(responses));
+        observability?.emit({
+          sessionId: entry.sessionId,
+          category: 'gemini',
+          event: 'gemini.tool_response',
+          level: ok ? 'info' : 'error',
+          payload: {
+            relayId: entry.relayId,
+            callId: fc.id,
+            name: fc.name,
+            ok,
+            latencyMs: Date.now() - startedAt,
+          },
+        });
+      }
+    } finally {
+      entry.inFlightToolExecutions = Math.max(0, entry.inFlightToolExecutions - 1);
+      if (!entry.closed && entry.inFlightToolExecutions === 0 && entry.pendingToolResponses.length > 0) {
+        scheduleToolResponseBatchFlush(entry);
+      }
     }
   }
 
@@ -395,6 +460,7 @@ export function createVoiceProxy({
     }
 
     if (msg.toolCallCancellation?.ids?.length) {
+      const cancelledSet = new Set(msg.toolCallCancellation.ids);
       for (const id of msg.toolCallCancellation.ids) {
         entry.pendingToolCallIds.delete(id);
         observability?.emit({
@@ -403,6 +469,13 @@ export function createVoiceProxy({
           event: 'gemini.tool_cancelled',
           payload: { relayId: entry.relayId, callId: id },
         });
+      }
+      if (entry.pendingToolResponses.length > 0) {
+        entry.pendingToolResponses = entry.pendingToolResponses.filter((r) => !cancelledSet.has(r.id));
+        if (entry.pendingToolResponses.length === 0) {
+          clearToolResponseBatchTimer(entry);
+          entry.flushToolResponsesOnIdle = false;
+        }
       }
       if (typeof onToolCallCancellation === 'function') {
         try {
@@ -490,7 +563,14 @@ export function createVoiceProxy({
 
       const hasBufferedAssistantText = Boolean(entry.outputTranscriptBuf.trim());
       if (!hasBufferedAssistantText && !entry.hasAssistantAudioInTurn) {
-        // Gemini emits an empty turnComplete immediately after toolCall before the post-toolResponse spoken reply.
+        // Gemini emits an empty turnComplete immediately after a toolCall burst before its
+        // post-toolResponse spoken reply. Flush ALL buffered tool responses in ONE frame now.
+        let flushedToolBatch = false;
+        if (entry.inFlightToolExecutions > 0) {
+          entry.flushToolResponsesOnIdle = true;
+        } else if (entry.pendingToolResponses.length > 0) {
+          flushedToolBatch = flushPendingToolResponses(entry, 'empty_turn_complete');
+        }
         observability?.emit({
           sessionId: entry.sessionId,
           category: 'voice',
@@ -498,6 +578,7 @@ export function createVoiceProxy({
           payload: {
             relayId: entry.relayId,
             afterToolCall: entry.awaitingPostToolTurn,
+            flushedToolBatch,
           },
         });
         return;
@@ -530,6 +611,10 @@ export function createVoiceProxy({
       clearInterval(entry.metricsTimer);
       entry.metricsTimer = null;
     }
+    clearToolResponseBatchTimer(entry);
+    entry.pendingToolResponses = [];
+    entry.pendingToolCallIds.clear();
+    entry.flushToolResponsesOnIdle = false;
 
     // Flush any remaining partial speech before closing.
     flushInputTranscript(entry, { reason: `close:${reason}` });
@@ -594,6 +679,10 @@ export function createVoiceProxy({
       hasAssistantAudioInTurn: false,
       awaitingPostToolTurn: false,
       pendingToolCallIds: new Set(),
+      pendingToolResponses: [],
+      inFlightToolExecutions: 0,
+      flushToolResponsesOnIdle: false,
+      toolResponseBatchTimer: null,
       pendingUpstreamFrames: [],
       metrics: {
         micChunksIn: 0,

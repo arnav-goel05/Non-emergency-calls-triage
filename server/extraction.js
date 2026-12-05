@@ -1,7 +1,11 @@
 // Deterministic structured fact extraction, validation, and state projection
 // for Atlas on Gemini 4 Live (Singapore Police Force intake demo).
 
-import { isUncertainLocationText } from './sg-geocoder.js';
+import {
+  extractPromotableAddressFromUnit,
+  isPurePlanningAreaText,
+  isUncertainLocationText,
+} from './sg-geocoder.js';
 
 export const VALID_INCIDENT_CATEGORIES = Object.freeze([
   'active-threat',
@@ -179,16 +183,17 @@ export const EXTRACTION_TOOL_DECLARATIONS = Object.freeze([
         incidentLocation: {
           type: 'STRING',
           description:
-            'Where the incident is occurring (Singapore block, road, building, or landmark). Do not copy a third-party caller location here.',
+            'Specific Singapore incident address — MUST contain any block number, street/road name, postal code, or named building (e.g. "Block 412 Bedok North Ave 2", "100 Beach Road", "Junction 8"). Always put block/street addresses here, NEVER in unitOrLandmark. Do not copy a third-party caller location here.',
         },
         initialArea: {
           type: 'STRING',
           description:
-            'Approximate Singapore neighbourhood or planning area when only a rough area is known (e.g. Toa Payoh, Bugis, Orchard).',
+            'Approximate Singapore neighbourhood or planning area when only a rough area is known (e.g. Bishan, Bedok, Orchard).',
         },
         unitOrLandmark: {
           type: 'STRING',
-          description: 'Unit number, floor, lift lobby, void deck, shop unit, or landmark at the incident location.',
+          description:
+            'Strictly for sub-building unit/floor/lobby details ONLY (e.g. "#05-120", "Lift Lobby A", "Void Deck", "Level 3"). Do NOT put block numbers or street addresses here — put those in incidentLocation.',
         },
         locationUncertain: {
           type: 'BOOLEAN',
@@ -251,7 +256,7 @@ export const EXTRACTION_TOOL_DECLARATIONS = Object.freeze([
   {
     name: 'record_person_description',
     description:
-      'Record a clothing item described by the caller for either the other person (suspect/subject) or the caller themselves. Call separately for each clothing slot reported.',
+      'Record clothing items described by the caller for either the other person (suspect/subject) or the caller themselves. Pass ALL clothing items mentioned for that person in ONE single call using the items array rather than making separate calls per garment.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -260,30 +265,41 @@ export const EXTRACTION_TOOL_DECLARATIONS = Object.freeze([
           enum: [...VALID_PERSON_SUBJECTS],
           description: 'Whether the clothing belongs to the other person (suspect/subject) or the caller.',
         },
-        slot: {
-          type: 'STRING',
-          enum: [...VALID_CLOTHING_SLOTS],
-          description: 'Garment slot on the person figure.',
-        },
-        garment: {
-          type: 'STRING',
-          description: 'Short garment name (e.g. hoodie, jacket, t-shirt, jeans, shorts, cap, sneakers).',
-        },
-        color: {
-          type: 'STRING',
+        items: {
+          type: 'ARRAY',
           description:
-            'Primary garment color word (e.g. red, black, blue, navy, white, grey, green, yellow, beige, brown, orange, pink, purple, maroon, khaki).',
-        },
-        detail: {
-          type: 'STRING',
-          description: 'Optional brief distinguishing detail (e.g. carrying black backpack, striped).',
+            'All clothing items described for this person in one single array (e.g. headwear, outerwear, top, bottom, footwear).',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              slot: {
+                type: 'STRING',
+                enum: [...VALID_CLOTHING_SLOTS],
+                description: 'Garment slot on the person figure.',
+              },
+              garment: {
+                type: 'STRING',
+                description: 'Short garment name (e.g. hoodie, jacket, t-shirt, jeans, shorts, cap, sneakers).',
+              },
+              color: {
+                type: 'STRING',
+                description:
+                  'Primary garment color word (e.g. red, black, blue, navy, white, grey, green, yellow, beige, brown, orange, pink, purple, maroon, khaki).',
+              },
+              detail: {
+                type: 'STRING',
+                description: 'Optional brief distinguishing detail (e.g. carrying black backpack, striped).',
+              },
+            },
+            required: ['slot', 'garment'],
+          },
         },
         evidenceQuote: {
           type: 'STRING',
-          description: 'Short verbatim phrase from the caller describing this item.',
+          description: 'Short verbatim phrase from the caller describing the clothing.',
         },
       },
-      required: ['subject', 'slot', 'garment'],
+      required: ['subject', 'items'],
     },
   },
   {
@@ -601,9 +617,44 @@ function applyUpdateIncidentFacts(next, rawArgs, sourceTurn) {
     updatedFields.push('category');
   }
 
-  if (initialArea.provided) {
+  // Resilient location promotion: if Gemini placed a full block/street/landmark address
+  // (e.g. "Block 183 Toa Payoh Central, Lift Lobby B") into unitOrLandmark while omitting
+  // incidentLocation (or only supplying a planning area), promote it into incidentLocation
+  // and split out any remaining unit/lobby cleanly.
+  let effectiveArea = initialArea;
+  let effectiveLocation = incidentLocation;
+  let effectiveUnit = unitOrLandmark;
+
+  if (unitOrLandmark.provided && rawArgs.locationUncertain !== true) {
+    const locationOmitted = !incidentLocation.provided;
+    const locationIsOnlyArea =
+      incidentLocation.provided && isPurePlanningAreaText(incidentLocation.value);
+
+    if (locationOmitted || locationIsOnlyArea) {
+      const promoted = extractPromotableAddressFromUnit(unitOrLandmark.value);
+      if (promoted) {
+        const existingLoc = next.fields.location?.value ?? null;
+        const existingLocIsWeak =
+          !existingLoc ||
+          next.fields.location?.uncertain === true ||
+          isPurePlanningAreaText(existingLoc);
+
+        if (locationIsOnlyArea || existingLocIsWeak || promoted.hasExplicitStreetOrBlock) {
+          if (locationIsOnlyArea && !effectiveArea.provided) {
+            effectiveArea = { provided: true, ok: true, value: incidentLocation.value };
+          }
+          effectiveLocation = { provided: true, ok: true, value: promoted.address };
+          effectiveUnit = promoted.unit
+            ? { provided: true, ok: true, value: promoted.unit }
+            : { provided: false, ok: true, value: null };
+        }
+      }
+    }
+  }
+
+  if (effectiveArea.provided) {
     next.fields.area = {
-      value: initialArea.value,
+      value: effectiveArea.value,
       status: 'caller-reported',
       evidence: evidenceCheck.value ?? source.quote,
       source,
@@ -611,13 +662,13 @@ function applyUpdateIncidentFacts(next, rawArgs, sourceTurn) {
     updatedFields.push('area');
   }
 
-  if (incidentLocation.provided) {
+  if (effectiveLocation.provided) {
     const prevLocation = next.fields.location?.value ?? null;
-    const textLooksUncertain = isUncertainLocationText(incidentLocation.value);
+    const textLooksUncertain = isUncertainLocationText(effectiveLocation.value);
     const isUncertain = rawArgs.locationUncertain === true || textLooksUncertain;
 
     next.fields.location = {
-      value: incidentLocation.value,
+      value: effectiveLocation.value,
       status: isUncertain ? 'needs-clarification' : 'caller-reported',
       uncertain: isUncertain,
       needsClarification: isUncertain,
@@ -626,11 +677,11 @@ function applyUpdateIncidentFacts(next, rawArgs, sourceTurn) {
     };
     next.locationNeedsReview = isUncertain;
 
-    if (!prevLocation || normalizeComparable(prevLocation) !== normalizeComparable(incidentLocation.value)) {
+    if (!prevLocation || normalizeComparable(prevLocation) !== normalizeComparable(effectiveLocation.value)) {
       next.changes.push({
         field: 'location',
         from: prevLocation,
-        to: incidentLocation.value,
+        to: effectiveLocation.value,
         uncertain: isUncertain,
         occurredAt: source.occurredAt ?? Date.now(),
         source,
@@ -651,19 +702,19 @@ function applyUpdateIncidentFacts(next, rawArgs, sourceTurn) {
     updatedFields.push('locationNeedsReview');
   }
 
-  if (unitOrLandmark.provided) {
+  if (effectiveUnit.provided) {
     const prevUnit = next.fields.unit?.value ?? null;
     next.fields.unit = {
-      value: unitOrLandmark.value,
+      value: effectiveUnit.value,
       status: 'caller-reported',
       evidence: evidenceCheck.value ?? source.quote,
       source,
     };
-    if (prevUnit && normalizeComparable(prevUnit) !== normalizeComparable(unitOrLandmark.value)) {
+    if (prevUnit && normalizeComparable(prevUnit) !== normalizeComparable(effectiveUnit.value)) {
       next.changes.push({
         field: 'unit',
         from: prevUnit,
-        to: unitOrLandmark.value,
+        to: effectiveUnit.value,
         occurredAt: source.occurredAt ?? Date.now(),
         source,
       });
@@ -1038,8 +1089,10 @@ function applyProposePoliceAction(next, rawArgs, sourceTurn) {
     toolResponse: {
       ok: true,
       recorded: true,
-      status: 'proposed_pending_operator_approval',
-      note: 'Recorded for human operator review only. Do NOT tell the caller police have been dispatched until an [OPERATOR SYSTEM UPDATE] arrives.',
+      status: 'pending_operator_review',
+      dispatched: false,
+      message:
+        'Logged for human operator review only. No officers have been dispatched yet — do NOT tell the caller officers are en route or notified.',
     },
   };
 }
