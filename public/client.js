@@ -299,24 +299,64 @@ async function syncHistoryFromServer() {
   }
 }
 
-async function request(path, { method = 'GET', body, credentials = access, timeout = 8_000, headers = {} } = {}) {
+function createRequestSignal(timeout, externalSignal) {
+  const timeoutSignal = AbortSignal.timeout(timeout);
+  if (!externalSignal) {
+    return { signal: timeoutSignal, cleanup() {} };
+  }
+  if (typeof AbortSignal.any === 'function') {
+    return { signal: AbortSignal.any([timeoutSignal, externalSignal]), cleanup() {} };
+  }
+  const controller = new AbortController();
+  const abortFrom = (source) => {
+    if (!controller.signal.aborted) {
+      controller.abort(source?.reason);
+    }
+  };
+  if (externalSignal.aborted) {
+    abortFrom(externalSignal);
+    return { signal: controller.signal, cleanup() {} };
+  }
+  if (timeoutSignal.aborted) {
+    abortFrom(timeoutSignal);
+    return { signal: controller.signal, cleanup() {} };
+  }
+  const onExternalAbort = () => abortFrom(externalSignal);
+  const onTimeoutAbort = () => abortFrom(timeoutSignal);
+  externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup() {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+      timeoutSignal.removeEventListener('abort', onTimeoutAbort);
+    },
+  };
+}
+
+async function request(path, { method = 'GET', body, credentials = access, timeout = 8_000, headers = {}, signal = null } = {}) {
   const nextHeaders = { ...headers };
   if (credentials?.token) nextHeaders.Authorization = 'Bearer ' + credentials.token;
   if (body !== undefined) nextHeaders['Content-Type'] = 'application/json';
-  const response = await fetch(path, {
-    method,
-    headers: nextHeaders,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    cache: 'no-store',
-    signal: AbortSignal.timeout(timeout),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw Object.assign(new Error(data.error || 'The session request failed.'), {
-      status: response.status,
+  const { signal: fetchSignal, cleanup } = createRequestSignal(timeout, signal);
+  try {
+    const response = await fetch(path, {
+      method,
+      headers: nextHeaders,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      cache: 'no-store',
+      signal: fetchSignal,
     });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw Object.assign(new Error(data.error || 'The session request failed.'), {
+        status: response.status,
+      });
+    }
+    return data;
+  } finally {
+    cleanup();
   }
-  return data;
 }
 
 function showError(box, message = '') {
@@ -765,6 +805,12 @@ async function sendCueLine(text, { scenarioId = null, speakAloud = false, setPha
   const speechAbort = new AbortController();
   activeCallerSpeechAbort = speechAbort;
 
+  const isActiveSession = () => (sharedCallerPage ? access?.id : callerAccess?.id) === creds.id;
+  const isCancelled = () =>
+    speechAbort.signal.aborted ||
+    !isActiveSession() ||
+    Boolean(snapshot?.incidentClosed || snapshot?.voiceHungUp);
+
   let externalMutePendingRelease = false;
   let releaseTailMs = 0;
 
@@ -788,7 +834,7 @@ async function sendCueLine(text, { scenarioId = null, speakAloud = false, setPha
       await voiceClient.waitUntilReady(2500, { signal: speechAbort.signal });
     }
 
-    if (speechAbort.signal.aborted || snapshot?.incidentClosed || snapshot?.voiceHungUp) {
+    if (isCancelled()) {
       return { cancelled: true };
     }
 
@@ -803,7 +849,7 @@ async function sendCueLine(text, { scenarioId = null, speakAloud = false, setPha
         signal: speechAbort.signal,
       });
 
-      if (speechAbort.signal.aborted || snapshot?.incidentClosed || snapshot?.voiceHungUp) {
+      if (isCancelled()) {
         return { cancelled: true };
       }
 
@@ -813,15 +859,33 @@ async function sendCueLine(text, { scenarioId = null, speakAloud = false, setPha
       releaseTailMs = 300;
     }
 
+    if (isCancelled()) {
+      return { cancelled: true };
+    }
+
     setPhase?.('sending');
 
-    const result = await request(`/api/sessions/${creds.id}/voice-text`, {
-      method: 'POST',
-      credentials: creds,
-      body: { text, channel: 'voice' },
-      timeout: 10_000,
-    });
-    if (result?.snapshot && result.snapshot.role === expectedRole) {
+    let result;
+    try {
+      result = await request(`/api/sessions/${creds.id}/voice-text`, {
+        method: 'POST',
+        credentials: creds,
+        body: { text, channel: 'voice' },
+        timeout: 10_000,
+        signal: speechAbort.signal,
+      });
+    } catch (error) {
+      if (isCancelled()) {
+        return { cancelled: true };
+      }
+      throw error;
+    }
+
+    if (isCancelled()) {
+      return { cancelled: true };
+    }
+
+    if (result?.snapshot && result.snapshot.role === expectedRole && result.snapshot.id === creds.id) {
       applySnapshot(result.snapshot);
     }
     return result;
