@@ -1,4 +1,5 @@
 import { createCallClock } from './call-clock.js';
+import { createIncidentMap } from './incident-map.js';
 import { createVoiceClient } from './voice.js';
 
 const element = (id) => document.getElementById(id);
@@ -79,6 +80,17 @@ const callerDispatchLabels = {
 };
 
 const callClock = createCallClock();
+const incidentMap = sharedCallerPage
+  ? null
+  : createIncidentMap({
+      lookup: (credentials) =>
+        request('/api/sessions/' + credentials.id + '/map', {
+          method: 'POST',
+          body: {},
+          credentials,
+          timeout: 6_000,
+        }),
+    });
 const shownMessages = new Map();
 const renderedReports = new WeakMap();
 const renderedDescriptions = new WeakMap();
@@ -556,21 +568,6 @@ function updateDispatchPanel() {
   }
 }
 
-function updateMapPlaceholder() {
-  const map = snapshot?.map;
-  const caption = element('map-caption');
-  const detail = element('map-placeholder-detail');
-  const clarified = element('map-clarified');
-  const initial = element('map-initial');
-
-  caption.textContent = map?.caption || 'Singapore · approximate';
-  detail.textContent = map?.statusText || 'Awaiting incident location from caller.';
-  const hasClarified = Boolean(map?.clarifiedPin);
-  clarified.disabled = !hasClarified;
-  initial.setAttribute('aria-pressed', hasClarified && map?.precision === 'clarified' ? 'false' : 'true');
-  clarified.setAttribute('aria-pressed', hasClarified && map?.precision === 'clarified' ? 'true' : 'false');
-}
-
 function render() {
   const active = Boolean(snapshot);
   const connected = ['listening', 'speaking'].includes(voiceStatus);
@@ -588,6 +585,7 @@ function render() {
   element('operator').hidden = callerViewOpen || !active;
   element('caller').hidden = !callerViewOpen;
 
+  incidentMap?.update(callerViewOpen ? null : snapshot, access);
   updatePriorityAlert();
   updateDispatchPanel();
 
@@ -617,7 +615,6 @@ function render() {
     updateMessages();
     updateFacts();
     updateFeelingCard();
-    updateMapPlaceholder();
 
     element('case-heading').textContent = ended
       ? 'Call ended'
@@ -680,7 +677,7 @@ function clearSession() {
   updateDispatchPanel();
   updateFacts();
   updateFeelingCard();
-  updateMapPlaceholder();
+  incidentMap?.update(null, null);
   selectTab(tabs[0]);
   const people = element('person-picker').querySelectorAll('button');
   selectPerson(people, people[0]);

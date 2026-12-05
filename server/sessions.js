@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { incidentMapKey } from './sg-geocoder.js';
 
 const VALID_MESSAGE_ROLES = new Set(['caller', 'assistant', 'operator', 'session']);
 const VALID_CHANNELS = new Set(['text', 'voice', 'system']);
@@ -131,6 +132,7 @@ export function createSessionService({ db, observability, sse }) {
     }
 
     const messages = db.listMessages(row.id).map(formatMessageRow);
+    const incident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
 
     return {
       id: row.id,
@@ -149,7 +151,8 @@ export function createSessionService({ db, observability, sse }) {
       voiceLeaseOpen: Boolean(row.voice_lease_open),
       voiceRelayId: row.voice_relay_id,
       incidentClosed: Boolean(row.incident_closed),
-      incident: safeParseJson(row.incident_state_json, createDefaultIncidentState()),
+      incident,
+      incidentMapKey: incidentMapKey(incident),
       priorityAlert: safeParseJson(row.priority_alert_json, null),
       distress: safeParseJson(row.distress_json, createDefaultDistressState()),
       map: safeParseJson(row.map_state_json, createDefaultMapState()),

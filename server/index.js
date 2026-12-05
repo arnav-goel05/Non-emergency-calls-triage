@@ -9,6 +9,7 @@ import { createSseHub } from './sse.js';
 import { createSessionService } from './sessions.js';
 import { createVoiceProxy } from './voice-ws.js';
 import { sanitizeSecretText } from './gemini-live.js';
+import { resolveIncidentMap } from './sg-geocoder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -33,7 +34,7 @@ const CSP_HEADER = [
   "worker-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
-  "img-src 'self' data: https://www.onemap.gov.sg",
+  "img-src 'self' data: blob: https://www.onemap.gov.sg",
   "connect-src 'self' ws: wss:",
   "base-uri 'self'",
   "frame-ancestors 'none'",
@@ -121,6 +122,9 @@ export function createAtlasServer(options = {}) {
     ...(options.geminiLiveModel !== undefined ? { geminiLiveModel: options.geminiLiveModel } : {}),
   };
   const publicDir = options.publicDir ?? DEFAULT_PUBLIC_DIR;
+  const mapFetcher = options.mapFetcher ?? globalThis.fetch;
+  const mapTimeoutMs = options.mapTimeoutMs;
+  const mapMinIntervalMs = options.mapMinIntervalMs;
   const db = createDatabase(config.dbPath);
   const observability = createObservability({ db, logJson: config.logJson });
   const sse = createSseHub({ observability, keepaliveMs: options.sseKeepaliveMs ?? 15_000 });
@@ -308,6 +312,57 @@ export function createAtlasServer(options = {}) {
             });
           }
           sendJson(res, 200, result);
+          return;
+        }
+
+        if (subroute === 'map' && method === 'POST') {
+          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
+          if (!auth.ok) {
+            sendJson(res, auth.status, { error: auth.error });
+            return;
+          }
+          const snapshot = sessions.getSnapshot(sessionId, 'operator');
+          if (!snapshot) {
+            sendJson(res, 404, { error: 'Session not found.' });
+            return;
+          }
+          const resolved = await resolveIncidentMap(snapshot.incident, {
+            fetcher: mapFetcher,
+            ...(mapTimeoutMs !== undefined ? { timeoutMs: mapTimeoutMs } : {}),
+            ...(mapMinIntervalMs !== undefined ? { minIntervalMs: mapMinIntervalMs } : {}),
+          });
+          const eventName = resolved.lookupUnavailable
+            ? 'map.unavailable'
+            : resolved.needsReview
+              ? 'map.uncertain'
+              : 'map.resolved';
+          observability.emit({
+            sessionId,
+            category: 'map',
+            event: eventName,
+            level: resolved.lookupUnavailable ? 'warn' : 'info',
+            payload: {
+              key: resolved.key,
+              status: resolved.status,
+              input: {
+                location: resolved.reported?.text ?? null,
+                unit: resolved.reported?.unit ?? null,
+                callerLocation: resolved.caller?.text ?? null,
+              },
+              lookupSource: resolved.lookupSource,
+              needsReview: resolved.needsReview,
+              lookupUnavailable: resolved.lookupUnavailable,
+              hasArea: Boolean(resolved.area),
+              hasIncidentPin: Boolean(resolved.incident),
+              stationCount: resolved.stations.length,
+              eligibleStations: resolved.stations.map((station) => ({
+                id: station.id,
+                name: station.name,
+                distanceKm: station.distanceKm,
+              })),
+            },
+          });
+          sendJson(res, 200, resolved);
           return;
         }
 
