@@ -39,7 +39,11 @@ export function createObservability({ db, logJson = false, stream = process.stdo
   }
 
   function getSessionDiagnostics(sessionId, { limit = 200, sseStats = null } = {}) {
-    const clampedLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+    const parsedLimit = limit === null || limit === undefined || limit === '' ? NaN : Number(limit);
+    const clampedLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.max(1, Math.min(500, Math.trunc(parsedLimit)))
+        : 200;
     const rows = db.listDiagnosticEvents(sessionId, clampedLimit);
     const counts = db.summarizeDiagnosticEvents(sessionId);
 

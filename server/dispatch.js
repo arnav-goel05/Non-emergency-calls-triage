@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { extractPromotableAddressFromUnit, isPurePlanningAreaText } from './sg-geocoder.js';
 
 export const DEFAULT_DISPATCH_ETA_MINUTES = 5;
 export const DEFAULT_EN_ROUTE_DELAY_MS = 8_000;
@@ -172,9 +173,36 @@ export function computeDispatchEvidenceKey(incident) {
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
+export function resolveEffectiveIncidentLocation(incident) {
+  const fields = getFields(incident);
+  const rawLocation = readFieldText(fields.location);
+  const rawUnit = readFieldText(fields.unit);
+  const rawLocationUncertain = Boolean(
+    incident?.locationNeedsReview ||
+      fields.location?.uncertain ||
+      fields.location?.needsClarification ||
+      fields.location?.status === 'needs-clarification',
+  );
+  if (!rawLocationUncertain && rawUnit && (!rawLocation || isPurePlanningAreaText(rawLocation))) {
+    const promoted = extractPromotableAddressFromUnit(rawUnit);
+    if (promoted?.address) {
+      return {
+        location: promoted.address,
+        unit: promoted.unit,
+        promotedFromUnit: true,
+      };
+    }
+  }
+  return {
+    location: rawLocation,
+    unit: rawUnit,
+    promotedFromUnit: false,
+  };
+}
+
 /**
  * Checks whether the latest active SPF dispatch's pinned location differs materially
- * from the current `incident.fields.location` (e.g. Blk 183 -> Blk 185).
+ * from the current effective incident location (e.g. Blk 183 -> Blk 185).
  * Pure function: NEVER mutates `incident` or any action/snapshot in `dispatchActions`.
  */
 export function evaluatePostDispatchConflict(incident, dispatchActions) {
@@ -186,7 +214,8 @@ export function evaluatePostDispatchConflict(incident, dispatchActions) {
 
   const fields = getFields(incident);
   const currentLocationField = fields.location;
-  const currentLocation = readFieldText(currentLocationField);
+  const effectiveCurrent = resolveEffectiveIncidentLocation(incident);
+  const currentLocation = effectiveCurrent.location;
   if (!currentLocation) return null;
 
   const originalComparable = normalizeLocationComparable(originalLocation);
@@ -198,6 +227,13 @@ export function evaluatePostDispatchConflict(incident, dispatchActions) {
   let source = null;
   if (currentLocationField && typeof currentLocationField === 'object' && currentLocationField.source) {
     source = cloneValue(currentLocationField.source);
+  } else if (
+    effectiveCurrent.promotedFromUnit &&
+    fields.unit &&
+    typeof fields.unit === 'object' &&
+    fields.unit.source
+  ) {
+    source = cloneValue(fields.unit.source);
   } else if (Array.isArray(incident?.changes)) {
     for (let i = incident.changes.length - 1; i >= 0; i -= 1) {
       if (incident.changes[i]?.field === 'location' && incident.changes[i]?.source) {
@@ -214,7 +250,7 @@ export function evaluatePostDispatchConflict(incident, dispatchActions) {
     originalLocation,
     currentLocation,
     originalUnit: extractPinnedUnit(latestDispatch),
-    currentUnit: readFieldText(fields.unit),
+    currentUnit: effectiveCurrent.unit,
     evidenceKey: computeDispatchEvidenceKey(incident),
     source,
   };
@@ -316,6 +352,8 @@ export function buildDispatchSubmission({
   supersedesDispatchId = null,
   previousLocation = null,
   locationRevision = null,
+  resolvedLocation = null,
+  resolvedUnit = undefined,
 } = {}) {
   if (!station || typeof station !== 'object' || !station.id || !station.name) {
     throw new Error('A verified SPF station with id and name is required to build a dispatch submission.');
@@ -334,8 +372,15 @@ export function buildDispatchSubmission({
   const modeLabel = DISPATCH_MODE_LABELS[resolvedMode];
   const fields = getFields(incident);
 
-  const location = readFieldText(fields.location);
-  const unit = readFieldText(fields.unit);
+  const effective = resolveEffectiveIncidentLocation(incident);
+  const location =
+    typeof resolvedLocation === 'string' && resolvedLocation.trim()
+      ? resolvedLocation.trim()
+      : effective.location;
+  const unit =
+    resolvedUnit !== undefined
+      ? (typeof resolvedUnit === 'string' && resolvedUnit.trim() ? resolvedUnit.trim() : null)
+      : effective.unit;
   const callerLocation = readFieldText(fields.callerLocation);
   const summary = readFieldText(fields.incident ?? fields.summary);
   const evidenceKey = computeDispatchEvidenceKey(incident);

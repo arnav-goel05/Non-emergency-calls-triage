@@ -18,7 +18,9 @@ import {
 
 const VOICE_WS_PATH_RE = /^\/api\/sessions\/([0-9a-f]{24})\/voice-ws$/i;
 export const MAX_AUDIO_BUFFERED_BYTES = 256 * 1024;
-export const DEFAULT_TOOL_RESPONSE_BATCH_MS = 250;
+export const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
+export const DEFAULT_TOOL_RESPONSE_BATCH_MS = 1200;
+const MAX_TRANSCRIPT_CHARS = 4000;
 const METRICS_INTERVAL_MS = 5_000;
 
 function readUpgradeToken(req, url) {
@@ -84,7 +86,7 @@ export function createVoiceProxy({
   maxAudioBufferedBytes = MAX_AUDIO_BUFFERED_BYTES,
   toolResponseBatchMs = DEFAULT_TOOL_RESPONSE_BATCH_MS,
 } = {}) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
   const activeSessions = new Map();
 
   const resolvedApiKey = geminiApiKey ?? config.geminiApiKey ?? '';
@@ -160,20 +162,64 @@ export function createVoiceProxy({
   }
 
   function flushInputTranscript(entry, { reason = 'turn_boundary' } = {}) {
-    const text = entry.inputTranscriptBuf.trim();
+    const rawText = entry.inputTranscriptBuf.trim();
     const occurredAt = entry.inputTurnStartedAt;
     entry.inputTranscriptBuf = '';
     entry.inputTurnStartedAt = null;
-    if (!text) return null;
+    if (!rawText) return null;
 
-    const saved = sessions.addMessage(entry.sessionId, 'operator', {
-      role: 'caller',
-      channel: 'voice',
-      text,
-      occurredAt,
-      meta: { source: 'gemini_input_transcription', reason },
-    });
-    if (!saved.ok) return null;
+    let text = rawText;
+    let truncated = false;
+    if (text.length > MAX_TRANSCRIPT_CHARS) {
+      truncated = true;
+      observability?.emit({
+        sessionId: entry.sessionId,
+        category: 'voice',
+        event: 'voice.transcript_truncated',
+        level: 'warn',
+        payload: {
+          relayId: entry.relayId,
+          role: 'caller',
+          originalLength: text.length,
+          maxLength: MAX_TRANSCRIPT_CHARS,
+          reason,
+        },
+      });
+      text = text.slice(0, MAX_TRANSCRIPT_CHARS).trim();
+    }
+
+    const saved = sessions.addMessage(
+      entry.sessionId,
+      'operator',
+      {
+        role: 'caller',
+        channel: 'voice',
+        text,
+        occurredAt,
+        meta: {
+          source: 'gemini_input_transcription',
+          reason,
+          ...(truncated ? { truncated: true, originalLength: rawText.length } : {}),
+        },
+      },
+      { allowFinalFlush: reason.startsWith('close:') },
+    );
+    if (!saved.ok) {
+      observability?.emit({
+        sessionId: entry.sessionId,
+        category: 'voice',
+        event: 'voice.transcript_dropped',
+        level: 'warn',
+        payload: {
+          relayId: entry.relayId,
+          role: 'caller',
+          reason,
+          status: saved.status ?? null,
+          error: saved.error ?? 'Failed to persist caller transcript.',
+        },
+      });
+      return null;
+    }
 
     observability?.emit({
       sessionId: entry.sessionId,
@@ -185,6 +231,7 @@ export function createVoiceProxy({
         messageId: saved.message.id,
         seq: saved.message.seq,
         textLength: text.length,
+        truncated,
         reason,
       },
     });
@@ -201,24 +248,65 @@ export function createVoiceProxy({
   }
 
   function flushOutputTranscript(entry, { interrupted = false, reason = 'turn_complete' } = {}) {
-    const text = entry.outputTranscriptBuf.trim();
+    const rawText = entry.outputTranscriptBuf.trim();
     const occurredAt = entry.outputTurnStartedAt;
     entry.outputTranscriptBuf = '';
     entry.outputTurnStartedAt = null;
-    if (!text) return null;
+    if (!rawText) return null;
 
-    const saved = sessions.addMessage(entry.sessionId, 'operator', {
-      role: 'assistant',
-      channel: 'voice',
-      text,
-      occurredAt,
-      meta: {
-        source: 'gemini_output_transcription',
-        reason,
-        ...(interrupted ? { interrupted: true } : {}),
+    let text = rawText;
+    let truncated = false;
+    if (text.length > MAX_TRANSCRIPT_CHARS) {
+      truncated = true;
+      observability?.emit({
+        sessionId: entry.sessionId,
+        category: 'voice',
+        event: 'voice.transcript_truncated',
+        level: 'warn',
+        payload: {
+          relayId: entry.relayId,
+          role: 'assistant',
+          originalLength: text.length,
+          maxLength: MAX_TRANSCRIPT_CHARS,
+          reason,
+        },
+      });
+      text = text.slice(0, MAX_TRANSCRIPT_CHARS).trim();
+    }
+
+    const saved = sessions.addMessage(
+      entry.sessionId,
+      'operator',
+      {
+        role: 'assistant',
+        channel: 'voice',
+        text,
+        occurredAt,
+        meta: {
+          source: 'gemini_output_transcription',
+          reason,
+          ...(interrupted ? { interrupted: true } : {}),
+          ...(truncated ? { truncated: true, originalLength: rawText.length } : {}),
+        },
       },
-    });
-    if (!saved.ok) return null;
+      { allowFinalFlush: reason.startsWith('close:') },
+    );
+    if (!saved.ok) {
+      observability?.emit({
+        sessionId: entry.sessionId,
+        category: 'voice',
+        event: 'voice.transcript_dropped',
+        level: 'warn',
+        payload: {
+          relayId: entry.relayId,
+          role: 'assistant',
+          reason,
+          status: saved.status ?? null,
+          error: saved.error ?? 'Failed to persist assistant transcript.',
+        },
+      });
+      return null;
+    }
 
     observability?.emit({
       sessionId: entry.sessionId,
@@ -231,6 +319,7 @@ export function createVoiceProxy({
         seq: saved.message.seq,
         textLength: text.length,
         interrupted,
+        truncated,
         reason,
       },
     });
@@ -406,7 +495,7 @@ export function createVoiceProxy({
 
   async function handleGeminiMessage(entry, raw) {
     const msg = await decodeWsJsonFrame(raw);
-    if (!msg) return;
+    if (entry.closed || !msg) return;
 
     if (msg.error) {
       const safeMsg = sanitize(msg.error.message || JSON.stringify(msg.error));
@@ -445,6 +534,10 @@ export function createVoiceProxy({
         relayId: entry.relayId,
         startedAt: entry.connectedAt,
       });
+      if (!voiceSnap?.ok) {
+        cleanupEntry(entry, { hungUp: false, reason: 'session_closed', closeCode: 1000 });
+        return;
+      }
 
       sendJsonToBrowser(entry, {
         type: 'ready',
@@ -783,6 +876,7 @@ export function createVoiceProxy({
     });
 
     geminiWs.on('error', (err) => {
+      if (entry.closed) return;
       const safeMsg = sanitize(err?.message || 'Upstream Gemini Live connection error.');
       observability?.emit({
         sessionId,
@@ -840,75 +934,87 @@ export function createVoiceProxy({
     }
 
     browserWs.on('message', async (raw) => {
-      if (entry.closed) return;
-      const msg = await decodeWsJsonFrame(raw);
-      if (!msg || typeof msg.type !== 'string') return;
+      try {
+        if (entry.closed) return;
+        const msg = await decodeWsJsonFrame(raw);
+        if (entry.closed || !msg || typeof msg.type !== 'string') return;
 
-      if (msg.type === 'audio') {
-        if (entry.muted || !entry.setupComplete) return;
-        if (typeof msg.data !== 'string' || !msg.data) return;
-        const byteLength = Buffer.from(msg.data, 'base64').length;
-        entry.metrics.micChunksIn += 1;
-        entry.metrics.micBytesIn += byteLength;
-        sendJsonToGemini(entry, buildRealtimeAudioFrame(msg.data, msg.mimeType), { isAudio: true });
-        return;
-      }
+        if (msg.type === 'audio') {
+          if (entry.muted || !entry.setupComplete) return;
+          if (typeof msg.data !== 'string' || !msg.data) return;
+          const byteLength = Buffer.from(msg.data, 'base64').length;
+          entry.metrics.micChunksIn += 1;
+          entry.metrics.micBytesIn += byteLength;
+          sendJsonToGemini(entry, buildRealtimeAudioFrame(msg.data, msg.mimeType), { isAudio: true });
+          return;
+        }
 
-      if (msg.type === 'mute') {
-        entry.muted = Boolean(msg.muted);
+        if (msg.type === 'mute') {
+          entry.muted = Boolean(msg.muted);
+          observability?.emit({
+            sessionId: entry.sessionId,
+            category: 'voice',
+            event: 'voice.mute_changed',
+            payload: { relayId: entry.relayId, muted: entry.muted },
+          });
+          if (entry.muted && entry.setupComplete) {
+            sendJsonToGemini(entry, buildAudioStreamEndFrame());
+          }
+          return;
+        }
+
+        if (msg.type === 'barge_in') {
+          entry.metrics.interruptions += 1;
+          observability?.emit({
+            sessionId: entry.sessionId,
+            category: 'voice',
+            event: 'voice.interrupted',
+            payload: { relayId: entry.relayId, source: 'local_barge_in' },
+          });
+          return;
+        }
+
+        if (msg.type === 'text') {
+          if (typeof msg.text === 'string' && msg.text.trim()) {
+            await injectCallerTextTurn(entry.sessionId, msg.text, { channel: 'voice' });
+          }
+          return;
+        }
+
+        if (msg.type === 'voice_cue') {
+          if (typeof sessions?.recordVoiceCue === 'function') {
+            const result = sessions.recordVoiceCue(entry.sessionId, {
+              voiceCue: msg.voiceCue,
+              voiceLevelDropDb: msg.voiceLevelDropDb ?? msg.dropDb,
+              messageId: typeof msg.messageId === 'string' ? msg.messageId : null,
+            });
+            sendJsonToBrowser(entry, {
+              type: 'voice_cue_ack',
+              ok: Boolean(result.ok),
+              ...(result.ok
+                ? {
+                    voiceCue: result.observation.voiceCue,
+                    voiceLevelDropDb: result.observation.voiceLevelDropDb,
+                  }
+                : { error: result.error }),
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'end') {
+          cleanupEntry(entry, { hungUp: true, reason: 'caller_hangup', closeCode: 1000 });
+        }
+      } catch (err) {
+        const safeMsg = sanitize(err?.message || 'Error handling browser WS message.');
         observability?.emit({
           sessionId: entry.sessionId,
           category: 'voice',
-          event: 'voice.mute_changed',
-          payload: { relayId: entry.relayId, muted: entry.muted },
+          event: 'ws.browser_message_error',
+          level: 'error',
+          payload: { relayId: entry.relayId, message: safeMsg },
         });
-        if (entry.muted && entry.setupComplete) {
-          sendJsonToGemini(entry, buildAudioStreamEndFrame());
-        }
-        return;
-      }
-
-      if (msg.type === 'barge_in') {
-        entry.metrics.interruptions += 1;
-        observability?.emit({
-          sessionId: entry.sessionId,
-          category: 'voice',
-          event: 'voice.interrupted',
-          payload: { relayId: entry.relayId, source: 'local_barge_in' },
-        });
-        return;
-      }
-
-      if (msg.type === 'text') {
-        if (typeof msg.text === 'string' && msg.text.trim()) {
-          await injectCallerTextTurn(entry.sessionId, msg.text, { channel: 'voice' });
-        }
-        return;
-      }
-
-      if (msg.type === 'voice_cue') {
-        if (typeof sessions?.recordVoiceCue === 'function') {
-          const result = sessions.recordVoiceCue(entry.sessionId, {
-            voiceCue: msg.voiceCue,
-            voiceLevelDropDb: msg.voiceLevelDropDb ?? msg.dropDb,
-            messageId: typeof msg.messageId === 'string' ? msg.messageId : null,
-          });
-          sendJsonToBrowser(entry, {
-            type: 'voice_cue_ack',
-            ok: Boolean(result.ok),
-            ...(result.ok
-              ? {
-                  voiceCue: result.observation.voiceCue,
-                  voiceLevelDropDb: result.observation.voiceLevelDropDb,
-                }
-              : { error: result.error }),
-          });
-        }
-        return;
-      }
-
-      if (msg.type === 'end') {
-        cleanupEntry(entry, { hungUp: true, reason: 'caller_hangup', closeCode: 1000 });
+        cleanupEntry(entry, { hungUp: false, reason: 'browser_message_error', closeCode: 1011 });
       }
     });
 
@@ -994,6 +1100,9 @@ export function createVoiceProxy({
         return { ok: false, status: 503, error: 'Gemini API key is not configured on the server.' };
       }
       entry = createUpstreamEntry(sessionId, null);
+      if (entry.closed) {
+        return { ok: false, status: 502, error: 'Failed to open upstream Gemini Live connection.' };
+      }
       startedUpstream = true;
     }
 
@@ -1170,6 +1279,7 @@ export function createVoiceProxy({
       }
 
       const entry = createUpstreamEntry(sessionId, browserWs);
+      if (entry.closed) return;
       bindBrowserSocket(entry, browserWs);
     });
   }

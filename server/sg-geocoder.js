@@ -330,8 +330,6 @@ export const SG_LANDMARKS = Object.freeze([
       'bugis junction',
       '200 victoria street',
       '200 victoria st',
-      'victoria street',
-      'victoria st',
       'bugis mrt',
       '188021',
     ],
@@ -348,8 +346,6 @@ export const SG_LANDMARKS = Object.freeze([
     aliases: [
       'ion orchard',
       '2 orchard turn',
-      'orchard road',
-      'orchard rd',
       'orchard mrt',
       'orchard mrt station',
       '238801',
@@ -368,10 +364,6 @@ export const SG_LANDMARKS = Object.freeze([
       'tiong bahru market',
       '30 seng poh road',
       '30 seng poh rd',
-      'seng poh road',
-      'seng poh rd',
-      'tiong bahru road',
-      'tiong bahru rd',
       'tiong bahru plaza',
       'tiong bahru mrt',
       '168898',
@@ -683,6 +675,89 @@ const ROAD_NUMBER_PREFIXES = new Set([
   'wing',
 ]);
 
+const NON_ADDRESS_NUMBER_PREFIXES = new Set([
+  'bus',
+  'service',
+  'route',
+  'stop',
+  'lot',
+  'bay',
+  'counter',
+  'table',
+  'car',
+  'platform',
+  'mrt',
+  'lrt',
+  'shop',
+  'room',
+  'flat',
+  'door',
+  'lift',
+  'booth',
+  'stall',
+  'near',
+]);
+
+const NON_ADDRESS_FOLLOWING_TOKENS = new Set([
+  'doors',
+  'door',
+  'levels',
+  'level',
+  'floors',
+  'floor',
+  'storeys',
+  'storey',
+  'shops',
+  'shop',
+  'stores',
+  'store',
+  'units',
+  'unit',
+  'steps',
+  'step',
+  'meters',
+  'meter',
+  'metres',
+  'metre',
+  'km',
+  'm',
+  'mins',
+  'min',
+  'minutes',
+  'minute',
+  'secs',
+  'sec',
+  'seconds',
+  'second',
+  'blocks',
+  'from',
+  'to',
+  'away',
+  'down',
+  'up',
+  'past',
+  'off',
+  'near',
+  'beside',
+  'behind',
+  'opposite',
+  'across',
+  'around',
+  'towards',
+  'toward',
+  'along',
+  'shelter',
+  'stop',
+  'eleven',
+  'people',
+  'men',
+  'women',
+  'guys',
+  'persons',
+  'cars',
+  'vehicles',
+]);
+
 function extractStreetOrBlockNumbers(rawText) {
   const normalized = normalizeText(rawText);
   // Ignore unit numbers (#08-142), floor/unit qualifiers, and 6-digit SG postal codes.
@@ -699,7 +774,7 @@ function extractStreetOrBlockNumbers(rawText) {
   }
 
   // Scan cleaned tokens for `<number> <street/place word>` at start OR mid-string (e.g. "at 150 Orchard Road",
-  // "Bugis, 400 Victoria Street"), skipping trailing road designators like "Ave 3", "Lorong 6", or "Junction 8".
+  // "Bugis, 400 Victoria Street"), skipping trailing road designators, bus numbers, and relative distances.
   const tokens = stripUnitAndQualifiers(sanitized).split(/\s+/).filter(Boolean);
   for (let i = 0; i < tokens.length - 1; i += 1) {
     const token = tokens[i];
@@ -707,7 +782,9 @@ function extractStreetOrBlockNumbers(rawText) {
     const prev = i > 0 ? tokens[i - 1] : '';
     const next = tokens[i + 1];
     if (prev === 'blk' || prev === 'block') continue;
-    if (ROAD_NUMBER_PREFIXES.has(prev)) continue;
+    if (ROAD_NUMBER_PREFIXES.has(prev) || NON_ADDRESS_NUMBER_PREFIXES.has(prev)) continue;
+    if (NON_ADDRESS_FOLLOWING_TOKENS.has(next)) continue;
+    if (/^\d+m$/i.test(token)) continue;
     if (/^[a-z]/i.test(next)) {
       matches.push(token.toLowerCase());
     }
@@ -871,10 +948,16 @@ const NON_STREET_MODIFIER_TOKENS = new Set([
   'along',
 ]);
 
+const RELATIVE_PROXIMITY_PREFIX_RE =
+  /^(?:\d{1,4}(?:\s*(?:m|km|metres?|meters?|mins?|minutes?|doors?|shops?|stores?|levels?|floors?|storeys?|steps?)|m|km)\s+(?:from|away|down|up|past|off|to)|(?:close\s+to|turn\s+(?:left|right)|way\s+out|near|next\s+to|opposite|behind|beside|along|across\s+from|from)\s+)\b/i;
+
+const NUMBERED_SG_ROAD_RE =
+  /(?:^|\s)(?:([a-z]+)\s+)?(\d{1,4}[a-z]?)\s+(?:(?:lorong|lor)\s+(?:\d+[a-z]?|[a-z]+)|([a-z]+(?:\s+[a-z]+){0,3})\s+(?:road|rd|street|st|avenue|ave|drive|dr|boulevard|blvd|crescent|cres|terrace|quay|walk|place|turn|lane|link|close|way|ring|parkway|pkwy))\b/i;
+
 function isNamedSingaporeRoad(rawAddress) {
   const normalized = normalizeText(rawAddress);
   if (!normalized) return false;
-  if (/^(?:close\s+to|turn\s+(?:left|right)|way\s+out|near|next\s+to|opposite|behind|beside|along)\b/i.test(normalized)) {
+  if (RELATIVE_PROXIMITY_PREFIX_RE.test(normalized)) {
     return false;
   }
   if (NAMED_SG_LORONG_RE.test(normalized)) {
@@ -887,11 +970,80 @@ function isNamedSingaporeRoad(rawAddress) {
   if (!match) return false;
   const prefixTokens = match[1].split(/\s+/).filter(Boolean);
   if (prefixTokens.length === 0) return false;
+  if (prefixTokens.some((t) => NON_ADDRESS_FOLLOWING_TOKENS.has(t))) {
+    return false;
+  }
   const lastPrefix = prefixTokens[prefixTokens.length - 1];
   if (GENERIC_PLACE_TOKENS.has(lastPrefix) || NON_STREET_MODIFIER_TOKENS.has(lastPrefix)) {
     return false;
   }
   return prefixTokens.some((t) => !GENERIC_PLACE_TOKENS.has(t) && !NON_STREET_MODIFIER_TOKENS.has(t));
+}
+
+function hasExplicitSgStreetOrBlock(rawAddress) {
+  const normalized = normalizeText(rawAddress);
+  if (!normalized || RELATIVE_PROXIMITY_PREFIX_RE.test(normalized)) return false;
+  const sanitized = normalized
+    .replace(/#\d+[a-z]?-\d+[a-z]?/gi, ' ')
+    .replace(/\b(?:unit|level|lvl|floor|flr|storey)\s*[#a-z0-9-]+\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!sanitized) return false;
+
+  // 1. 6-digit Singapore postal code
+  if (/\b\d{6}\b/.test(sanitized)) return true;
+
+  // 2. Concrete Blk/Block + block number
+  if (/\b(?:blk|block)\s*\d{1,4}[a-z]?\b/i.test(sanitized)) return true;
+
+  // 3. Recognized SG road suffix or Lorong with leading house/block number
+  const roadMatch = sanitized.match(NUMBERED_SG_ROAD_RE);
+  if (roadMatch) {
+    const prevWord = (roadMatch[1] || '').toLowerCase();
+    const numToken = (roadMatch[2] || '').toLowerCase();
+    const roadPrefix = (roadMatch[3] || '').trim();
+    const validPrev =
+      !prevWord || (!ROAD_NUMBER_PREFIXES.has(prevWord) && !NON_ADDRESS_NUMBER_PREFIXES.has(prevWord));
+    if (validPrev && !/^\d+m$/i.test(numToken)) {
+      if (!roadPrefix) {
+        // Matched numbered Lorong (e.g. "480 Lorong 6 Toa Payoh")
+        return true;
+      }
+      const prefixTokens = roadPrefix.split(/\s+/).filter(Boolean);
+      const lastPrefix = prefixTokens[prefixTokens.length - 1] || '';
+      if (
+        prefixTokens.length > 0 &&
+        !prefixTokens.some((t) => NON_ADDRESS_FOLLOWING_TOKENS.has(t)) &&
+        !GENERIC_PLACE_TOKENS.has(lastPrefix) &&
+        !NON_STREET_MODIFIER_TOKENS.has(lastPrefix) &&
+        prefixTokens.some((t) => !GENERIC_PLACE_TOKENS.has(t) && !NON_STREET_MODIFIER_TOKENS.has(t))
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // 4. Planning area directly preceded by a block/house number (e.g. "183 Toa Payoh Central", "402 Ang Mo Kio")
+  const matchedArea = matchPlanningArea(sanitized);
+  if (matchedArea) {
+    for (const alias of matchedArea.aliases) {
+      const areaMatch = sanitized.match(
+        new RegExp(`(?:^|\\s)(?:([a-z]+)\\s+)?(\\d{1,4}[a-z]?)\\s+${escapeRegExp(alias)}(?:$|\\s)`, 'i'),
+      );
+      if (areaMatch) {
+        const prevWord = (areaMatch[1] || '').toLowerCase();
+        const numToken = (areaMatch[2] || '').toLowerCase();
+        if (
+          !/^\d+m$/i.test(numToken) &&
+          (!prevWord || (!ROAD_NUMBER_PREFIXES.has(prevWord) && !NON_ADDRESS_NUMBER_PREFIXES.has(prevWord)))
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -932,14 +1084,17 @@ export function extractPromotableAddressFromUnit(rawText) {
     address = address.slice(0, match.index).replace(/,\s*$/, '').trim();
   }
 
-  if (!address || isUncertainLocationText(address) || isPurePlanningAreaText(address)) {
+  if (
+    !address ||
+    isUncertainLocationText(address) ||
+    isPurePlanningAreaText(address) ||
+    RELATIVE_PROXIMITY_PREFIX_RE.test(normalizeText(address))
+  ) {
     return null;
   }
 
-  const spokenNumbers = extractStreetOrBlockNumbers(address);
-  const hasPostalCode = /\b\d{6}\b/.test(address);
   const curatedMatch = matchCuratedLandmark(address);
-  const hasExplicitStreetOrBlock = spokenNumbers.length > 0 || hasPostalCode;
+  const hasExplicitStreetOrBlock = hasExplicitSgStreetOrBlock(address);
   const namedRoad = !hasExplicitStreetOrBlock && !curatedMatch && isNamedSingaporeRoad(address);
 
   if (!hasExplicitStreetOrBlock && !curatedMatch && !namedRoad) {

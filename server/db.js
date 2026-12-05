@@ -62,7 +62,7 @@ export function createDatabase(dbPath = path.resolve('atlas.db')) {
       ON messages(session_id, seq ASC);
 
     CREATE TABLE IF NOT EXISTS dispatch_actions (
-      id TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       kind TEXT NOT NULL DEFAULT 'dispatch',
       status TEXT NOT NULL,
@@ -73,7 +73,8 @@ export function createDatabase(dbPath = path.resolve('atlas.db')) {
       guidance_json TEXT,
       requested_at INTEGER NOT NULL,
       arrives_at INTEGER,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (session_id, id)
     );
 
     CREATE INDEX IF NOT EXISTS idx_dispatch_session_time
@@ -92,6 +93,57 @@ export function createDatabase(dbPath = path.resolve('atlas.db')) {
     CREATE INDEX IF NOT EXISTS idx_diagnostic_session_id
       ON diagnostic_events(session_id, id DESC);
   `);
+
+  // Safe migration for pre-existing DBs that had global PRIMARY KEY (id) on dispatch_actions.
+  const dispatchColumns = db.prepare('PRAGMA table_info(dispatch_actions)').all();
+  const dispatchPkCols = dispatchColumns.filter((col) => Number(col.pk) > 0).map((col) => col.name);
+  if (dispatchPkCols.length === 1 && dispatchPkCols[0] === 'id') {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE dispatch_actions_v2 (
+          id TEXT NOT NULL,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL DEFAULT 'dispatch',
+          status TEXT NOT NULL,
+          progress TEXT,
+          station_json TEXT,
+          incident_snapshot_json TEXT,
+          submitted_message TEXT,
+          guidance_json TEXT,
+          requested_at INTEGER NOT NULL,
+          arrives_at INTEGER,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (session_id, id)
+        );
+        INSERT INTO dispatch_actions_v2 (
+          id, session_id, kind, status, progress, station_json,
+          incident_snapshot_json, submitted_message, guidance_json,
+          requested_at, arrives_at, updated_at
+        )
+        SELECT
+          id, session_id, kind, status, progress, station_json,
+          incident_snapshot_json, submitted_message, guidance_json,
+          requested_at, arrives_at, updated_at
+        FROM dispatch_actions;
+        DROP TABLE dispatch_actions;
+        ALTER TABLE dispatch_actions_v2 RENAME TO dispatch_actions;
+        CREATE INDEX IF NOT EXISTS idx_dispatch_session_time
+          ON dispatch_actions(session_id, requested_at ASC);
+        COMMIT;
+      `);
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback error if transaction was not active.
+      }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
 
   const stmts = {
     insertSession: db.prepare(`
@@ -167,7 +219,19 @@ export function createDatabase(dbPath = path.resolve('atlas.db')) {
       WHERE session_id = ?
       GROUP BY category, level
     `),
+    pruneSessionDiagnostics: db.prepare(`
+      DELETE FROM diagnostic_events
+      WHERE session_id = ?
+        AND id <= (
+          SELECT id FROM diagnostic_events
+          WHERE session_id = ?
+          ORDER BY id DESC
+          LIMIT 1 OFFSET ?
+        )
+    `),
   };
+
+  const MAX_DIAGNOSTIC_EVENTS_PER_SESSION = 1000;
 
   let closed = false;
 
@@ -213,7 +277,10 @@ export function createDatabase(dbPath = path.resolve('atlas.db')) {
     },
 
     listSessionRows(limit = 50) {
-      return toPlainList(stmts.listSessions.all(limit));
+      const safeLimit = Number.isFinite(Number(limit)) && Number(limit) > 0
+        ? Math.max(1, Math.min(100, Math.trunc(Number(limit))))
+        : 50;
+      return toPlainList(stmts.listSessions.all(safeLimit));
     },
 
     updateSessionRow(id, next) {
@@ -282,11 +349,17 @@ export function createDatabase(dbPath = path.resolve('atlas.db')) {
     insertDiagnosticEvent({ sessionId = null, category, event, level = 'info', payloadJson = null, createdAt = Date.now() }) {
       if (closed) return null;
       const result = stmts.insertDiagnostic.run(sessionId, category, event, level, payloadJson, createdAt);
+      if (sessionId) {
+        stmts.pruneSessionDiagnostics.run(sessionId, sessionId, MAX_DIAGNOSTIC_EVENTS_PER_SESSION);
+      }
       return Number(result.lastInsertRowid);
     },
 
     listDiagnosticEvents(sessionId, limit = 200) {
-      const rows = toPlainList(stmts.listDiagnostics.all(sessionId, limit));
+      const safeLimit = Number.isFinite(Number(limit)) && Number(limit) > 0
+        ? Math.max(1, Math.min(500, Math.trunc(Number(limit))))
+        : 200;
+      const rows = toPlainList(stmts.listDiagnostics.all(sessionId, safeLimit));
       rows.reverse();
       return rows;
     },

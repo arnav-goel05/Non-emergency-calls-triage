@@ -392,7 +392,11 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
   }
 
   function listHistory({ limit = 50 } = {}) {
-    const clamped = Math.max(1, Math.min(100, Number(limit) || 50));
+    const parsedLimit = limit === null || limit === undefined || limit === '' ? NaN : Number(limit);
+    const clamped =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.max(1, Math.min(100, Math.trunc(parsedLimit)))
+        : 50;
     const rows = db.listSessionRows(clamped);
     return rows.map((row) => ({
       id: row.id,
@@ -408,10 +412,13 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     }));
   }
 
-  function addMessage(sessionId, authRole, input = {}) {
+  function addMessage(sessionId, authRole, input = {}, options = {}) {
     const row = db.getSessionRow(sessionId);
     if (!row) {
       return { ok: false, status: 404, error: 'Session not found.' };
+    }
+    if ((row.incident_closed || row.voice_hung_up) && options?.allowFinalFlush !== true) {
+      return { ok: false, status: 409, error: 'Session is closed or voice call has ended.' };
     }
 
     const text = typeof input.text === 'string' ? input.text.trim() : '';
@@ -546,12 +553,14 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     if (!row) {
       return { ok: false, status: 404, error: 'Session not found.' };
     }
+    if (row.incident_closed) {
+      return { ok: false, status: 409, error: 'Cannot update a closed incident.' };
+    }
 
     const now = Date.now();
     const currentIncident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
     const currentDistress = safeParseJson(row.distress_json, createDefaultDistressState());
     const currentMap = safeParseJson(row.map_state_json, createDefaultMapState());
-    let nextPriorityAlert = safeParseJson(row.priority_alert_json, null);
 
     const nextIncident = {
       ...currentIncident,
@@ -578,16 +587,6 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const existingActions = db.listDispatchActions(sessionId).map((entry) => formatDispatchRow(entry, now));
     const prevConflict = evaluatePostDispatchConflict(currentIncident, existingActions);
     const nextConflict = evaluatePostDispatchConflict(nextIncident, existingActions);
-    if (patch.priorityAlert !== undefined) {
-      nextPriorityAlert = patch.priorityAlert;
-    } else {
-      nextPriorityAlert = selectPriorityAlert({
-        incident: nextIncident,
-        dispatchActions: existingActions,
-        locationConflict: nextConflict,
-        now,
-      });
-    }
 
     const nextTitle =
       patch.title !== undefined ? patch.title.trim().slice(0, 140) : row.title;
@@ -606,7 +605,7 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       voice_ended_at: patch.voiceEndedAt !== undefined ? patch.voiceEndedAt : row.voice_ended_at,
       voice_hung_up: patch.voiceHungUp !== undefined ? (patch.voiceHungUp ? 1 : 0) : row.voice_hung_up,
       incident_state_json: JSON.stringify(nextIncident),
-      priority_alert_json: nextPriorityAlert ? JSON.stringify(nextPriorityAlert) : null,
+      priority_alert_json: null,
       distress_json: JSON.stringify(nextDistress),
       map_state_json: JSON.stringify(nextMap),
     });
@@ -648,6 +647,9 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     });
 
     sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
+    if (patch.incidentClosed === true) {
+      sse.evictSession?.(sessionId);
+    }
 
     return {
       ok: true,
@@ -659,6 +661,9 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const row = db.getSessionRow(sessionId);
     if (!row) {
       return { ok: false, status: 404, error: 'Session not found.' };
+    }
+    if (row.incident_closed || row.voice_hung_up) {
+      return { ok: false, status: 409, error: 'Cannot start voice on a closed or hung-up session.' };
     }
     const now = Date.now();
     const effectiveStartedAt = row.voice_started_at ?? (Number.isSafeInteger(startedAt) ? startedAt : now);
@@ -783,6 +788,14 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
         toolResponse: { ok: false, error: 'Session not found.' },
       };
     }
+    if (row.incident_closed) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Cannot extract incident facts on a closed incident.',
+        toolResponse: { ok: false, error: 'Incident is closed.' },
+      };
+    }
 
     const currentIncident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
     const currentDistress = safeParseJson(row.distress_json, createDefaultDistressState());
@@ -830,18 +843,12 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const existingActions = db.listDispatchActions(sessionId).map((entry) => formatDispatchRow(entry, now));
     const prevConflict = evaluatePostDispatchConflict(currentIncident, existingActions);
     const nextConflict = evaluatePostDispatchConflict(nextIncident, existingActions);
-    const nextPriorityAlert = selectPriorityAlert({
-      incident: nextIncident,
-      dispatchActions: existingActions,
-      locationConflict: nextConflict,
-      now,
-    });
 
     const updatedRow = db.updateSessionRow(sessionId, {
       ...row,
       updated_at: now,
       incident_state_json: JSON.stringify(nextIncident),
-      priority_alert_json: nextPriorityAlert ? JSON.stringify(nextPriorityAlert) : null,
+      priority_alert_json: null,
       distress_json: JSON.stringify(nextDistress ?? currentDistress),
     });
 
@@ -883,12 +890,23 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
 
     sse.broadcast(sessionId, 'snapshot', (subscriberRole) => buildSnapshot(updatedRow, subscriberRole));
 
+    const baseToolResponse = result.toolResponse ?? { ok: true };
+    const toolResponse = nextConflict
+      ? {
+          ...baseToolResponse,
+          locationChangedAfterDispatch: true,
+          updatedDispatchApproved: false,
+          message:
+            'Location correction logged for human operator review. Do NOT tell the caller officers have been redirected yet — wait for [OPERATOR SYSTEM UPDATE].',
+        }
+      : baseToolResponse;
+
     return {
       ok: true,
       toolName: result.toolName,
       sourceTurnId: resolvedSourceTurn?.id ?? null,
       delta: result.delta,
-      toolResponse: result.toolResponse,
+      toolResponse,
       snapshot: buildSnapshot(updatedRow, 'operator'),
     };
   }
@@ -1007,6 +1025,7 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const now = Date.now();
     const incident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
     const currentEvidenceKey = computeDispatchEvidenceKey(incident);
+    const initialMapKey = incidentMapKey(incident);
     const dispatchActions = db.listDispatchActions(sessionId).map((entry) => formatDispatchRow(entry, now));
 
     // 1. Idempotent replay by explicit decision ID (rejecting cross-kind collisions)
@@ -1142,7 +1161,36 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const freshNow = Date.now();
     const freshIncident = safeParseJson(freshRow.incident_state_json, createDefaultIncidentState());
     const freshEvidenceKey = computeDispatchEvidenceKey(freshIncident);
-    if (suppliedEvidenceKey && suppliedEvidenceKey !== freshEvidenceKey) {
+    const freshMapKey = incidentMapKey(freshIncident);
+    const freshLocField = freshIncident.fields?.location ?? null;
+    const freshLocationNeedsReview = Boolean(
+      freshIncident.locationNeedsReview ||
+        freshLocField?.uncertain ||
+        freshLocField?.needsClarification ||
+        freshLocField?.status === 'needs-clarification',
+    );
+    if (
+      (suppliedEvidenceKey && suppliedEvidenceKey !== freshEvidenceKey) ||
+      freshEvidenceKey !== currentEvidenceKey ||
+      freshMapKey !== initialMapKey ||
+      freshLocationNeedsReview
+    ) {
+      observability.emit({
+        sessionId,
+        category: 'dispatch',
+        event: 'dispatch.rejected',
+        level: 'warn',
+        payload: {
+          reason: 'stale_evidence',
+          stationId,
+          suppliedEvidenceKey,
+          initialEvidenceKey: currentEvidenceKey,
+          freshEvidenceKey,
+          initialMapKey,
+          freshMapKey,
+          freshLocationNeedsReview,
+        },
+      });
       return {
         ok: false,
         status: 409,
@@ -1193,6 +1241,7 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       };
     }
 
+    const resolvedReported = stationCheck.map?.reported ?? null;
     const submission = buildDispatchSubmission({
       incident: freshIncident,
       station: stationCheck.station,
@@ -1204,7 +1253,9 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       isUpdate: freshGuard.isUpdate,
       supersedesDispatchId: freshGuard.supersedesDispatchId ?? null,
       previousLocation: freshGuard.previousLocation ?? null,
-      locationRevision: incidentMapKey(freshIncident),
+      locationRevision: freshMapKey,
+      resolvedLocation: resolvedReported?.text ?? stationCheck.map?.incident?.label ?? null,
+      resolvedUnit: resolvedReported ? resolvedReported.unit ?? null : undefined,
     });
 
     db.insertDispatchAction({
@@ -1222,19 +1273,10 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       updated_at: submission.updatedAt,
     });
 
-    const allActions = [...freshActions, submission];
-    const nextConflict = evaluatePostDispatchConflict(freshIncident, allActions);
-    const nextPriorityAlert = selectPriorityAlert({
-      incident: freshIncident,
-      dispatchActions: allActions,
-      locationConflict: nextConflict,
-      now: freshNow,
-    });
-
     const updatedRow = db.updateSessionRow(sessionId, {
       ...freshRow,
       updated_at: freshNow,
-      priority_alert_json: nextPriorityAlert ? JSON.stringify(nextPriorityAlert) : null,
+      priority_alert_json: null,
     });
 
     let voiceUpdateDelivered = false;
@@ -1305,9 +1347,72 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
     const incident = safeParseJson(row.incident_state_json, createDefaultIncidentState());
     const currentEvidenceKey = computeDispatchEvidenceKey(incident);
     const dispatchActions = db.listDispatchActions(sessionId).map((entry) => formatDispatchRow(entry, now));
+    const suppliedEvidenceKey =
+      typeof input.evidenceKey === 'string' && input.evidenceKey.trim() ? input.evidenceKey.trim() : null;
 
-    // Idempotent check before stale check for explicit actionId replay
+    // 1. Explicit actionId replay check (rejecting cross-kind collisions and stale mismatched evidenceKeys)
+    if (actionId) {
+      const existingById = dispatchActions.find((action) => action.id === actionId);
+      if (existingById) {
+        if (!isRoutineGuidanceAction(existingById)) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'action_id_conflict',
+            error: 'Action ID already belongs to an emergency dispatch record.',
+          };
+        }
+        if (suppliedEvidenceKey && existingById.incidentSnapshot?.evidenceKey !== suppliedEvidenceKey) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'stale_evidence',
+            error: 'Incident facts changed — review latest report before approving routine SPF guidance.',
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          idempotent: true,
+          duplicateIgnored: true,
+          action: existingById,
+          voiceUpdateDelivered: false,
+          snapshot: buildSnapshot(row, 'operator'),
+        };
+      }
+    }
+
+    // 2. Stale evidenceKey check BEFORE generic prior-guidance idempotency
+    if (suppliedEvidenceKey && suppliedEvidenceKey !== currentEvidenceKey) {
+      observability.emit({
+        sessionId,
+        category: 'dispatch',
+        event: 'guidance.rejected',
+        level: 'warn',
+        payload: {
+          reason: 'stale_evidence',
+          suppliedEvidenceKey,
+          currentEvidenceKey,
+        },
+      });
+      return {
+        ok: false,
+        status: 409,
+        code: 'stale_evidence',
+        error: 'Incident facts changed — review latest report before approving routine SPF guidance.',
+      };
+    }
+
+    // 3. Routine guidance guard (blocks if active dispatch exists; idempotent if prior guidance covers current evidence)
     const guard = evaluateRoutineGuidanceGuard({ dispatchActions, actionId });
+    if (!guard.ok) {
+      return {
+        ok: false,
+        status: guard.status ?? 409,
+        code: guard.code ?? 'dispatch_already_active',
+        error: guard.error,
+      };
+    }
     if (guard.idempotent && guard.existingAction) {
       return {
         ok: true,
@@ -1317,26 +1422,6 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
         action: guard.existingAction,
         voiceUpdateDelivered: false,
         snapshot: buildSnapshot(row, 'operator'),
-      };
-    }
-
-    if (!guard.ok) {
-      return {
-        ok: false,
-        status: guard.status ?? 409,
-        code: guard.code ?? 'dispatch_already_active',
-        error: guard.error,
-      };
-    }
-
-    const suppliedEvidenceKey =
-      typeof input.evidenceKey === 'string' && input.evidenceKey.trim() ? input.evidenceKey.trim() : null;
-    if (suppliedEvidenceKey && suppliedEvidenceKey !== currentEvidenceKey) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'stale_evidence',
-        error: 'Incident facts changed — review latest report before approving routine SPF guidance.',
       };
     }
 
@@ -1363,18 +1448,10 @@ export function createSessionService({ db, observability, sse, dispatchProgressM
       updated_at: record.updatedAt,
     });
 
-    const allActions = [...dispatchActions, record];
-    const nextPriorityAlert = selectPriorityAlert({
-      incident,
-      dispatchActions: allActions,
-      locationConflict: null,
-      now,
-    });
-
     const updatedRow = db.updateSessionRow(sessionId, {
       ...row,
       updated_at: now,
-      priority_alert_json: nextPriorityAlert ? JSON.stringify(nextPriorityAlert) : null,
+      priority_alert_json: null,
     });
 
     let voiceUpdateDelivered = false;

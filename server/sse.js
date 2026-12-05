@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
   const bySession = new Map();
   const broadcastCounts = new Map();
+  const closedSessions = new Set();
   let eventSeq = 0;
   let keepaliveTimer = null;
 
@@ -46,7 +47,13 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     const set = bySession.get(sub.sessionId);
     if (set) {
       set.delete(sub);
-      if (set.size === 0) bySession.delete(sub.sessionId);
+      if (set.size === 0) {
+        bySession.delete(sub.sessionId);
+        if (closedSessions.has(sub.sessionId)) {
+          broadcastCounts.delete(sub.sessionId);
+          closedSessions.delete(sub.sessionId);
+        }
+      }
     }
 
     if (endStream && sub.res && !sub.res.writableEnded && !sub.res.destroyed) {
@@ -217,6 +224,17 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     };
   }
 
+  function evictSession(sessionId) {
+    if (!sessionId) return;
+    const set = bySession.get(sessionId);
+    if (!set || set.size === 0) {
+      broadcastCounts.delete(sessionId);
+      closedSessions.delete(sessionId);
+    } else {
+      closedSessions.add(sessionId);
+    }
+  }
+
   function closeAll() {
     if (keepaliveTimer) {
       clearInterval(keepaliveTimer);
@@ -228,12 +246,15 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
       }
     }
     bySession.clear();
+    broadcastCounts.clear();
+    closedSessions.clear();
   }
 
   return {
     subscribe,
     broadcast,
     getStats,
+    evictSession,
     closeAll,
   };
 }

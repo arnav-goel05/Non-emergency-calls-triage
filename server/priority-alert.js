@@ -91,12 +91,15 @@ export function selectPriorityAlert({
       'Active physical threat reported';
     const cleanEvidence = threatEvidence.replace(/\.$/, '');
     const source = cloneSource(threatField?.source) ?? cloneSource(fields.incident?.source) ?? { editId: 'threat' };
+    const isPriorityPatrolProposal = incident?.proposedAction?.type === 'priority-patrol';
 
     return {
       severity: 'critical',
       code: 'ongoing-threat',
-      title: 'Ongoing threat',
-      detail: `${cleanEvidence}. No unit dispatched yet — verify location and approve urgent SPF dispatch.`,
+      title: isPriorityPatrolProposal ? 'Active incident in progress' : 'Ongoing threat',
+      detail: isPriorityPatrolProposal
+        ? `${cleanEvidence}. No unit dispatched yet — verify location and approve SPF dispatch.`
+        : `${cleanEvidence}. No unit dispatched yet — verify location and approve urgent SPF dispatch.`,
       source,
     };
   }

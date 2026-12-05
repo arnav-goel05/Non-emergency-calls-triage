@@ -57,13 +57,16 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-function readBearerToken(req, url) {
+function readBearerToken(req, url, { allowQueryToken = false } = {}) {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
   }
-  const queryToken = url.searchParams.get('token');
-  return queryToken ? queryToken.trim() : '';
+  if (allowQueryToken && url) {
+    const queryToken = url.searchParams.get('token');
+    return queryToken ? queryToken.trim() : '';
+  }
+  return '';
 }
 
 async function readJsonBody(req, maxBytes = 64 * 1024) {
@@ -151,8 +154,8 @@ export function createAtlasServer(options = {}) {
     toolResponseBatchMs: options.toolResponseBatchMs,
   });
 
-  function requireAuth(req, url, sessionId, { operatorOnly = false } = {}) {
-    const token = readBearerToken(req, url);
+  function requireAuth(req, url, sessionId, { operatorOnly = false, allowQueryToken = false } = {}) {
+    const token = readBearerToken(req, url, { allowQueryToken });
     const auth = sessions.authenticate(sessionId, token);
     if (!auth.ok) return auth;
     if (operatorOnly && auth.role !== 'operator') {
@@ -164,7 +167,13 @@ export function createAtlasServer(options = {}) {
   async function handleRequest(req, res) {
     const startedAt = Date.now();
     const method = req.method || 'GET';
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    let url;
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      sendJson(res, 400, { error: 'Malformed request URL or Host header.' });
+      return;
+    }
     const pathname = url.pathname;
     let trackedSessionId = null;
     let isSse = false;
@@ -177,6 +186,7 @@ export function createAtlasServer(options = {}) {
     res.on('finish', () => {
       if (isSse) return;
       if (!pathname.startsWith('/api/')) return;
+      if (method === 'GET' && sessionMatch?.[2] === 'diagnostics') return;
       observability.emit({
         sessionId: trackedSessionId,
         category: 'http',
@@ -250,7 +260,7 @@ export function createAtlasServer(options = {}) {
         }
 
         if (subroute === 'events' && method === 'GET') {
-          const auth = requireAuth(req, url, sessionId);
+          const auth = requireAuth(req, url, sessionId, { allowQueryToken: true });
           if (!auth.ok) {
             sendJson(res, auth.status, { error: auth.error });
             return;
@@ -570,7 +580,13 @@ export function createAtlasServer(options = {}) {
   }
 
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res);
+    handleRequest(req, res).catch(() => {
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: 'Internal server error.' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
   });
   voiceProxy.attach(server);
 
