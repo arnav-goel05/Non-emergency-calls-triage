@@ -1,4 +1,5 @@
 import { createEvidenceLedger } from './spf-evidence.js';
+import { callerAssertions } from './spf-caller-text.js';
 import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
 import {
   applyLostPropertyProposal, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
@@ -18,7 +19,7 @@ const neighbourPrompt = { id: 'neighbour-intake', kind: 'question', text: 'Could
 const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
 const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|password|(?:bank |card |account )number|login)\b/i;
 const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
-const amountCue = /(?:\bsgd\s*|s?\$\s*)[\d,.]+|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:singapore )?dollars?\b|\b[\d,.]+ sgd\b/gi;
+const amountCue = /(?:\bsgd\s*|s?\$\s*)\d(?:[\d,.]*\d)?|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:singapore )?dollars?\b|\b[\d,.]+ sgd\b/gi;
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|(?:uh+|um+|hm+|huh|mhm|inaudible|unintelligible))[,?.!\s]*)+$/i;
 const briefReply = /^(?:y(?:es|eah|ep)|no(?:pe)?|ok(?:ay)?|right|correct|thanks|thank you|that's (?:right|correct)|i confirm)[.!\s]*$/i;
@@ -26,6 +27,11 @@ const scamValues = {
   [SCAM_FIELDS.transferStatus]: ['not_transferred', 'transferred'],
   [SCAM_FIELDS.accountCompromised]: ['not_compromised', 'compromised'],
 };
+const scamAnswers = {
+  'scam-check-transfer': SCAM_FIELDS.transferStatus,
+  'scam-check-account': SCAM_FIELDS.accountCompromised,
+};
+const binaryReply = /^(?:(?<yes>yes)(?:,? i did)?|no(?:,? i did(?: not|n't))?)[.!\s]*$/i;
 const scamLabels = {
   [SCAM_FIELDS.transferStatus]: ['Money transfer', { transferred: 'Transferred', not_transferred: 'No transfer' }],
   [SCAM_FIELDS.transferTiming]: ['Transfer timing'],
@@ -131,6 +137,7 @@ export function createSpfPolicy(call, {
   let awaitingJokeAnswer = false;
   let lastActivity;
   let callerStream;
+  let excerptStarted;
   let projectAfterUtterance = false;
   let urgentRequested = false;
 
@@ -249,6 +256,8 @@ export function createSpfPolicy(call, {
   function processExcerpt() {
     const fragments = orderedFragments();
     pending.clear();
+    const speechStart = excerptStarted;
+    excerptStarted = undefined;
     if (!fragments.length) return;
     const streamId = `caller:excerpt-${++utterance}`;
     for (const fragment of fragments) {
@@ -262,7 +271,8 @@ export function createSpfPolicy(call, {
       return;
     }
     latestOffset = last.offsetMs;
-    const text = current.text.trim().replace(/[’‘]/g, "'");
+    const assertions = callerAssertions(current.text);
+    const text = assertions.trim().replace(/[’‘]/g, "'");
     const evidenceIds = fragments.map(({ eventId }) => eventId);
     const neighbour = neighbourCue.test(text) && !domain;
     if (neighbour && !call.snapshot().intent) call.update({
@@ -281,13 +291,27 @@ export function createSpfPolicy(call, {
     if (!domain && scamCue.test(text)) domain = 'scam';
     if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
 
+    const question = lastCompletedQuestion;
+    // Browser speech-start and application playback share the call clock. The
+    // provider's caption offsets only establish the order of provider speech.
+    const afterQuestion = question && Number.isFinite(question.offsetMs) &&
+      fragments.every(({ eventId, offsetMs }) => !question.pendingIds.has(eventId) && offsetMs >= question.providerBoundary) &&
+      (speechStart === undefined ? fragments[0].offsetMs >= question.offsetMs
+        : speechStart >= question.offsetMs && speechStart !== question.overlappingSpeechStart);
     if (domain === 'scam') {
       const draft = scam.snapshot().reportDraft;
-      // Short approval belongs only to a caller-reviewed, already-audible draft.
-      if (draft && scam.confirmDraft({ revision: draft.revision, evidence: current.evidence() })) {
+      const response = binaryReply.exec(current.text.trim().replaceAll('’', "'"));
+      const field = scamAnswers[question?.id];
+      if (afterQuestion && field && response && scam.decision()?.id === question.id) {
+        const value = scamValues[field][response.groups.yes ? 1 : 0];
+        ledger.propose({ field, value, evidence: current.evidence() }, () => ({ value }));
+        lastCompletedQuestion = undefined;
+        project();
+      } else if (afterQuestion && draft && question.id === `scam-report-review-${draft.revision}` &&
+          scam.confirmDraft({ revision: draft.revision, evidence: current.evidence(), speechStartMs: speechStart })) {
         project();
       } else if (!briefReply.test(text) && !credentialCue.test(text)) {
-        scamCapture(ledger, current, current.text);
+        scamCapture(ledger, current, assertions);
         project();
       } else if (credentialCue.test(text)) {
         // A credential disclosure can establish compromise. Only the validated
@@ -298,7 +322,7 @@ export function createSpfPolicy(call, {
         project();
       }
     } else if (domain === 'lost') {
-      lostCapture(ledger, current, current.text, lastCompletedQuestion?.route);
+      lostCapture(ledger, current, assertions, afterQuestion ? question.route : undefined);
       project();
     } else if (neighbour) {
       action(neighbourPrompt);
@@ -324,16 +348,22 @@ export function createSpfPolicy(call, {
 
   function onPlayback(event) {
     if (event.id === SPF_RECOVERY_PROMPTS.joke && event.state === 'completed') awaitingJokeAnswer = true;
+    if (event.state === 'started' && Object.values(SPF_RECOVERY_PROMPTS).includes(event.id)) lastCompletedQuestion = undefined;
     const next = spoken.get(event.id);
     if (!next) return;
     if (event.state === 'started') {
+      next.started = true;
+      lastCompletedQuestion = undefined;
       if (next.route) lostPlayback.start(next.id);
       return;
     }
     if (currentSpeech?.id === event.id) currentSpeech = undefined;
     if (event.state === 'completed') {
       next.completed = true;
-      if (next.kind === 'question') lastCompletedQuestion = next;
+      if (next.kind === 'question' && next.started) lastCompletedQuestion = {
+        ...next, offsetMs: event.offsetMs, providerBoundary: latestOffset,
+        pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
+      };
       if (next.route && lostPlayback.finish(next.id) && lostPlayback.getOutcome()) recovery.stopSilence();
       scam.playback(event);
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
@@ -348,6 +378,7 @@ export function createSpfPolicy(call, {
       clock.clearTimeout(captionTimer);
       captionTimer = undefined;
       callerStream = event.offsetMs;
+      excerptStarted ??= event.offsetMs;
       lastActivity = event.offsetMs;
       clock.clearTimeout(transcriptTimer);
     }

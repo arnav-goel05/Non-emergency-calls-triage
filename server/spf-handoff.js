@@ -20,7 +20,10 @@ const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|soun
 const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
 const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|just kidding|just joking)\b/i;
+const retraction = /^(?:(?:i(?:'m| was| am) )?(?:just kidding|just joking)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical))\b/i;
 const reportedSpeech = /\b(?:quoted|quoting|pretend(?:ing)?|rehears(?:e|ing))\b/i;
+const fictionalFrame = /\b(?:(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor)|hypothetically|imagine if|suppose)\b/i;
+const returnToPresent = /^\s*(?:wait\b|in real life\b|i(?:'m| am) serious\b|this is real\b)/i;
 const conditional = /\b(?:if|whether)\b/i;
 const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
 const independentDanger = /^(?:has|got|cannot|can't)\b/i;
@@ -33,39 +36,62 @@ function normalise(value) {
   return value.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 }
 
-function dangerLevel(value) {
-  // Delimit clauses so a correction or a second disclosure can change the assessment.
-  if (nonLiteral.test(value)) return null;
-  const clauses = value.split(/\s+(?:but|however|actually)\s+|[.!?;]+/).map(text => text.trim()).filter(Boolean);
-  for (const text of clauses.reverse()) {
-    if (reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text)) continue;
+function dangerAssertion(value) {
+  // Keep corrections local and prefer the most recent grounded assertion.
+  const clauses = [];
+  let start = 0;
+  let transition = false;
+  for (const boundary of value.matchAll(/\b(?:but|however|actually)\b|[.!?;\n…]+/gi)) {
+    const after = boundary.index + boundary[0].length;
+    const end = /^[.!?;]/.test(boundary[0]) ? after : boundary.index;
+    clauses.push({ start, end, transition });
+    start = after;
+    transition = /^[a-z]/i.test(boundary[0]);
+  }
+  clauses.push({ start, end: value.length, transition });
+  let fictional = false;
+  let assertion = null;
+  for (const clause of clauses) {
+    const original = value.slice(clause.start, clause.end);
+    const text = normalise(original);
+    if (clause.transition || returnToPresent.test(text)) fictional = false;
+    if (retraction.test(text)) {
+      assertion = null;
+      continue;
+    }
+    if (fictionalFrame.test(text)) {
+      fictional = true;
+      continue;
+    }
+    if (fictional || nonLiteral.test(text) || reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text) || text.endsWith('?')) continue;
     const cue = dangerNow.exec(text);
     const beforeCue = cue ? text.slice(0, cue.index) : '';
     const negated = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i.test(beforeCue);
-    if (cue && !negated && !historic.test(text) && !safeAnswer.test(text)) {
-      return uncertainty.test(text) ? 'unclear' : 'urgent';
+    if (cue && (negated || safeAnswer.test(text))) {
+      assertion = null;
+      continue;
     }
-    if (!historic.test(text) && !safeAnswer.test(text) && qualifiedDanger.test(text)) return 'unclear';
+    if (cue && !historic.test(text)) {
+      assertion = {
+        level: uncertainty.test(text) ? 'unclear' : 'urgent',
+        start: clause.start + original.length - original.trimStart().length, end: clause.end,
+        bounded: /(?:[!;]|(?<!\.)\.)$/.test(text),
+        explicit: presentLink.test(beforeCue) || independentDanger.test(cue[0]),
+      };
+    } else if (!historic.test(text) && !safeAnswer.test(text) && qualifiedDanger.test(text)) {
+      assertion ??= { level: 'unclear' };
+    }
   }
-  return null;
+  return assertion;
 }
 
 export function findImmediateDangerClause(value) {
-  const outsideQuotes = omitQuotedSpeech(value);
-  const surrounding = normalise(outsideQuotes);
-  if (nonLiteral.test(surrounding)) return null;
   // Live captions are deltas. A sentence boundary is needed before an
   // irreversible handoff, even when the caller continues the same turn.
-  for (const match of outsideQuotes.matchAll(/[^.!?;…]+(?:[!;]|\.(?!\.))/g)) {
-    const sentence = normalise(match[0]);
-    const cue = dangerNow.exec(sentence);
-    if (cue && (presentLink.test(sentence.slice(0, cue.index)) || independentDanger.test(cue[0])) &&
-        dangerLevel(sentence) === 'urgent') {
-      const start = match.index + match[0].length - match[0].trimStart().length;
-      return { start, end: match.index + match[0].length };
-    }
-  }
-  return null;
+  const assertion = dangerAssertion(omitQuotedSpeech(value));
+  return assertion?.level === 'urgent' && assertion.bounded && assertion.explicit
+    ? { start: assertion.start, end: assertion.end }
+    : null;
 }
 
 function publicTransfer(transfer) {
@@ -212,14 +238,16 @@ export function createSpfHandoff(call, {
 
   function onFragment(fragment) {
     if (!callActive || fragment.speaker !== 'caller' || !fragment.text?.trim() || transfer?.priority === 'urgent' || terminalStates.has(transfer?.status) || transfer?.status === 'connected') return;
-    const text = normalise(omitQuotedSpeech(fragment.text));
+    const outsideQuotes = omitQuotedSpeech(fragment.text);
+    const text = normalise(outsideQuotes);
     const prior = lastFragment;
     if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
-    const priorText = nearby ? normalise(omitQuotedSpeech(prior.text)) : '';
-    const joined = nearby ? normalise(omitQuotedSpeech(prior.text + ' ' + fragment.text)) : text;
-    const ownDanger = dangerLevel(text);
-    const joinedDanger = !ownDanger && nearby && !dangerLevel(priorText) ? dangerLevel(joined) : null;
+    const priorText = nearby ? omitQuotedSpeech(prior.text) : '';
+    const combined = nearby ? omitQuotedSpeech(prior.text + ' ' + fragment.text) : outsideQuotes;
+    const joined = normalise(combined);
+    const ownDanger = dangerAssertion(nearby && !dangerAssertion(priorText) ? combined : outsideQuotes)?.level;
+    const joinedDanger = ownDanger && nearby && !dangerAssertion(outsideQuotes) ? ownDanger : null;
     const currentIds = fragment.evidenceIds ?? [fragment.eventId];
     const joinedIds = [...(prior?.evidenceIds ?? [prior?.eventId]), ...currentIds];
     const ids = joinedDanger ? joinedIds : currentIds;

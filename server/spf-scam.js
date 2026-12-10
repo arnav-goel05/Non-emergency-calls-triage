@@ -1,4 +1,5 @@
 import { latestCallerStream } from './spf-evidence.js';
+import { callerAssertionEvidence } from './spf-caller-text.js';
 
 export const SCAM_FIELDS = Object.freeze({
   transferStatus: 'transferStatus',
@@ -27,6 +28,7 @@ const reportSources = Object.freeze([SCAM_SOURCES.report, SCAM_SOURCES.reportDet
 const normalise = text => text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 const transfer = /\b(?:transferred|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money|(?:s?\$|sgd ?)?\d|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
 const noTransfer = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:actually\s+|yet\s+)?(?:transfer(?:red)?|send|sent|pay|paid|lose|lost|make (?:a |the )?(?:transfer|payment))|no (?:money|payment|transfer)(?: was)? (?:sent|made|lost)|(?:transfer|payment) (?:did(?: not|n't) go through|failed))\b/;
+const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
 const compromised = /\b(?:account (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/;
 const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|account (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/;
 const timeWords = 'a few|a couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half an|an|a|\\d{1,3}';
@@ -42,28 +44,33 @@ const negatedDetail = /\b(?:not|rather than|instead of)\s+(?=(?:sgd\b|s?\$|\d|to
 
 const includesPhrase = (text, phrase) => new RegExp(`(?:^|[^a-z0-9])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`).test(text);
 
-export function validateScamFact({ field, value, text, context, uncertain = false }) {
+export function validateScamFact({ field, value, text, context, contextRanges, uncertain = false }) {
   if (typeof value !== 'string' || typeof text !== 'string' || !text.trim()) return null;
-  const captured = normalise(text);
-  const utterance = (typeof context === 'string' ? context : text).split('\n').map(normalise).join('\n');
+  const { exact, conversation } = callerAssertionEvidence({ text, context, contextRanges });
+  const captured = normalise(exact);
+  const utterance = conversation.split('\n').map(normalise).join('\n');
   const candidate = normalise(value);
   const clauses = splitClauses(utterance);
   const flags = clause => ({ uncertain: uncertain || uncertainWords.test(clause) });
   const selectedClause = pattern => clauses.findLast(clause => pattern.test(clause));
-  const corrected = utterance.split(correctionPhrase).at(-1).split(negatedDetail)[0];
+  const transferAssertion = clause => !otherTransfer.test(clause) && (
+    noTransfer.test(clause) ? 'not_transferred' : transfer.test(clause) ? 'transferred' : null
+  );
+  const transferClause = clauses.findLast(transferAssertion);
+  const correctionParts = utterance.split(correctionPhrase);
+  const corrected = correctionParts.at(-1).split(negatedDetail)[0];
   const supportedDetail = (pattern) => (
     pattern.test(candidate) && includesPhrase(captured, candidate) &&
-    !noTransfer.test(utterance) &&
-    splitClauses(corrected).findLast(clause => includesPhrase(clause, candidate))
+    transferAssertion(transferClause ?? '') !== 'not_transferred' &&
+    splitClauses(corrected).findLast(clause => includesPhrase(clause, candidate) &&
+      (transferAssertion(clause) === 'transferred' || /\b(?:the (?:amount|transfer|payment) (?:was|went through)|it was)\b/.test(clause) ||
+        correctionParts.length > 1 && transferAssertion(transferClause ?? '') === 'transferred'))
   );
 
   switch (field) {
     case SCAM_FIELDS.transferStatus:
-      if (candidate === 'transferred' && transfer.test(captured) && !noTransfer.test(utterance)) {
-        return { value: candidate, ...flags(selectedClause(transfer)) };
-      }
-      if (candidate === 'not_transferred' && noTransfer.test(captured)) {
-        return { value: candidate, ...flags(selectedClause(noTransfer)) };
+      if (transferClause && transferAssertion(transferClause) === candidate && splitClauses(captured).some(clause => transferAssertion(clause) === candidate)) {
+        return { value: candidate, ...flags(transferClause) };
       }
       return null;
     case SCAM_FIELDS.accountCompromised:
@@ -100,7 +107,7 @@ function evidenceFrom(...facts) {
   return [...unique.values()];
 }
 
-function resolveReply(ledger, evidence, review) {
+function resolveReply(ledger, evidence, review, speechStartMs) {
   const resolved = ledger.resolveEvidence(evidence);
   const latest = latestCallerStream(ledger.snapshot().fragments);
   if (!resolved || resolved.hasGap || !latest || resolved.evidence.length !== latest.length) return null;
@@ -108,7 +115,7 @@ function resolveReply(ledger, evidence, review) {
     const span = resolved.evidence[index];
     return span.eventId === fragment.eventId && span.start === 0 && span.end === fragment.text.length &&
       !review.priorEventIds.has(fragment.eventId) &&
-      (!Number.isFinite(review.offsetMs) || fragment.offsetMs >= review.offsetMs);
+      (!Number.isFinite(review.offsetMs) || (speechStartMs ?? fragment.offsetMs) >= review.offsetMs);
   });
   return complete ? resolved : null;
 }
@@ -236,10 +243,10 @@ export function createScamIntake(ledger) {
     return true;
   }
 
-  function confirmDraft({ revision, evidence }) {
+  function confirmDraft({ revision, evidence, speechStartMs }) {
     refresh();
     if (!draft || !review || review.rejected || readyEvidence || revision !== draftRevision) return false;
-    const reply = resolveReply(ledger, evidence, review);
+    const reply = resolveReply(ledger, evidence, review, speechStartMs);
     if (!reply) return false;
     const response = replyText(reply.text);
     if (rejectedReply.test(response)) {

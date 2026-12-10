@@ -2,7 +2,7 @@ import {
   findMrtLines, findMrtOperators, getMrtLine, getMrtOperator,
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
 } from './spf-mrt-directory.js';
-import { omitQuotedSpeech } from './spf-caller-text.js';
+import { callerAssertionEvidence } from './spf-caller-text.js';
 
 export const LOST_PROPERTY_RULE_VERSION = 'spf-mrt-lost-property-v1';
 export const LOST_PROPERTY_FIELDS = Object.freeze({
@@ -69,7 +69,7 @@ function validateDirectoryFact({ text, context, value }, discover) {
 }
 
 function latestTheftAssertion(text) {
-  const sentences = omitQuotedSpeech(text).match(/[^.!?;\n]+[.!?;\n]?/g) ?? [];
+  const sentences = text.match(/[^.!?;\n]+[.!?;\n]?/g) ?? [];
   const clauses = sentences.filter(sentence => !sentence.endsWith('?')).flatMap(sentence =>
     sentence.split(/\b(?:but|however|actually|instead)\b/i));
   for (const clause of clauses.reverse()) {
@@ -89,10 +89,11 @@ function latestTheftAssertion(text) {
   return null;
 }
 
-function validateProposal({ field, value, text, context }, questionRoute) {
+function validateProposal({ field, value, text, context, contextRanges }, questionRoute) {
   if (typeof value !== 'string' || !value.trim() || value.length > 180) return null;
-  const exact = text.replace(/[’]/g, "'");
-  const conversation = context.replace(/[’]/g, "'");
+  const assertions = callerAssertionEvidence({ text, context, contextRanges });
+  const exact = assertions.exact.replace(/[’]/g, "'");
+  const conversation = assertions.conversation.replace(/[’]/g, "'");
   const clean = normalized(value);
   switch (field) {
     case LOST_PROPERTY_FIELDS.intent:

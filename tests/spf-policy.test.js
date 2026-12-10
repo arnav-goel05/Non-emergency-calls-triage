@@ -181,3 +181,150 @@ test('late word-by-word MRT denial supports operator guidance and a later Downto
   assert.equal(sbs.evidence.find(({ eventId }) => eventId === correction).text, 'Downtown Line');
   assert.deepEqual(run.speech.map(({ route }) => route), ['clarify-theft', 'smrt', 'sbs-transit']);
 });
+
+test('only a complete new answer to the audibly finished scam question establishes a transfer', () => {
+  const run = fixture();
+  run.fragment('Is this a scam?');
+  run.advance(850);
+  const check = 'scam-check-transfer';
+  assert.equal(run.speech.at(-1).id, check);
+  run.playback(check, 'started');
+  run.media('speech_started');
+  run.advance(900);
+  run.playback(check, 'completed');
+  run.fragment('Yes.', 910);
+  run.media('speech_ended');
+  run.advance(1_750);
+  assert.deepEqual(run.speech.map(({ id }) => id), [check]);
+
+  run.fragment('Okay.');
+  run.advance(2_600);
+  run.media('speech_started');
+  run.fragment('Yes,');
+  run.fragment(' but I’m not sure.');
+  run.media('speech_ended');
+  run.advance(3_450);
+  assert.deepEqual(run.speech.map(({ id }) => id), [check]);
+
+  const answer = run.fragment('Yes.');
+  run.advance(4_300);
+  assert.deepEqual(run.speech.map(({ id }) => id), [check, 'scam-bank-first']);
+  assert.deepEqual(run.state.details.map(({ label, value }) => [label, value]), [['Money transfer', 'Transferred']]);
+  assert.equal(run.state.details[0].evidence[0].eventId, answer);
+  assert.equal(run.state.details[0].evidence[0].text, 'Yes.');
+  assert.notEqual(run.state.outcome?.status, 'draft-ready');
+});
+
+test('a completed caller No advances scam intake and the next relevant Yes establishes account compromise', () => {
+  const run = fixture();
+  run.fragment('I clicked a scam link.');
+  run.advance(850);
+  run.playback('scam-check-transfer', 'started');
+  run.playback('scam-check-transfer', 'completed');
+  run.fragment('No.');
+  run.advance(1_700);
+  assert.equal(run.speech.at(-1).id, 'scam-check-account');
+  run.playback('scam-check-account', 'started');
+  run.playback('scam-check-account', 'completed');
+  run.fragment('Yes, I did.');
+  run.advance(2_550);
+  assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  assert.deepEqual(run.state.details.map(({ label, value }) => [label, value]), [
+    ['Money transfer', 'No transfer'], ['Banking access', 'Reported compromise'],
+  ]);
+});
+
+test('a report readback accepts a fresh browser turn with a different provider caption clock', () => {
+  const run = fixture();
+  run.fragment('I was scammed. I transferred $480 today.', 0);
+  run.advance(850);
+  run.playback('scam-bank-first', 'started');
+  run.advance(4_000);
+  run.playback('scam-bank-first', 'completed');
+  run.fragment('Correction, it was $485.', 150);
+  run.advance(4_850);
+  const draft = run.speech.at(-1);
+  assert.match(draft.text, /\$485 today/);
+  run.playback(draft.id, 'started');
+  run.advance(8_000);
+  run.media('speech_started');
+  run.advance(8_050);
+  run.playback(draft.id, 'completed');
+  run.fragment('Yes, that summary is accurate.', 500);
+  run.media('speech_ended');
+  run.advance(8_900);
+  assert.notEqual(run.state.outcome.status, 'draft-ready');
+
+  run.media('speech_started');
+  run.fragment('Yes, that summary', 505);
+  run.fragment(' is accurate.', 510);
+  run.media('speech_ended');
+  run.advance(9_750);
+  assert.equal(run.state.outcome.status, 'draft-ready');
+});
+
+test('a new, immediate danger assertion takes precedence over an earlier joke', () => {
+  const run = fixture();
+  run.media('speech_started');
+  run.fragment('Just kidding.');
+  const danger = run.fragment(' Wait, he’s kicking my door right now.');
+  assert.equal(run.state.handoff?.priority, 'urgent');
+  assert.deepEqual(run.state.handoff.evidenceIds, [danger]);
+  assert.deepEqual(run.speech.map(({ id }) => id), ['handoff-notice']);
+});
+
+test('already-captioned retractions and fictional narration do not trigger a danger alert', () => {
+  for (const text of [
+    'He has a knife. Just kidding.',
+    'He is attacking me. Actually, he isn’t attacking me.',
+    'I am watching a movie. He is kicking my door right now.',
+  ]) {
+    const run = fixture();
+    run.fragment(text);
+    run.advance(850);
+    assert.equal(run.state.handoff, undefined);
+  }
+});
+
+test('quoted training examples do not establish scam transfer facts or an MRT line', () => {
+  const scam = fixture();
+  scam.fragment('Is this a scam? The training video says "I transferred ');
+  scam.fragment('$480 today."');
+  scam.advance(850);
+  assert.deepEqual(scam.state.details, []);
+  assert.deepEqual(scam.speech.map(({ id }) => id), ['scam-check-transfer']);
+
+  const lost = fixture();
+  lost.fragment('I lost my bag on an MRT train. I don’t think someone stole it. The training video said “Down');
+  lost.fragment('town Line.”');
+  lost.advance(850);
+  assert.equal(lost.speech.at(-1).route, 'clarify-operator');
+  assert.equal(lost.state.details.find(({ label }) => label === 'Reason to suspect theft').value, 'No');
+  assert.equal(lost.state.details.find(({ label }) => label === 'MRT line'), undefined);
+
+  const callerLine = lost.fragment('I was on the Down');
+  const callerLineEnd = lost.fragment('town Line. The training video also said “Downtown Line.”');
+  lost.advance(1_700);
+  const line = lost.state.details.find(({ label }) => label === 'MRT line');
+  assert.equal(lost.speech.at(-1).route, 'sbs-transit');
+  assert.deepEqual(line.evidence.map(({ eventId, text }) => [eventId, text]), [
+    [callerLine, 'Down'], [callerLineEnd, 'town Line'],
+  ]);
+});
+
+test('only asserted transfer details become report evidence', () => {
+  const run = fixture();
+  run.fragment('I was scammed. I transferred the money yesterday. The training video says “I transferred $480 today.”');
+  run.advance(850);
+  assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  assert.equal(run.state.details.find(({ label }) => label === 'Transfer amount'), undefined);
+  const timing = run.state.details.find(({ label }) => label === 'Transfer timing');
+  assert.equal(timing.value, 'yesterday');
+  assert.equal(timing.evidence[0].text, 'yesterday');
+
+  const harmless = fixture();
+  harmless.fragment('I received a scam text today. I didn’t transfer any money.');
+  harmless.advance(850);
+  assert.equal(harmless.speech.at(-1).id, 'scam-check-account');
+  assert.deepEqual(harmless.state.details.map(({ label, value }) => [label, value]), [['Money transfer', 'No transfer']]);
+});

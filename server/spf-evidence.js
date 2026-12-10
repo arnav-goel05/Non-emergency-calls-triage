@@ -109,10 +109,24 @@ export function createEvidenceLedger() {
       const previous = entries[index - 1];
       return `${previous && previous.streamId !== entry.streamId ? '\n' : ''}${entry.text}`;
     }).join('');
+    let context = '';
+    let previousStream;
+    const contextRanges = [];
+    for (const fragment of contextFragments) {
+      if (fragment.gap) continue;
+      if (previousStream && previousStream !== fragment.streamId) context += '\n';
+      const span = offsets.get(fragment.eventId);
+      if (span) contextRanges.push({
+        start: context.length + span.start, end: context.length + span.end, streamId: fragment.streamId,
+      });
+      context += fragment.text;
+      previousStream = fragment.streamId;
+    }
     return {
       evidence: Object.freeze(evidence),
       text: join(evidence),
-      context: join(contextFragments.filter((fragment) => !fragment.gap)),
+      context,
+      contextRanges,
       hasGap: contextFragments.some((fragment) => fragment.gap),
     };
   }
