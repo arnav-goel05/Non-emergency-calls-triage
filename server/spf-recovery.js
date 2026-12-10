@@ -1,0 +1,273 @@
+export const SPF_RECOVERY_PROMPTS = Object.freeze({
+  silence: 'recovery-silence-check',
+  repeat: 'recovery-repeat-request',
+  joke: 'recovery-assistance-check',
+});
+
+const promptTexts = Object.freeze({
+  silence: 'Are you still there? Please tell me if you need help.',
+  repeat: 'I could not make that out. Could you say it once more?',
+  joke: 'Do you need help with anything?',
+});
+
+const systemClock = { setTimeout, clearTimeout };
+const terminalOutcomes = {
+  no_response: { status: 'unresolved', label: 'No response · unresolved' },
+  no_assistance_requested: { status: 'resolved', label: 'No assistance requested' },
+};
+
+function waitDuration(value, fallback) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+function explicitDecline(text) {
+  const words = text.toLowerCase().replaceAll('’', "'").replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(?:no|no thank(?:s| you)|nothing|nothing else|no help needed|no assistance needed)$/.test(words) ||
+    /^(?:no )?i (?:do not|don't) need (?:any )?(?:help|assistance|anything)(?: thank(?:s| you))?$/.test(words);
+}
+
+export function createSpfRecovery({
+  call,
+  handoff,
+  clock = systemClock,
+  firstWaitMs = 8_000,
+  secondWaitMs = 10_000,
+  initialPromptId = 'demo-disclosure',
+}) {
+  const waits = {
+    initial: waitDuration(firstWaitMs, 8_000),
+    check: waitDuration(secondWaitMs, 10_000),
+  };
+  const playing = new Set();
+  const settledPlayback = new Set();
+  const requestedPrompts = new Set();
+  const callerFragments = new Map();
+  let lastFragment;
+  let callerSpeech;
+  let missingTranscript;
+  let mediaHealthy = false;
+  let muted = false;
+  let active = false;
+  let timer;
+  let waitPhase;
+  let pendingPrompt;
+  let replyToRepeat;
+  let replyToJoke;
+  let closed = false;
+  let silenceStopped = false;
+  let lastAudibleEnd = -1;
+  let lastAssessmentFragment;
+
+  function cancelWaiting(reason) {
+    if (!timer) return;
+    clock.clearTimeout(timer.handle);
+    call.diagnostic(`policy.silence_timer_cancelled.${reason}`, { id: timer.phase });
+    timer = undefined;
+  }
+
+  function stopSilence(reason = 'resolved') {
+    silenceStopped = true;
+    waitPhase = undefined;
+    cancelWaiting(reason === 'handoff' ? 'handoff' : 'resolved');
+  }
+
+  function handedOff() {
+    return handoff?.hasUrgency?.() || handoff?.ownsConversation?.();
+  }
+
+  function canWait() {
+    return active && mediaHealthy && !muted && !callerSpeech && !missingTranscript &&
+      !pendingPrompt && !playing.size && !closed && !silenceStopped && !handedOff();
+  }
+
+  function finish(code, evidenceId) {
+    if (closed || handedOff()) return false;
+    closed = true;
+    cancelWaiting('completed');
+    call.diagnostic(`policy.recovery_outcome.${code}`, { eventId: evidenceId });
+    const outcome = { ...terminalOutcomes[code], code };
+    if (evidenceId) outcome.evidenceIds = [evidenceId];
+    call.update({ outcome });
+    return call.end(code);
+  }
+
+  function prompt(kind, evidenceId) {
+    const id = SPF_RECOVERY_PROMPTS[kind];
+    requestedPrompts.add(kind);
+    pendingPrompt = kind;
+    call.diagnostic(`policy.recovery_prompt.${kind}`, { id, eventId: evidenceId });
+    if (call.speak({ id, text: promptTexts[kind] }) === false) {
+      pendingPrompt = undefined;
+      call.diagnostic('policy.recovery_prompt_unavailable', { id });
+    }
+  }
+
+  function startWaiting() {
+    if (!waitPhase || timer || !canWait()) return;
+    const phase = waitPhase;
+    const durationMs = waits[phase];
+    const waiting = { phase, handle: undefined };
+    timer = waiting;
+    call.diagnostic('policy.silence_timer_started', { id: phase, durationMs });
+    waiting.handle = clock.setTimeout(() => {
+      // A microphone event already queued at the deadline can still cancel the wait.
+      waiting.handle = clock.setTimeout(() => {
+        if (timer !== waiting) return;
+        timer = undefined;
+        if (!canWait()) return;
+        waitPhase = undefined;
+        call.diagnostic('policy.silence_timer_expired', { id: phase, durationMs });
+        if (phase === 'initial') prompt('silence');
+        else finish('no_response');
+      }, 0);
+      waiting.handle?.unref?.();
+    }, durationMs);
+    waiting.handle?.unref?.();
+  }
+
+  function onPlayback(event) {
+    const { state, id } = event;
+    if (!id || settledPlayback.has(id)) return;
+    if (state === 'started') {
+      playing.add(id);
+      cancelWaiting('playback');
+      return;
+    }
+    if (state !== 'completed' && state !== 'interrupted' && state !== 'stalled') return;
+    const started = playing.delete(id);
+    settledPlayback.add(id);
+    const initial = id === initialPromptId || event.purpose === 'initial';
+    const kind = pendingPrompt && id === SPF_RECOVERY_PROMPTS[pendingPrompt] ? pendingPrompt : undefined;
+    if (kind) pendingPrompt = undefined;
+    if (state === 'completed' && started) {
+      lastAudibleEnd = event.offsetMs ?? lastAudibleEnd;
+      if (initial && !waitPhase) waitPhase = 'initial';
+      if (kind === 'silence') waitPhase = 'check';
+      const replyBoundary = { afterMs: lastAudibleEnd, afterFragment: lastFragment?.eventId, afterActivity: missingTranscript };
+      if (kind === 'repeat') replyToRepeat = replyBoundary;
+      if (kind === 'joke') replyToJoke = replyBoundary;
+    }
+    startWaiting();
+  }
+
+  function onMedia({ state, reason, muted: isMuted, offsetMs }) {
+    if (typeof isMuted === 'boolean') muted = isMuted;
+    if (state === 'connected' || state === 'recovered') mediaHealthy = true;
+    if (state === 'disconnected' || state === 'stalled') {
+      mediaHealthy = false;
+      callerSpeech = undefined;
+      cancelWaiting(state);
+    }
+    if (state === 'muted' || muted) {
+      muted = true;
+      callerSpeech = undefined;
+      cancelWaiting('muted');
+    }
+    if (state === 'unmuted') muted = false;
+    if (state === 'speech_started' && mediaHealthy && !muted && !callerSpeech && reason !== 'echo') {
+      const captured = Boolean(lastFragment && reachesActivity(lastFragment, { offsetMs }));
+      callerSpeech = { offsetMs, duringPlayback: playing.size > 0, captured };
+      cancelWaiting('speech');
+    }
+    if (state === 'speech_ended' && callerSpeech) {
+      // An isolated level spike wholly inside playback can be speaker leakage.
+      if (!callerSpeech.captured && (!callerSpeech.duringPlayback || !playing.size)) {
+        missingTranscript = { offsetMs: callerSpeech.offsetMs, observedSpeech: true };
+        call.diagnostic('policy.caller_transcript_pending');
+      }
+      callerSpeech = undefined;
+    }
+    if (state === 'transcript_gap' || state === 'transcript-gap') {
+      missingTranscript ??= { offsetMs, observedSpeech: false };
+      cancelWaiting('transcript_gap');
+      call.diagnostic('policy.caller_transcript_missing');
+    }
+    startWaiting();
+  }
+
+  function reachesActivity(event, speech) {
+    const end = event.endMs ?? event.offsetMs;
+    return !Number.isFinite(end) || !Number.isFinite(speech.offsetMs) || end >= speech.offsetMs;
+  }
+
+  function onFragment(event) {
+    if (event.speaker !== 'caller' || !event.eventId || !event.text?.trim() || callerFragments.has(event.eventId)) return;
+    callerFragments.set(event.eventId, event);
+    if (!lastFragment || (event.offsetMs ?? 0) >= (lastFragment.offsetMs ?? 0)) lastFragment = event;
+    if (callerSpeech && reachesActivity(event, callerSpeech)) callerSpeech.captured = true;
+    if (missingTranscript && reachesActivity(event, missingTranscript)) missingTranscript = undefined;
+    // A caption for earlier speech does not change a wait that began after it.
+    if (!reachesActivity(event, { offsetMs: lastAudibleEnd })) return;
+    cancelWaiting('caption');
+    startWaiting();
+  }
+
+  function assess({ intent, evidenceIds = [], offsetMs } = {}) {
+    if (!active || !mediaHealthy || muted || closed || handedOff() || callerSpeech || pendingPrompt || playing.size) return false;
+    if (!['unclear_speech', 'apparent_joke', 'no_assistance'].includes(intent) || !Array.isArray(evidenceIds)) return false;
+    const evidence = [...new Set(evidenceIds)].map(id => callerFragments.get(id));
+    if (evidence.some(item => !item) || (evidence.length && !evidence.includes(lastFragment))) return false;
+    const acousticOnly = !evidence.length && intent === 'unclear_speech' && missingTranscript?.observedSpeech;
+    if (!evidence.length && !acousticOnly) return false;
+    const latestId = evidence.length ? lastFragment.eventId : undefined;
+    const attempt = latestId ?? missingTranscript;
+    const latestOffset = evidence.length ? lastFragment.offsetMs : missingTranscript.offsetMs;
+    if (attempt === lastAssessmentFragment || (Number.isFinite(offsetMs) && latestOffset > offsetMs)) return false;
+    const afterPrompt = reply => reply && (latestOffset ?? -1) >= reply.afterMs &&
+      (latestId ? latestId !== reply.afterFragment : missingTranscript !== reply.afterActivity);
+
+    if (intent === 'no_assistance') {
+      if (!afterPrompt(replyToJoke) || missingTranscript) return false;
+      if (evidence.some(item => (item.offsetMs ?? -1) < replyToJoke.afterMs)) return false;
+      const confirmation = evidence.sort((first, second) => first.sequence - second.sequence).map(item => item.text).join('');
+      return explicitDecline(confirmation) && finish('no_assistance_requested', latestId);
+    }
+
+    if (intent === 'apparent_joke') {
+      if (requestedPrompts.has('joke')) return false;
+      lastAssessmentFragment = attempt;
+      cancelWaiting('assessment');
+      prompt('joke', latestId);
+      return true;
+    }
+
+    if (afterPrompt(replyToRepeat)) {
+      lastAssessmentFragment = attempt;
+      stopSilence('handoff');
+      call.diagnostic('policy.recovery_handoff.unclear_speech', { eventId: latestId });
+      handoff?.request({ priority: 'ordinary', reason: 'Atlas could not understand the caller after asking them to repeat', evidenceIds });
+      return true;
+    }
+    if (requestedPrompts.has('repeat')) return false;
+    lastAssessmentFragment = attempt;
+    cancelWaiting('assessment');
+    prompt('repeat', latestId);
+    return true;
+  }
+
+  function close() {
+    closed = true;
+    cancelWaiting('call_ended');
+  }
+
+  function onEvent(event) {
+    if (closed) return false;
+    if (handedOff()) stopSilence('handoff');
+    switch (event.type) {
+      case 'call':
+        active = event.state === 'active';
+        if (event.state === 'review' || event.state === 'reset') close();
+        else startWaiting();
+        return false;
+      case 'playback': onPlayback(event); return false;
+      case 'media': onMedia(event); return false;
+      case 'fragment': onFragment(event); return false;
+      case 'assessment': return assess(event);
+      case 'delegation':
+        return !event.signal?.aborted && assess(event.input ?? {});
+      default: return false;
+    }
+  }
+
+  return { onEvent, assess, stopSilence, close };
+}
