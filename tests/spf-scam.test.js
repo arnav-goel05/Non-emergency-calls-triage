@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createScamIntake, SCAM_FIELDS, SCAM_SOURCES, validateScamFact } from '../server/spf-scam.js';
+
+function scenario() {
+  const fragments = [];
+  const fields = new Map();
+  let revision = 0;
+  let routingRevision = 0;
+  const ledger = {
+    get: field => fields.get(field) ?? null,
+    snapshot: () => ({ fragments: [...fragments], revision, routingRevision }),
+  };
+
+  function hear(text, offsetMs, speaker = 'caller') {
+    const fragment = { eventId: `f-${fragments.length + 1}`, text, speaker, offsetMs, streamId: speaker };
+    fragments.push(fragment);
+    return [{ eventId: fragment.eventId, start: 0, end: text.length }];
+  }
+
+  function capture(field, value, evidence, options = {}) {
+    const [span] = evidence;
+    const fragment = fragments.find(item => item.eventId === span.eventId);
+    if (fragment?.speaker !== 'caller') return false;
+    const text = fragment.text.slice(span.start, span.end);
+    const captured = validateScamFact({ field, value, text, context: fragment.text, ...options });
+    if (!captured) return false;
+    revision += 1;
+    if (captured.affectsRouting !== false) routingRevision += 1;
+    fields.set(field, {
+      field, value: captured.value, status: captured.uncertain ? 'uncertain' : 'confirmed',
+      evidence: [{ ...span, text, offsetMs: fragment.offsetMs, streamId: fragment.streamId }], revision, routingRevision,
+    });
+    return true;
+  }
+
+  function discloseTransfer() {
+    const evidence = hear('I paid a scammer 600 dollars through a bank transfer ten minutes ago.', 100);
+    assert.ok(capture(SCAM_FIELDS.transferStatus, 'transferred', evidence));
+    assert.ok(capture(SCAM_FIELDS.transferTiming, 'ten minutes ago', evidence));
+    assert.ok(capture(SCAM_FIELDS.transferAmount, '600 dollars', evidence));
+    return evidence;
+  }
+
+  return { scam: createScamIntake(ledger), hear, capture, discloseTransfer };
+}
+
+test('bank guidance has the first stable speech ID until playback completes', () => {
+  const { scam, hear, capture } = scenario();
+  const evidence = hear('I transferred money five minutes ago.', 50);
+  assert.ok(capture(SCAM_FIELDS.transferStatus, 'transferred', evidence));
+  const bank = scam.decision();
+  assert.match(bank.text, /^Call your bank immediately\b.*loss\.$/);
+  assert.equal(bank.sources[0], SCAM_SOURCES.response);
+  assert.equal(bank.sources[1], SCAM_SOURCES.bank);
+  assert.equal(bank.evidence[0].eventId, evidence[0].eventId);
+  assert.equal(scam.snapshot().reportDraft, null);
+
+  assert.ok(capture(SCAM_FIELDS.transferTiming, 'five minutes ago', evidence));
+  assert.equal(scam.playback({ id: bank.id, state: 'started' }), false);
+  assert.equal(scam.playback({ id: 'scam-report-review-1', state: 'completed' }), false);
+  assert.equal(scam.decision().id, bank.id);
+  assert.equal(scam.decision().text, bank.text);
+  assert.equal(scam.playback({ id: bank.id, state: 'interrupted' }), false);
+  assert.equal(scam.decision().id, bank.id);
+  assert.equal(scam.playback({ id: bank.id, state: 'completed' }), true);
+  assert.equal(scam.playback({ id: bank.id, state: 'completed' }), false);
+
+  const followUp = scam.decision();
+  assert.match(followUp.text, /five minutes ago/);
+  assert.equal(followUp.sources[0], SCAM_SOURCES.report);
+  assert.equal(followUp.sources[1], SCAM_SOURCES.reportDetails);
+  assert.equal(scam.decision().id, followUp.id);
+  assert.equal(scam.snapshot().bank.status, 'advice-delivered');
+});
+
+test('a caller correction invalidates the old draft, and only a new reviewed revision can become ready', () => {
+  const { scam, hear, capture, discloseTransfer } = scenario();
+  const transfer = discloseTransfer();
+  assert.equal(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 250 }), true);
+  const firstDraft = scam.decision();
+  assert.match(firstDraft.text, /600 dollars ten minutes ago/);
+  const early = hear('Yes.', 290);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: early }), false);
+  assert.equal(scam.playback({ id: firstDraft.id, state: 'completed', offsetMs: 400 }), true);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: early }), false);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: hear('Yes.', 310) }), false);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: hear('Yes.', 410, 'assistant') }), false);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: hear('Yes, but the amount is wrong.', 420) }), false);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: hear('No, that is wrong.', 430) }), true);
+  assert.equal(scam.snapshot().reportDraft.status, 'needs-correction');
+  assert.match(scam.decision().text, /What should I correct/);
+
+  const correction = hear('Actually, the transfer was 160 dollars.', 500);
+  assert.ok(capture(SCAM_FIELDS.transferAmount, '160 dollars', correction));
+  const secondDraft = scam.decision();
+  assert.notEqual(secondDraft.id, firstDraft.id);
+  assert.match(secondDraft.text, /160 dollars/);
+  assert.deepEqual(secondDraft.evidence.map(span => span.eventId), [transfer[0].eventId, correction[0].eventId]);
+  assert.equal(scam.playback({ id: firstDraft.id, state: 'completed', offsetMs: 510 }), false);
+  assert.equal(scam.snapshot().reportDraft.status, 'awaiting-review');
+  assert.equal(scam.playback({ id: secondDraft.id, state: 'completed', offsetMs: 600 }), true);
+  assert.equal(scam.snapshot().reportDraft.status, 'awaiting-confirmation');
+  const approval = hear("Yes, that's correct.", 670);
+  assert.equal(scam.confirmDraft({ revision: firstDraft.revision, evidence: approval }), false);
+  assert.equal(scam.confirmDraft({ revision: secondDraft.revision, evidence: approval }), true);
+  assert.equal(scam.confirmDraft({ revision: secondDraft.revision, evidence: approval }), false);
+  assert.equal(scam.snapshot().reportDraft.status, 'ready');
+  assert.equal(scam.snapshot().reportDraft.confirmationEvidence[0].eventId, approval[0].eventId);
+
+  const filing = scam.decision();
+  assert.match(filing.text, /still need to file.+Singapore Police Force/);
+  assert.equal(filing.sources[0], SCAM_SOURCES.report);
+  assert.equal(scam.decision().id, filing.id);
+  assert.equal(scam.snapshot().bank.status, 'advice-delivered');
+
+  const changed = hear('I was mistaken, the payment failed.', 710);
+  assert.ok(capture(SCAM_FIELDS.transferStatus, 'not_transferred', changed));
+  assert.equal(scam.snapshot().reportDraft, null);
+  assert.equal(scam.snapshot().bank.status, 'advice-delivered');
+});
+
+test('account compromise gets the same bank advice without asking for a credential value', () => {
+  const { scam, hear, capture } = scenario();
+  assert.match(scam.decision().text, /Did you transfer any money/);
+  const noTransfer = hear("I didn't transfer any money.", 100);
+  assert.ok(capture(SCAM_FIELDS.transferStatus, 'not_transferred', noTransfer));
+  assert.match(scam.decision().text, /share only whether it happened/);
+
+  const compromised = hear('I entered my card details on the fake site.', 200);
+  assert.ok(capture(SCAM_FIELDS.accountCompromised, 'compromised', compromised));
+  assert.equal(scam.decision().id, 'scam-bank-first');
+  assert.deepEqual(scam.decision().evidence.map(span => span.eventId), [compromised[0].eventId]);
+});
+
+test('caller uncertainty, assistant claims and irrelevant text cannot authorize bank guidance', () => {
+  const { scam, hear, capture } = scenario();
+  assert.equal(capture(SCAM_FIELDS.transferStatus, 'transferred', hear('They sent me a message.', 100)), false);
+  assert.equal(capture(SCAM_FIELDS.transferStatus, 'transferred', hear('You transferred money.', 110, 'assistant')), false);
+  assert.ok(capture(SCAM_FIELDS.transferStatus, 'transferred', hear('I might have transferred money.', 150)));
+  assert.equal(scam.decision().id, 'scam-check-transfer');
+
+  const noLoss = hear("I didn't send any money and I didn't share bank details.", 200);
+  assert.ok(capture(SCAM_FIELDS.transferStatus, 'not_transferred', noLoss));
+  assert.ok(capture(SCAM_FIELDS.accountCompromised, 'not_compromised', noLoss));
+  const advice = scam.decision();
+  assert.equal(advice.id, 'scamshield-check');
+  assert.match(advice.text, /1799/);
+  assert.equal(advice.sources[0], SCAM_SOURCES.helpline);
+  assert.equal(scam.snapshot().reportDraft, null);
+});
+
+test('only scoped facts become structured details', () => {
+  const message = 'My fictional OTP is 123456 and my fictional PIN is 1234.';
+  assert.equal(validateScamFact({ field: 'otp', value: '123456', text: message }), null);
+  assert.equal(validateScamFact({ field: SCAM_FIELDS.transferAmount, value: '123456', text: message }), null);
+  assert.equal(validateScamFact({ field: SCAM_FIELDS.transferTiming, value: message, text: message }), null);
+  assert.equal(validateScamFact({ field: SCAM_FIELDS.transferTiming, value: 'yesterday', text: 'I transferred it today.' }), null);
+});
