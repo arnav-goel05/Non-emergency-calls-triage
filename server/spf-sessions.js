@@ -217,6 +217,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (routineSpeechHeld === held) return;
       routineSpeechHeld = held;
       if (activeSpeech?.deferDuringCallerTurn && !playout.has(activeSpeech.id)) resetSpeechTimer();
+      if (!held) settleProviderRecovery();
       publish();
     }
 
@@ -290,8 +291,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function requestProviderYield(id, retry = false) {
       const command = 'yield-' + id + (retry ? '-retry' : '');
       const gate = {
-        id, command, afterOutput: latestAssistantEndMs, retry, reported: retry,
-        recoveryQueued: retry && interruption?.id === id && interruption.recoveryQueued,
+        id, command, afterOutput: latestAssistantEndMs, retry,
+        recovery: retry ? interruption?.recovery : undefined,
       };
       interruption = gate;
       const sent = live?.send({
@@ -303,6 +304,22 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!sent) gate.failed = true;
       diagnostic(sent ? 'voice.provider_yield_requested' : 'voice.provider_yield_failed', { id, clientEventId: command });
       return sent ? 'requested' : 'command_failed';
+    }
+
+    function settleProviderRecovery() {
+      const recovery = interruption?.recovery;
+      if (!recovery || recovery.outcome || routineSpeechHeld) return;
+      // Policy publishes any application response before releasing the hold.
+      if (recovery.turn !== callerTurn || localResponseTurn === callerTurn || activeSpeech || queue.length || dashboard.handoff) {
+        recovery.outcome = 'superseded';
+      } else if (providerState === 'open' && speak({
+        id: 'recovery:' + interruption.id,
+        text: 'The AI audio did not come through. You can continue speaking or ask for the demo operator.',
+      })) {
+        recovery.outcome = 'scheduled';
+      } else {
+        recovery.outcome = 'unavailable';
+      }
     }
 
     function closeProvider(cause = 'handoff') {
@@ -471,7 +488,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           if (interruption && event.error?.client_event_id === interruption.command) {
             interruption.failed = true;
             interruption.boundary = undefined;
-            if (interruption.reported && !interruption.retry) requestProviderYield(interruption.id, true);
+            if (interruption.recovery && !interruption.retry) requestProviderYield(interruption.id, true);
             publish();
           }
           diagnostic('voice.provider_event_error', { eventId, clientEventId: providerId(event.error?.client_event_id) }, 'error');
@@ -564,15 +581,15 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (body.kind === 'media' && body.state === 'playback_blocked') {
         if (localResponseTurn === callerTurn) return { ok: true, outcome: 'superseded' };
         if (providerState !== 'open' || !interruption || interruption.id !== body.id) return { ok: true, outcome: 'unavailable' };
-        const { id, failed, reported, recoveryQueued } = interruption;
-        if (reported) return { ok: true, outcome: recoveryQueued ? 'scheduled' : 'unavailable' };
-        interruption.reported = true;
-        diagnostic('voice.provider_playback_blocked', { id });
-        if (failed) requestProviderYield(id, true);
-        interruption.recoveryQueued = !activeSpeech && !queue.length && !dashboard.handoff &&
-          speak({ id: 'recovery:' + id, text: 'The AI audio did not come through. You can continue speaking or ask for the demo operator.' });
+        if (!interruption.recovery) {
+          const { id, failed, retry } = interruption;
+          interruption.recovery = { turn: callerTurn };
+          diagnostic('voice.provider_playback_blocked', { id });
+          if (failed && !retry) requestProviderYield(id, true);
+        }
+        settleProviderRecovery();
         publish();
-        return { ok: true, outcome: interruption.recoveryQueued ? 'scheduled' : 'unavailable' };
+        return { ok: true, outcome: interruption.recovery.outcome ?? 'scheduled' };
       }
       if (body.kind !== 'media' || !browserMediaStates.has(body.state)) fail(400, 'Unknown media event.');
       const { state: mediaState } = body;

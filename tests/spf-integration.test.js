@@ -62,7 +62,7 @@ async function snapshots(url, token) {
   };
 }
 
-async function scenario(t, { providerConfirmsClose = true } = {}) {
+async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100 } = {}) {
   const clock = fixtureClock();
   const commands = [];
   let relay;
@@ -71,7 +71,7 @@ async function scenario(t, { providerConfirmsClose = true } = {}) {
     dbPath: ':memory:',
     spfNow: clock.now,
     spfPolicySettings: {
-      clock, fragmentQuietMs: 30, noCaptionMs: 100,
+      clock, fragmentQuietMs, noCaptionMs,
       recovery: { firstWaitMs: 8000, secondWaitMs: 10_000 },
       handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout, urgentNoAnswerMs: 200 },
     },
@@ -601,5 +601,112 @@ test('SPF suppresses stale native audio recovery after a spoken draft review and
   await call.media('speech_started', 5000);
   await call.media('speech_ended');
   assert.deepEqual((await post('playback_blocked')).data, { ok: true, outcome: 'scheduled' });
+  assert.equal(await call.speech(), undefined);
+  call.clock.tick(31);
   assert.match((await call.speech()).text, /^The AI audio did not come through/);
+});
+
+test('SPF holds native recovery behind a same-clock confirmation while the last caption settles', async t => {
+  const call = await scenario(t, { fragmentQuietMs: 850, noCaptionMs: 1800 });
+  call.fragment('I was scammed. I transferred $480 ten minutes ago.', 'input', 10);
+  call.clock.tick(850);
+  await call.play('scam-bank-first');
+  const review = await call.speech();
+  await call.playback(review.id, 'started');
+  call.clock.tick(80);
+  await call.playback(review.id, 'completed', 35_975);
+
+  const gate = (state) => call.caller('/media', { attempt: 'a'.repeat(32), kind: 'media', state, id: 'provider-gate-1' });
+  await call.media('speech_started', 36_065);
+  assert.equal((await gate('provider_yield')).data.outcome, 'requested');
+  call.clock.tick(112);
+  await call.media('speech_ended');
+  call.clock.tick(500);
+  call.fragment('Yes, that', 'input', 20);
+  call.clock.tick(478);
+  call.fragment(' summary is accurate.', 'input', 30);
+  call.clock.tick(782);
+  assert.equal((await call.caller()).data.routineSpeechHeld, true);
+  assert.equal((await gate('playback_blocked')).data.outcome, 'scheduled');
+  assert.equal(await call.speech(), undefined);
+  call.relay.emit({ type: 'error', error: { client_event_id: 'yield-provider-gate-1' } });
+  assert.equal((await gate('playback_blocked')).data.outcome, 'scheduled');
+  call.clock.tick(68);
+  assert.equal((await call.state()).outcome.status, 'draft-ready');
+  const ready = await call.speech();
+  assert.match(ready.id, /^scam-report-ready-/);
+  assert.equal((await gate('playback_blocked')).data.outcome, 'superseded');
+  await call.play(ready.id);
+  assert.equal(await call.speech(), undefined);
+});
+
+test('SPF matches a grouped correction across two microphone bursts and preserves the next audible answer', async t => {
+  const call = await scenario(t, { fragmentQuietMs: 850, noCaptionMs: 1800 });
+  call.fragment('I was scammed. I transferred $480 ten minutes ago.', 'input', 10);
+  call.clock.tick(850);
+  await call.play('scam-bank-first');
+  const old = await call.speech();
+  await call.playback(old.id, 'started');
+
+  call.clock.tick(166);
+  await call.media('speech_started', 26_830);
+  call.clock.tick(1153);
+  call.fragment('I', 'input', 120);
+  call.clock.tick(125);
+  await call.media('speech_ended');
+  call.clock.tick(26);
+  call.fragment(' checked', 'input', 150);
+  call.clock.tick(171);
+  call.fragment(' the', 'input', 180);
+  call.clock.tick(2);
+  await call.media('speech_started', 28_307);
+  call.clock.tick(605);
+  call.fragment(' screenshot', 'input', 220);
+  call.clock.tick(847);
+  call.fragment('. Correction, it was', 'input', 350);
+  call.clock.tick(942);
+  call.fragment(' four hundred and', 'input', 430);
+  call.clock.tick(134);
+  await call.playback(old.id, 'completed', 30_835);
+  call.clock.tick(233);
+  await call.media('speech_ended');
+  call.clock.tick(132);
+  call.fragment(' eighty', 'input', 470);
+  call.clock.tick(140);
+  call.fragment(' five', 'input', 490);
+  call.clock.tick(618);
+  call.fragment(' dollars.', 'input', 520);
+  call.clock.tick(850);
+
+  const corrected = await call.speech();
+  assert.notEqual(corrected.id, old.id);
+  assert.match(corrected.text, /four hundred and eighty five dollars/);
+  // The no-caption deadline follows within one 60 ms browser sample of the readback.
+  call.clock.tick(60);
+  await call.playback(corrected.id, 'started');
+  call.clock.tick(500);
+  await call.playback(corrected.id, 'completed', 35_975);
+  assert.equal(await call.speech(), undefined);
+  await call.media('speech_started', 36_065);
+  await call.media('speech_ended');
+  call.clock.tick(978);
+  call.fragment('Yes.', 'input', 550);
+  call.clock.tick(850);
+  assert.equal((await call.state()).outcome.status, 'draft-ready');
+});
+
+test('SPF asks for a repeat when only the first of two grouped microphone bursts is captioned', async t => {
+  const call = await scenario(t, { fragmentQuietMs: 850, noCaptionMs: 1800 });
+  await call.media('speech_started', 1000);
+  call.fragment('Hello.', 'input', 6000);
+  call.clock.tick(400);
+  await call.media('speech_ended');
+  call.clock.tick(199);
+  await call.media('speech_started', 1599);
+  call.clock.tick(400);
+  await call.media('speech_ended');
+  call.clock.tick(1799);
+  assert.equal(await call.speech(), undefined);
+  call.clock.tick(1);
+  assert.equal((await call.speech()).id, 'recovery-repeat-request');
 });

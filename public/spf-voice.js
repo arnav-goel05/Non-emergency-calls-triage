@@ -221,7 +221,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
 
   function showRecoveryNotice(current, gate) {
     if (run !== current || current.interruption !== gate || current.providerClosed || current.providerClosing ||
-        current.providerLost || current.micStart !== undefined || current.local || current.recoveryNotice ||
+        current.providerLost || current.micStart !== undefined || current.routineSpeechHeld || current.local || current.recoveryNotice ||
         current.localResponseTurn === current.callerTurn || gate.superseded) return;
     current.recoveryNotice = true;
     onStatus('AI audio unavailable');

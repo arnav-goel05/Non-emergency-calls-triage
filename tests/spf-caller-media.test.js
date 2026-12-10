@@ -252,6 +252,22 @@ test('failed yield and a no-op playback report produce bounded visible recovery'
   assert.equal(state.posts.some(item => item.kind === 'playback' && item.id === 'provider-1'), false);
 });
 
+test('native audio unavailability stays hidden while the caller excerpt is settling', async t => {
+  const state = browser(t, { playback_blocked: { ok: true, outcome: 'unavailable' } });
+  await state.voice.start();
+  state.tick(640, { microphone: 0.04 });
+  state.tick(200, { provider: 0.025 });
+  state.voice.update({ state: 'active', routineSpeechHeld: true });
+  state.tick(400, { microphone: 0, provider: 0 });
+  state.tick(3000);
+  await state.flush();
+  assert.ok(state.posts.some(post => post.state === 'playback_blocked'));
+  assert.deepEqual(state.errors.filter(Boolean), []);
+  state.voice.update({ state: 'active', routineSpeechHeld: false });
+  state.tick(40);
+  assert.equal(state.statuses.at(-1), 'AI audio unavailable');
+});
+
 test('first raw caller activity suppresses pending native playback until the caller has the floor', async (t) => {
   const state = browser(t);
   await state.voice.start();

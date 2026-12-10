@@ -131,6 +131,7 @@ export function createSpfPolicy(call, {
   const spoken = new Map();
   let captionTimer;
   let transcriptTimer;
+  let expiredTranscriptActivity;
   let domain;
   let active = false;
   let fragmentSequence = 0;
@@ -141,8 +142,8 @@ export function createSpfPolicy(call, {
   let awaitingJokeAnswer = false;
   let lastActivity;
   let callerStream;
-  let excerptStarted;
-  let excerptMicOnsetMs;
+  let firstExcerptActivity;
+  let latestExcerptActivity;
   let pendingJoke;
   let projectAfterUtterance = false;
   let urgentRequested = false;
@@ -262,20 +263,23 @@ export function createSpfPolicy(call, {
 
   function processExcerpt() {
     const fragments = orderedFragments();
+    const last = fragments.at(-1);
+    if (!last) return;
     pending.clear();
-    const speechStart = excerptStarted;
-    const micOnsetMs = excerptMicOnsetMs;
-    excerptStarted = undefined;
-    excerptMicOnsetMs = undefined;
-    if (!fragments.length) return;
+    const speechStart = firstExcerptActivity?.offsetMs;
+    const micOnsetMs = firstExcerptActivity?.browserTimeMs;
+    firstExcerptActivity = undefined;
+    latestExcerptActivity = undefined;
+    const stale = last.offsetMs < latestOffset;
     const streamId = `caller:excerpt-${++utterance}`;
-    for (const fragment of fragments) {
+    // Confirmation uses the excerpt's first onset. Recovery matches each burst
+    // to the captions received while that burst was the latest caller activity.
+    for (const { speechActivity, ...fragment } of fragments) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
-      recovery.onEvent({ type: 'fragment', ...fragment, streamId, micOnsetMs });
+      recovery.onEvent({ type: 'fragment', ...fragment, streamId, speechActivity: stale ? undefined : speechActivity });
     }
     const current = excerpt(fragments);
-    const last = fragments.at(-1);
-    if (last.offsetMs < latestOffset) {
+    if (stale) {
       call.diagnostic('policy.stale_excerpt', { eventId: last.eventId });
       return;
     }
@@ -356,6 +360,7 @@ export function createSpfPolicy(call, {
         projectAfterUtterance = false;
         project();
       }
+      assessMissingTranscript();
       call.deferRoutineSpeech?.(false);
     }
     respond();
@@ -364,6 +369,13 @@ export function createSpfPolicy(call, {
   function settleCaption() {
     clock.clearTimeout(captionTimer);
     captionTimer = schedule(flush, fragmentQuietMs);
+  }
+
+  function assessMissingTranscript() {
+    if (!active || pending.size || !expiredTranscriptActivity) return;
+    const speechActivity = expiredTranscriptActivity;
+    expiredTranscriptActivity = undefined;
+    recovery.assess({ intent: 'unclear_speech', speechActivity });
   }
 
   function onPlayback(event) {
@@ -396,35 +408,41 @@ export function createSpfPolicy(call, {
   }
 
   function onMedia(event) {
-    if (event.state === 'speech_started') {
+    if (event.state === 'speech_started' && !lastActivity) {
+      const continuingExcerpt = firstExcerptActivity && (captionTimer !== undefined || pending.size);
       clock.clearTimeout(captionTimer);
       captionTimer = undefined;
       callerStream = event.offsetMs;
-      if (excerptStarted === undefined) {
-        excerptStarted = event.offsetMs;
-        excerptMicOnsetMs = event.browserTimeMs;
+      if (!continuingExcerpt) {
+        firstExcerptActivity = event;
+        // A caption can arrive before browser VAD reports the first burst.
+        for (const fragment of pending.values()) fragment.speechActivity = event;
       }
-      lastActivity = event.offsetMs;
+      latestExcerptActivity = lastActivity = event;
       call.deferRoutineSpeech?.(true);
       clock.clearTimeout(transcriptTimer);
+      expiredTranscriptActivity = undefined;
     }
     if (event.state === 'speech_ended' && lastActivity !== undefined) {
       callerStream = undefined;
       settleCaption();
+      const speechActivity = lastActivity;
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
       transcriptTimer = schedule(() => {
-        if (active && !pending.size) recovery.assess({ intent: 'unclear_speech' });
+        expiredTranscriptActivity = speechActivity;
+        assessMissingTranscript();
       }, noCaptionMs);
     }
     if (['disconnected', 'muted', 'stalled'].includes(event.state)) {
       callerStream = undefined;
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
+      expiredTranscriptActivity = undefined;
       if (pending.size || projectAfterUtterance) settleCaption();
       else {
-        excerptStarted = undefined;
-        excerptMicOnsetMs = undefined;
+        firstExcerptActivity = undefined;
+        latestExcerptActivity = undefined;
         call.deferRoutineSpeech?.(false);
       }
     }
@@ -442,7 +460,8 @@ export function createSpfPolicy(call, {
     }
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {
-      pending.set(event.eventId, event);
+      pending.set(event.eventId, { ...event, speechActivity: latestExcerptActivity });
+      call.deferRoutineSpeech?.(true);
       checkImmediateDanger();
       if (callerStream === undefined) settleCaption();
     }

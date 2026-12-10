@@ -157,7 +157,8 @@ export function createSpfRecovery({
     startWaiting();
   }
 
-  function onMedia({ state, reason, muted: isMuted, offsetMs, browserTimeMs }) {
+  function onMedia(event) {
+    const { state, reason, muted: isMuted, offsetMs, browserTimeMs } = event;
     if (typeof isMuted === 'boolean') muted = isMuted;
     if (state === 'connected' || state === 'recovered') mediaHealthy = true;
     if (state === 'disconnected' || state === 'stalled') {
@@ -172,8 +173,8 @@ export function createSpfRecovery({
     }
     if (state === 'unmuted') muted = false;
     if (state === 'speech_started' && mediaHealthy && !muted && !callerSpeech && reason !== 'echo') {
-      const captured = Boolean(lastFragment && reachesActivity(lastFragment, { offsetMs }));
-      callerSpeech = { offsetMs, browserTimeMs, playbackIds: [...playing], captured };
+      const captured = Boolean(lastFragment && !Object.hasOwn(lastFragment, 'speechActivity') && reachesActivity(lastFragment, { offsetMs }));
+      callerSpeech = { offsetMs, browserTimeMs, playbackIds: [...playing], captured, speechActivity: event };
       cancelWaiting('speech');
     }
     if (state === 'speech_ended' && callerSpeech) {
@@ -182,7 +183,7 @@ export function createSpfRecovery({
       const briefPlaybackSpike = duration >= 0 && duration < PLAYBACK_SPIKE_MS &&
         callerSpeech.playbackIds.some(id => playing.has(id));
       if (!callerSpeech.captured && !briefPlaybackSpike) {
-        missingTranscript = { offsetMs: callerSpeech.offsetMs, browserTimeMs: callerSpeech.browserTimeMs, observedSpeech: true };
+        missingTranscript = { ...callerSpeech, observedSpeech: true };
         call.diagnostic('policy.caller_transcript_pending');
       }
       callerSpeech = undefined;
@@ -200,25 +201,30 @@ export function createSpfRecovery({
     return !Number.isFinite(end) || !Number.isFinite(speech.offsetMs) || end >= speech.offsetMs;
   }
 
+  function captionsActivity(event, activity) {
+    return activity.speechActivity && Object.hasOwn(event, 'speechActivity')
+      ? event.speechActivity === activity.speechActivity : reachesActivity(event, activity);
+  }
+
   function onFragment(event) {
     if (event.speaker !== 'caller' || !event.eventId || !event.text?.trim() || callerFragments.has(event.eventId)) return;
     callerFragments.set(event.eventId, event);
     if (!lastFragment || (event.offsetMs ?? 0) >= (lastFragment.offsetMs ?? 0)) lastFragment = event;
-    if (callerSpeech && reachesActivity(event, callerSpeech)) callerSpeech.captured = true;
-    if (missingTranscript && (Number.isFinite(event.micOnsetMs)
-      ? event.micOnsetMs === missingTranscript.browserTimeMs : reachesActivity(event, missingTranscript))) missingTranscript = undefined;
+    if (callerSpeech && captionsActivity(event, callerSpeech)) callerSpeech.captured = true;
+    if (missingTranscript && captionsActivity(event, missingTranscript)) missingTranscript = undefined;
     // A caption for earlier speech does not change a wait that began after it.
     if (!reachesActivity(event, { offsetMs: lastAudibleEnd })) return;
     cancelWaiting('caption');
     startWaiting();
   }
 
-  function assess({ intent, evidenceIds = [], offsetMs, micOnsetMs, speechStartMs } = {}) {
+  function assess({ intent, evidenceIds = [], offsetMs, micOnsetMs, speechStartMs, speechActivity } = {}) {
     if (!active || !mediaHealthy || muted || closed || handedOff() || callerSpeech || pendingPrompt || playing.size) return false;
     if (!['unclear_speech', 'apparent_joke', 'no_assistance'].includes(intent) || !Array.isArray(evidenceIds)) return false;
     const evidence = [...new Set(evidenceIds)].map(id => callerFragments.get(id));
     if (evidence.some(item => !item) || (evidence.length && !evidence.includes(lastFragment))) return false;
-    const acousticOnly = !evidence.length && intent === 'unclear_speech' && missingTranscript?.observedSpeech;
+    const acousticOnly = !evidence.length && intent === 'unclear_speech' && missingTranscript?.observedSpeech &&
+      (speechActivity === undefined || speechActivity === missingTranscript.speechActivity);
     if (!evidence.length && !acousticOnly) return false;
     const latestId = evidence.length ? lastFragment.eventId : undefined;
     const attempt = latestId ?? missingTranscript;
