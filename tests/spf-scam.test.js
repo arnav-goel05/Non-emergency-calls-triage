@@ -1,37 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createEvidenceLedger } from '../server/spf-evidence.js';
 import { createScamIntake, SCAM_FIELDS, SCAM_SOURCES, validateScamFact } from '../server/spf-scam.js';
 
 function scenario() {
-  const fragments = [];
-  const fields = new Map();
-  let revision = 0;
-  let routingRevision = 0;
-  const ledger = {
-    get: field => fields.get(field) ?? null,
-    snapshot: () => ({ fragments: [...fragments], revision, routingRevision }),
-  };
+  const ledger = createEvidenceLedger();
+  let numberOfFragments = 0;
 
-  function hear(text, offsetMs, speaker = 'caller') {
-    const fragment = { eventId: `f-${fragments.length + 1}`, text, speaker, offsetMs, streamId: speaker };
-    fragments.push(fragment);
-    return [{ eventId: fragment.eventId, start: 0, end: text.length }];
+  function hear(text, offsetMs, speaker = 'caller', extra = {}) {
+    const eventId = `f-${++numberOfFragments}`;
+    ledger.appendFragment({ eventId, text, speaker, offsetMs, ...extra });
+    return [{ eventId, start: 0, end: text.length }];
   }
 
   function capture(field, value, evidence, options = {}) {
-    const [span] = evidence;
-    const fragment = fragments.find(item => item.eventId === span.eventId);
-    if (fragment?.speaker !== 'caller') return false;
-    const text = fragment.text.slice(span.start, span.end);
-    const captured = validateScamFact({ field, value, text, context: fragment.text, ...options });
-    if (!captured) return false;
-    revision += 1;
-    if (captured.affectsRouting !== false) routingRevision += 1;
-    fields.set(field, {
-      field, value: captured.value, status: captured.uncertain ? 'uncertain' : 'confirmed',
-      evidence: [{ ...span, text, offsetMs: fragment.offsetMs, streamId: fragment.streamId }], revision, routingRevision,
-    });
-    return true;
+    return ledger.propose({ field, value, evidence, ...options }, validateScamFact).ok;
   }
 
   function discloseTransfer() {
@@ -156,4 +139,56 @@ test('only scoped facts become structured details', () => {
   assert.equal(validateScamFact({ field: SCAM_FIELDS.transferAmount, value: '123456', text: message }), null);
   assert.equal(validateScamFact({ field: SCAM_FIELDS.transferTiming, value: message, text: message }), null);
   assert.equal(validateScamFact({ field: SCAM_FIELDS.transferTiming, value: 'yesterday', text: 'I transferred it today.' }), null);
+});
+
+test('uses the current amount and time from an explicit self-correction', () => {
+  const context = 'I transferred $500 yesterday, sorry, I mean $50 today.';
+  for (const [field, stale, current] of [
+    [SCAM_FIELDS.transferAmount, '$500', '$50'],
+    [SCAM_FIELDS.transferTiming, 'yesterday', 'today'],
+  ]) {
+    assert.equal(validateScamFact({ field, value: stale, text: stale, context }), null);
+    assert.equal(validateScamFact({ field, value: stale, text: context, context }), null);
+    assert.equal(validateScamFact({ field, value: current, text: current, context })?.value, current);
+  }
+});
+
+test('a suspicion about being scammed does not make a separate affirmed transfer uncertain', () => {
+  const text = 'I think I’ve been scammed. I transferred four hundred and eighty dollars ten minutes ago.';
+  assert.equal(validateScamFact({ field: SCAM_FIELDS.transferStatus, value: 'transferred', text })?.uncertain, false);
+  assert.equal(validateScamFact({ field: SCAM_FIELDS.transferAmount, value: 'four hundred and eighty dollars', text })?.uncertain, false);
+});
+
+test('draft review checks the latest complete caller utterance and preserves exact multi-fragment evidence', () => {
+  const { scam, hear, discloseTransfer } = scenario();
+  discloseTransfer();
+  scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 250 });
+  const draft = scam.decision();
+  scam.playback({ id: draft.id, state: 'completed', offsetMs: 400 });
+  const head = hear('Yes', 410, 'caller', { streamId: 'qualified', sequence: 1 });
+  const tail = hear(' but the amount is wrong.', 420, 'caller', { streamId: 'qualified', sequence: 2 });
+  assert.equal(scam.confirmDraft({ revision: draft.revision, evidence: head }), false);
+  assert.equal(scam.confirmDraft({ revision: draft.revision, evidence: [...head, ...tail] }), false);
+  assert.equal(scam.snapshot().reportDraft.status, 'awaiting-confirmation');
+
+  const last = hear(' that summary is accurate.', 450, 'caller', { streamId: 'approval', sequence: 2 });
+  const first = hear('Yes,', 440, 'caller', { streamId: 'approval', sequence: 1 });
+  assert.equal(scam.confirmDraft({ revision: draft.revision, evidence: [...last, ...first] }), true);
+  assert.deepEqual(scam.snapshot().reportDraft.confirmationEvidence.map(({ text }) => text), ['Yes,', ' that summary is accurate.']);
+});
+
+test('a report approval cannot use a partial span or an older caller utterance', () => {
+  const { scam, hear, discloseTransfer } = scenario();
+  discloseTransfer();
+  scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 250 });
+  const draft = scam.decision();
+  scam.playback({ id: draft.id, state: 'completed', offsetMs: 400 });
+  const initial = hear('Yes.', 410);
+  const first = hear('No,', 440, 'caller', { streamId: 'rejection', sequence: 1 });
+  const second = hear(' that is wrong.', 450, 'caller', { streamId: 'rejection', sequence: 2 });
+  assert.equal(scam.confirmDraft({ revision: draft.revision, evidence: initial }), false);
+  assert.equal(scam.confirmDraft({ revision: draft.revision, evidence: [{ ...first[0], end: 2 }, ...second] }), false);
+  assert.equal(scam.confirmDraft({ revision: draft.revision, evidence: [...first, ...second] }), true);
+  assert.equal(scam.snapshot().reportDraft.status, 'needs-correction');
+  assert.deepEqual(scam.decision().evidence.map(({ text }) => text), ['No,', ' that is wrong.']);
 });

@@ -1,3 +1,5 @@
+import { latestCallerStream } from './spf-evidence.js';
+
 export const SCAM_FIELDS = Object.freeze({
   transferStatus: 'transferStatus',
   transferTiming: 'transferTiming',
@@ -33,32 +35,53 @@ const amountNumber = '(?:[1-9]\\d{0,5}|[1-9]\\d{0,2}(?:,\\d{3}){1,2})(?:\\.\\d{1
 const amountExpression = new RegExp(`^(?:(?:sgd ?|s?\\$ ?)(?:${amountNumber})|(?:${amountNumber}) (?:singapore )?dollars?|(?:${amountNumber}) sgd)$`);
 const uncertainWords = /\b(?:might have|may have|could have|maybe|possibly|not sure|unsure|i think|i don't know|i do not know|what if|if i)\b/;
 
+// Preserve abbreviations in time expressions and keep uncertainty within a caller's statement.
+const splitClauses = text => text.split(/[!?;\n]|(?<!\b[ap]\.m)\.(?=\s)/);
+const correctionPhrase = /\b(?:i mean|make that)\b|(?:^|[,.;]\s*)(?:sorry|actually|correction|no(?=,))\b/;
+const negatedDetail = /\b(?:not|rather than|instead of)\s+(?=(?:sgd\b|s?\$|\d|today\b|yesterday\b|last\b))/;
+
 const includesPhrase = (text, phrase) => new RegExp(`(?:^|[^a-z0-9])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`).test(text);
 
 export function validateScamFact({ field, value, text, context, uncertain = false }) {
   if (typeof value !== 'string' || typeof text !== 'string' || !text.trim()) return null;
   const captured = normalise(text);
-  const utterance = typeof context === 'string' ? normalise(context) : captured;
+  const utterance = (typeof context === 'string' ? context : text).split('\n').map(normalise).join('\n');
   const candidate = normalise(value);
-  const flags = { uncertain: uncertain || uncertainWords.test(utterance) };
+  const clauses = splitClauses(utterance);
+  const flags = clause => ({ uncertain: uncertain || uncertainWords.test(clause) });
+  const selectedClause = pattern => clauses.findLast(clause => pattern.test(clause));
+  const corrected = utterance.split(correctionPhrase).at(-1).split(negatedDetail)[0];
+  const supportedDetail = (pattern) => (
+    pattern.test(candidate) && includesPhrase(captured, candidate) &&
+    !noTransfer.test(utterance) &&
+    splitClauses(corrected).findLast(clause => includesPhrase(clause, candidate))
+  );
 
   switch (field) {
     case SCAM_FIELDS.transferStatus:
-      if (candidate === 'transferred' && transfer.test(captured) && !noTransfer.test(utterance)) return { value: candidate, ...flags };
-      if (candidate === 'not_transferred' && noTransfer.test(captured)) return { value: candidate, ...flags };
+      if (candidate === 'transferred' && transfer.test(captured) && !noTransfer.test(utterance)) {
+        return { value: candidate, ...flags(selectedClause(transfer)) };
+      }
+      if (candidate === 'not_transferred' && noTransfer.test(captured)) {
+        return { value: candidate, ...flags(selectedClause(noTransfer)) };
+      }
       return null;
     case SCAM_FIELDS.accountCompromised:
-      if (candidate === 'compromised' && compromised.test(captured) && !noCompromise.test(utterance)) return { value: candidate, ...flags };
-      if (candidate === 'not_compromised' && noCompromise.test(captured)) return { value: candidate, ...flags };
+      if (candidate === 'compromised' && compromised.test(captured) && !noCompromise.test(utterance)) {
+        return { value: candidate, ...flags(selectedClause(compromised)) };
+      }
+      if (candidate === 'not_compromised' && noCompromise.test(captured)) {
+        return { value: candidate, ...flags(selectedClause(noCompromise)) };
+      }
       return null;
-    case SCAM_FIELDS.transferTiming:
-      return timeExpression.test(candidate) && includesPhrase(captured, candidate)
-        ? { value: candidate, ...flags }
-        : null;
-    case SCAM_FIELDS.transferAmount:
-      return amountExpression.test(candidate) && includesPhrase(captured, candidate)
-        ? { value: candidate, ...flags, affectsRouting: false }
-        : null;
+    case SCAM_FIELDS.transferTiming: {
+      const clause = supportedDetail(timeExpression);
+      return clause ? { value: candidate, ...flags(clause) } : null;
+    }
+    case SCAM_FIELDS.transferAmount: {
+      const clause = supportedDetail(amountExpression);
+      return clause ? { value: candidate, ...flags(clause), affectsRouting: false } : null;
+    }
     default:
       return null;
   }
@@ -78,19 +101,19 @@ function evidenceFrom(...facts) {
 }
 
 function resolveReply(ledger, evidence, review) {
-  if (!Array.isArray(evidence) || evidence.length !== 1 || !evidence[0]) return null;
-  const [{ eventId, start, end }] = evidence;
-  const fragment = ledger.snapshot().fragments.find(item => item.eventId === eventId);
-  if (!fragment || fragment.speaker !== 'caller' || review.priorEventIds.has(eventId)) return null;
-  if (Number.isFinite(review.offsetMs) && (!Number.isFinite(fragment.offsetMs) || fragment.offsetMs < review.offsetMs)) return null;
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > fragment.text.length) return null;
-  return {
-    span: { eventId, start, end, text: fragment.text.slice(start, end), offsetMs: fragment.offsetMs, streamId: fragment.streamId },
-    response: replyText(fragment.text),
-  };
+  const resolved = ledger.resolveEvidence(evidence);
+  const latest = latestCallerStream(ledger.snapshot().fragments);
+  if (!resolved || resolved.hasGap || !latest || resolved.evidence.length !== latest.length) return null;
+  const complete = latest.every((fragment, index) => {
+    const span = resolved.evidence[index];
+    return span.eventId === fragment.eventId && span.start === 0 && span.end === fragment.text.length &&
+      !review.priorEventIds.has(fragment.eventId) &&
+      (!Number.isFinite(review.offsetMs) || fragment.offsetMs >= review.offsetMs);
+  });
+  return complete ? resolved : null;
 }
 
-const approvedReply = /^(?:yes(?: that(?:'s| is) (?:right|correct))?|correct|right|that's (?:right|correct)|that is (?:right|correct)|i confirm)[.!]?$/;
+const approvedReply = /^(?:yes|(?:(?:yes )?(?:that(?:'s| is)|that summary is|the summary is) (?:right|correct|accurate))|correct|right|accurate|i confirm)[.!]?$/;
 const rejectedReply = /^(?:no(?: that(?:'s| is) (?:wrong|incorrect))?|incorrect|wrong|that's (?:wrong|incorrect)|that is (?:wrong|incorrect))[.!]?$/;
 const replyText = text => normalise(text).replace(/[,\u2014]/g, '').replace(/ +/g, ' ');
 
@@ -218,15 +241,15 @@ export function createScamIntake(ledger) {
     if (!draft || !review || review.rejected || readyEvidence || revision !== draftRevision) return false;
     const reply = resolveReply(ledger, evidence, review);
     if (!reply) return false;
-    const { response, span } = reply;
+    const response = replyText(reply.text);
     if (rejectedReply.test(response)) {
       review.rejected = true;
-      review.rejectionEvidence = [span];
+      review.rejectionEvidence = reply.evidence;
       return true;
     }
     if (!approvedReply.test(response)) return false;
 
-    readyEvidence = [span];
+    readyEvidence = reply.evidence;
     return true;
   }
 

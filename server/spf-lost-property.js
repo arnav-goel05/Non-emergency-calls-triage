@@ -17,7 +17,9 @@ const LOSS = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pi
 const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait)\b/i;
 const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|wasn't|am not)\s+sure|(?:don't|do not)\s+(?:know|remember)|can't\s+remember|possibly|probably|either)\b/i;
 const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
-const THEFT_DENIED = /\b(?:(?:no\s+(?:reason|sign|evidence)\s+(?:to\s+(?:think|suspect|believe)|of)\s+)?no\s+(?:suspected )?theft|(?:don't|do not|didn't|did not|no reason to)\s+(?:think|suspect|believe)[^.?!]{0,55}\b(?:stolen|theft|took|taken|pickpocket(?:ed)?)|(?:wasn't|was not|not|never)\s+(?:stolen|theft|taken|pickpocketed)|did(?:n't| not)\s+(?:get\s+)?(?:stolen|taken|pickpocketed)|nobody\s+(?:took|stole|snatched)\b|(?:just|only|simply)\s+(?:left|lost|forgot|misplaced)|no\s+(?:reason|sign|evidence)\s+(?:of|to\s+(?:think|suspect|believe))[^.?!]{0,40}\b(?:stolen|theft|took|taken))\b/i;
+const THEFT_DENIED = /\b(?:(?:no\s+(?:reason|sign|evidence)\s+(?:to\s+(?:think|suspect|believe)|of)\s+)?no\s+(?:suspected )?theft|(?:don't|do not|didn't|did not|no reason to|(?:don't|do not|didn't|did not) have (?:any )?reason to)\s+(?:think|suspect|believe)[^.?!]{0,55}\b(?:stol(?:e|en)|theft|took|taken|pickpocket(?:ed)?)|(?:wasn't|was not|not|never)\s+(?:stolen|theft|taken|pickpocketed)|did(?:n't| not)\s+(?:get\s+)?(?:stolen|taken|pickpocketed)|nobody\s+(?:took|stole|snatched)\b|(?:just|only|simply)\s+(?:left|lost|forgot|misplaced)|no\s+(?:reason|sign|evidence)\s+(?:of|to\s+(?:think|suspect|believe))[^.?!]{0,40}\b(?:stolen|theft|took|taken))\b/i;
+const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|suggest|mean|tell)|(?:asked|wondered)\s+(?:me\s+)?(?:if|whether))\b/i;
+const OTHER_TRAVELLER = /\b(?:(?:my|your|his|her|their)\s+(?:friend|family|partner|colleague|brother|sister|wife|husband|parent|mother|father|son|daughter|child|neighbou?r|coworker)|he|she|they|someone|somebody|another passenger)\s+(?:was|were|took|got|rode|used|said|thought)\b/i;
 const NEITHER_ANSWER = /\b(?:no idea|can't tell|can't say|cannot tell|cannot say|hard to say|not sure|don't know|do not know)\b/i;
 
 function normalized(value) {
@@ -35,6 +37,12 @@ function negatedMention(text, mention) {
     /^\s+(?:wasn't|was not|isn't|is not)\s+(?:the\s+)?(?:line|operator)/i.test(after);
 }
 
+function otherTravellerMention(text, position) {
+  const before = text.slice(0, position).split(/[.;!?\n]/).at(-1);
+  const speakerClause = before.split(/\b(?:but|whereas|while|and)\s+(?=i\b|we\b)/i).at(-1);
+  return OTHER_TRAVELLER.test(speakerClause);
+}
+
 function mentionMatches(value, mention, discover) {
   return value === normalized(mention.id) || value === normalized(mention.label) ||
     discover(value).some(({ id }) => id === mention.id);
@@ -43,8 +51,8 @@ function mentionMatches(value, mention, discover) {
 function validateDirectoryFact({ text, context, value }, discover) {
   const supplied = discover(text);
   if (!supplied.length) return null;
-  const candidates = discover(context.replace(/[’]/g, "'"))
-    .filter((mention) => !negatedMention(context, mention));
+  const candidates = discover(context)
+    .filter((mention) => !negatedMention(context, mention) && !otherTravellerMention(context, mention.start));
   const last = candidates.at(-1);
   if (!last || !mentionMatches(normalized(value), last, discover) ||
       !supplied.some((mention) => mention.id === last.id && !negatedMention(text, mention))) return null;
@@ -58,8 +66,10 @@ function validateDirectoryFact({ text, context, value }, discover) {
 }
 
 function latestTheftAssertion(text) {
-  const positives = [...text.matchAll(new RegExp(THEFT.source, 'gi'))];
-  const negatives = [...text.matchAll(new RegExp(THEFT_DENIED.source, 'gi'))];
+  const assertions = pattern => [...text.matchAll(new RegExp(pattern.source, 'gi'))]
+    .filter(match => !META_THEFT.test(text.slice(0, match.index).split(/[.;!?\n]|\bbut\b/i).at(-1)));
+  const positives = assertions(THEFT);
+  const negatives = assertions(THEFT_DENIED);
   const lastNegative = negatives.at(-1);
   const lastPositive = positives.at(-1);
   if (!lastPositive || (lastNegative && lastNegative.index + lastNegative[0].length >
@@ -88,8 +98,8 @@ function validateProposal({ field, value, text, context }, questionRoute) {
     case LOST_PROPERTY_FIELDS.theft: {
       // A short reply only has meaning when the application asked this question.
       if (questionRoute === 'clarify-theft' && (
-        (clean === 'no' && /^(?:no|nope|i don't think so)[.!\s]*$/i.test(exact)) ||
-        (clean === 'yes' && /^(?:yes|yeah|i think so)[.!\s]*$/i.test(exact))
+        (clean === 'no' && /^(?:no|nope|i don't think so)[.!\s]*$/i.test(conversation)) ||
+        (clean === 'yes' && /^(?:yes|yeah|i think so)[.!\s]*$/i.test(conversation))
       )) return { value: clean };
       if (clean === 'unknown' && NEITHER_ANSWER.test(exact)) return { value: 'unknown', uncertain: true };
       const asserted = latestTheftAssertion(conversation);

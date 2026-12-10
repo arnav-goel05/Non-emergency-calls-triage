@@ -22,6 +22,24 @@ function compareObservation(first, second, fragments) {
     left.end - right.end;
 }
 
+export function latestCallerStream(fragments) {
+  const caller = [...fragments].filter(fragment => fragment.speaker === 'caller');
+  const latestFragment = caller.reduce((current, fragment) =>
+    !current || fragment.offsetMs >= current.offsetMs ? fragment : current, null);
+  if (!latestFragment) return null;
+  const streamId = fragment => fragment.streamId ?? fragment.eventId;
+  const latest = caller.filter(fragment => streamId(fragment) === streamId(latestFragment));
+  latest.sort((first, second) => first.offsetMs - second.offsetMs);
+  if (latest.some(fragment => fragment.gap || !fragment.text?.length)) return null;
+  const numbered = latest.filter(fragment => Number.isInteger(fragment.sequence));
+  if (!numbered.length) return latest;
+  if (numbered.length !== latest.length) return null;
+  latest.sort((first, second) => first.sequence - second.sequence);
+  return latest.some((fragment, index) => index && fragment.sequence !== latest[index - 1].sequence + 1)
+    ? null
+    : latest;
+}
+
 export function createEvidenceLedger() {
   const fragments = new Map();
   const fields = new Map();

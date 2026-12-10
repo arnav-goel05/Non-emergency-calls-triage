@@ -11,7 +11,6 @@ function setup(options = {}) {
   const endings = [];
   const transfers = [];
   let urgency = false;
-  let latestSequence = 0;
   const clock = {
     setTimeout(callback, delay) {
       const id = Symbol();
@@ -49,7 +48,7 @@ function setup(options = {}) {
   const playback = (state, id = 'demo-disclosure') => event('playback', { id, state });
   const media = (state, payload) => event('media', { state, ...payload });
   const fragment = (eventId, text, fields) => event('fragment', {
-    speaker: 'caller', streamId: 'caller:provider', sequence: ++latestSequence, eventId, text, ...fields,
+    speaker: 'caller', streamId: eventId, eventId, text, ...fields,
   });
   const ready = () => {
     playback('started');
@@ -328,4 +327,50 @@ test('resolved routine guidance and call reset disarm outstanding silence timers
   reset.event('call', { state: 'reset' });
   reset.tick(20_000);
   assert.deepEqual(reset.spoken, []);
+});
+
+test('a delayed decline fragment cannot close a qualified reply to the assistance check', () => {
+  const run = setup();
+  run.ready();
+  run.fragment('joke', 'I am only joking.');
+  assert.equal(run.assess('apparent_joke', 'joke'), true);
+  run.playback('started', SPF_RECOVERY_PROMPTS.joke);
+  run.playback('completed', SPF_RECOVERY_PROMPTS.joke);
+  run.tick(500);
+  run.fragment('tail', ' but I need help', { streamId: 'reply', sequence: 2 });
+  run.tick(100);
+  run.fragment('head', 'No', { streamId: 'reply', sequence: 1 });
+  assert.equal(run.assess('no_assistance', 'head'), false);
+  assert.equal(run.assess('no_assistance', 'head', 'tail'), false);
+  assert.deepEqual(run.endings, []);
+});
+
+test('sustained uncaptioned caller speech during the silence check disqualifies a silence outcome', () => {
+  const run = setup();
+  run.ready();
+  run.tick(8_000);
+  run.playback('started', SPF_RECOVERY_PROMPTS.silence);
+  run.media('speech_started');
+  run.tick(850);
+  run.media('speech_ended');
+  run.playback('completed', SPF_RECOVERY_PROMPTS.silence);
+  run.tick(20_000);
+  assert.deepEqual(run.endings, []);
+  assert.ok(run.diagnostics.some(({ event }) => event === 'policy.caller_transcript_pending'));
+  assert.equal(run.assess('unclear_speech'), true);
+});
+
+test('closes on the full explicit decline and records every fragment in provider order', () => {
+  const run = setup();
+  run.ready();
+  run.fragment('joke', 'I am only joking.');
+  run.assess('apparent_joke', 'joke');
+  run.playback('started', SPF_RECOVERY_PROMPTS.joke);
+  run.playback('completed', SPF_RECOVERY_PROMPTS.joke);
+  run.tick(500);
+  run.fragment('tail', ' thanks.', { streamId: 'reply', sequence: 2 });
+  run.tick(100);
+  run.fragment('head', 'No,', { streamId: 'reply', sequence: 1 });
+  assert.equal(Boolean(run.assess('no_assistance', 'tail', 'head')), true);
+  assert.deepEqual(run.outcomes[0].evidenceIds, ['head', 'tail']);
 });

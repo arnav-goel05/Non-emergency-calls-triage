@@ -192,3 +192,28 @@ test('a later reaffirmation prevents an out-of-order contradictory observation f
   }).reason, 'stale_evidence');
   assert.equal(decide(ledger).route, 'sbs-transit');
 });
+
+test('a third party’s line does not determine the caller’s operator', () => {
+  const ledger = setupLost();
+  noTheft(ledger);
+  caller(ledger, 'friend-line', 'My friend was on the North East Line. I was on the train after that.', 200);
+  assert.equal(apply(ledger, { field: 'mrtLine', value: 'north-east', quote: 'North East Line' }).ok, false);
+  assert.equal(decide(ledger).route, 'clarify-operator');
+});
+
+test('a negated attribution is not a theft assertion and a direct denial is accepted', () => {
+  const ledger = setupLost();
+  caller(ledger, 'meta', 'I didn’t say it was stolen.', 100);
+  assert.equal(apply(ledger, { field: 'theftConcern', value: 'yes', quote: 'it was stolen' }).ok, false);
+  assert.equal(decide(ledger).route, 'clarify-theft');
+  noTheft(ledger, 'I don’t have any reason to think someone stole it.');
+  assert.equal(decide(ledger).route, 'clarify-operator');
+});
+
+test('a caller can identify the line they travelled on with a friend', () => {
+  const ledger = setupLost();
+  noTheft(ledger);
+  caller(ledger, 'shared-line', 'I was with my friend on the North East Line.', 200);
+  assert.equal(apply(ledger, { field: 'mrtLine', value: 'north-east', quote: 'North East Line' }).ok, true);
+  assert.equal(decide(ledger).route, 'sbs-transit');
+});

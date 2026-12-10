@@ -1,3 +1,7 @@
+import { latestCallerStream } from './spf-evidence.js';
+
+const PLAYBACK_SPIKE_MS = 750;
+
 export const SPF_RECOVERY_PROMPTS = Object.freeze({
   silence: 'recovery-silence-check',
   repeat: 'recovery-repeat-request',
@@ -80,13 +84,13 @@ export function createSpfRecovery({
       !pendingPrompt && !playing.size && !closed && !silenceStopped && !handedOff();
   }
 
-  function finish(code, evidenceId) {
+  function finish(code, evidenceIds = []) {
     if (closed || handedOff()) return false;
     closed = true;
     cancelWaiting('completed');
-    call.diagnostic(`policy.recovery_outcome.${code}`, { eventId: evidenceId });
+    call.diagnostic(`policy.recovery_outcome.${code}`, { eventId: evidenceIds.at(-1) });
     const outcome = { ...terminalOutcomes[code], code };
-    if (evidenceId) outcome.evidenceIds = [evidenceId];
+    if (evidenceIds.length) outcome.evidenceIds = evidenceIds;
     call.update({ outcome });
     return call.end(code);
   }
@@ -166,12 +170,15 @@ export function createSpfRecovery({
     if (state === 'unmuted') muted = false;
     if (state === 'speech_started' && mediaHealthy && !muted && !callerSpeech && reason !== 'echo') {
       const captured = Boolean(lastFragment && reachesActivity(lastFragment, { offsetMs }));
-      callerSpeech = { offsetMs, duringPlayback: playing.size > 0, captured };
+      callerSpeech = { offsetMs, playbackIds: [...playing], captured };
       cancelWaiting('speech');
     }
     if (state === 'speech_ended' && callerSpeech) {
-      // An isolated level spike wholly inside playback can be speaker leakage.
-      if (!callerSpeech.captured && (!callerSpeech.duringPlayback || !playing.size)) {
+      // Only a brief pulse wholly inside the same playback can be speaker leakage.
+      const duration = offsetMs - callerSpeech.offsetMs;
+      const briefPlaybackSpike = duration >= 0 && duration < PLAYBACK_SPIKE_MS &&
+        callerSpeech.playbackIds.some(id => playing.has(id));
+      if (!callerSpeech.captured && !briefPlaybackSpike) {
         missingTranscript = { offsetMs: callerSpeech.offsetMs, observedSpeech: true };
         call.diagnostic('policy.caller_transcript_pending');
       }
@@ -218,9 +225,13 @@ export function createSpfRecovery({
 
     if (intent === 'no_assistance') {
       if (!afterPrompt(replyToJoke) || missingTranscript) return false;
-      if (evidence.some(item => (item.offsetMs ?? -1) < replyToJoke.afterMs)) return false;
-      const confirmation = evidence.sort((first, second) => first.sequence - second.sequence).map(item => item.text).join('');
-      return explicitDecline(confirmation) && finish('no_assistance_requested', latestId);
+      const latest = latestCallerStream(callerFragments.values());
+      if (!latest || latest.length !== evidence.length ||
+          latest.some(fragment => !evidence.includes(fragment) || fragment.offsetMs < replyToJoke.afterMs ||
+            fragment.eventId === replyToJoke.afterFragment)) return false;
+      const confirmation = latest.map(fragment => fragment.text).join('');
+      return explicitDecline(confirmation) &&
+        finish('no_assistance_requested', latest.map(fragment => fragment.eventId));
     }
 
     if (intent === 'apparent_joke') {
