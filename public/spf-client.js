@@ -1,6 +1,7 @@
 import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
+import { createSpfScenarios } from './spf-scenarios.js';
 
 const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
@@ -19,6 +20,15 @@ let evidenceAnchors = [];
 let transcriptVersion;
 let retainedDashboard;
 let localStatus = '';
+let sessionChanging = false;
+const scenarios = sharedCaller ? null : createSpfScenarios({
+  launch: (scenario) => changeSession(async () => {
+    if (credentials) await resetSession();
+    await startSession();
+    scenarios.show(scenario);
+  }),
+  onError: (error) => errorText(error.message),
+});
 
 export function getRole() {
   return currentView;
@@ -277,6 +287,10 @@ function render() {
   element('operator').hidden = !operatorView || !hasSession;
   element('caller').hidden = operatorView;
   element('views').hidden = sharedCaller || !hasSession;
+  for (const id of ['start', 'reset', 'operator-view', 'caller-view', 'copy']) {
+    element(id).disabled = sessionChanging;
+  }
+  scenarios?.render({ visible: operatorView, disabled: sessionChanging });
   element('copy').hidden = sharedCaller || !hasSession;
   element('operator-view').setAttribute('aria-pressed', String(operatorView));
   element('caller-view').setAttribute('aria-pressed', String(!operatorView));
@@ -314,6 +328,7 @@ function clearSession() {
   localStatus = '';
   credentials = undefined;
   callerVoice.finish();
+  scenarios?.show(null);
   if (!sharedCaller) {
     try { sessionStorage.removeItem(sessionKey); } catch { /* Storage can be disabled. */ }
   }
@@ -389,27 +404,40 @@ async function setView(view) {
 
 element('operator-view').addEventListener('click', () => void setView('operator'));
 element('caller-view').addEventListener('click', () => void setView('caller'));
-element('start').addEventListener('click', async () => {
-  element('start').disabled = true;
+async function changeSession(action) {
+  if (sessionChanging) return;
+  sessionChanging = true;
   errorText('');
+  render();
   try {
-    const created = await json('/api/spf/sessions', { method: 'POST' });
-    credentials = { id: created.id, callerToken: created.callerToken, operatorToken: created.operatorToken };
-    try { sessionStorage.setItem(sessionKey, JSON.stringify(credentials)); } catch { /* Storage can be disabled. */ }
-    await openSession(created.snapshot);
-  } catch (error) {
-    errorText(error.message);
+    await action();
   } finally {
-    element('start').disabled = false;
+    sessionChanging = false;
+    render();
   }
-});
-element('reset').addEventListener('click', async () => {
+}
+
+async function startSession() {
+  const created = await json('/api/spf/sessions', { method: 'POST' });
+  credentials = { id: created.id, callerToken: created.callerToken, operatorToken: created.operatorToken };
+  try { sessionStorage.setItem(sessionKey, JSON.stringify(credentials)); } catch { /* Storage can be disabled. */ }
+  await openSession(created.snapshot);
+}
+
+async function resetSession() {
   try {
-    await request('reset');
-    clearSession();
+    await requestAs('operator', 'reset');
   } catch (error) {
-    errorText(error.message);
+    if (error.status !== 404) throw error;
   }
+  clearSession();
+}
+
+element('start').addEventListener('click', () => {
+  void changeSession(startSession).catch((error) => errorText(error.message));
+});
+element('reset').addEventListener('click', () => {
+  void changeSession(resetSession).catch((error) => errorText(error.message));
 });
 element('copy').addEventListener('click', async () => {
   if (!credentials) return;
