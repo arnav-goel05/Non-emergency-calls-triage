@@ -4,11 +4,11 @@ export const SPF_SCENARIOS = [
     title: 'Lost item on the MRT',
     cues: [
       ['Open', 'I left a grey backpack on an MRT train about twenty minutes ago. Can you tell me who to contact?'],
-      ['When asked which line', 'I think it was the North East Line. I don’t have any reason to think someone stole it.'],
-      ['Correct the line', 'Sorry, I checked my journey. It was the Downtown Line, not the North East Line.'],
+      ['When asked which line', 'I think it was the North South Line. I don’t have any reason to think someone stole it.'],
+      ['Correct the line', 'Sorry, I checked my journey. It was the Downtown Line, not the North South Line.'],
       ['After the guidance', 'Thanks. I’ll contact the lost-property team myself.'],
     ],
-    checkpoint: 'Verify that the correction supersedes the North East Line and that both exact excerpts are reachable. Check the Downtown Line operator’s official source and listen for the current guidance to finish.',
+    checkpoint: 'Verify that the correction supersedes the North South Line and that both exact excerpts are reachable. Check the Downtown Line operator’s official source and listen for the current guidance to finish.',
   },
   {
     id: 'recent-scam-transfer',
@@ -54,8 +54,8 @@ export const SPF_SCENARIOS = [
     id: 'unclear-call',
     title: 'Unclear speech',
     cues: [
-      ['After the opening', 'Say “I’m calling about…” then trail off into unintelligible speech. Keep audio connected and avoid any recognisable danger cue.'],
-      ['After the repeat request', 'Try again with unclear speech. Leave the microphone enabled so the app can observe that someone is trying to speak.'],
+      ['After the opening', 'Say only a short hesitant “uh… um…” with no intelligible request. Keep audio connected and avoid any recognisable danger cue.'],
+      ['After the repeat request', 'Repeat a short, indistinct “uh… um…” without adding an intelligible request. Leave the microphone enabled so the app can observe that someone is trying to speak.'],
     ],
     checkpoint: 'Listen for one repeat request and check that persistent difficulty leads to ordinary human assistance. Record what Atlas actually heard or did if the provider interprets the audio differently.',
   },
