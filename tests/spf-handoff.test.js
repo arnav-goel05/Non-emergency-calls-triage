@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createSpfHandoff, SPF_EMERGENCY_SOURCE } from '../server/spf-handoff.js';
+
+function fixture({ closeProvider } = {}) {
+  const transcript = [];
+  const updates = {};
+  const log = [];
+  const timers = new Map();
+  let time = 0;
+  let counter = 0;
+  const policy = createSpfHandoff({
+    snapshot: () => ({ ...updates, transcript }),
+    update: (patch) => Object.assign(updates, patch),
+    speak: item => log.push({ event: 'speak', ...item }),
+    cancelSpeech: reason => log.push({ event: 'cancel', reason }),
+    closeProvider: reason => {
+      log.push({ event: 'close_provider', reason });
+      return closeProvider?.();
+    },
+    end: reason => log.push({ event: 'end', reason }),
+    diagnostic: (event, payload) => log.push({ event, ...payload }),
+    broadcast: (event, role, payload) => log.push({ event, role, payload }),
+  }, {
+    noAnswerMs: 200,
+    urgentNoAnswerMs: 120,
+    connectionMs: 150,
+    safetyMs: 100,
+    fallbackMs: 160,
+    setTimer: (callback, ms) => {
+      const timer = ++counter;
+      timers.set(timer, { callback, deadline: time + ms });
+      return timer;
+    },
+    clearTimer: timer => timers.delete(timer),
+  });
+  policy.onEvent({ type: 'call', state: 'active' });
+  return {
+    policy, updates, log,
+    tick(ms) {
+      const until = time + ms;
+      const nextTimer = () => [...timers.entries()].sort(([, a], [, b]) => a.deadline - b.deadline)[0];
+      for (let next = nextTimer(); next?.[1].deadline <= until; next = nextTimer()) {
+        const [timer, { callback, deadline }] = next;
+        time = deadline;
+        timers.delete(timer);
+        callback();
+      }
+      time = until;
+    },
+    fragment(text, offsetMs, speaker = 'caller') {
+      const fragment = { speaker, offsetMs, text, eventId: 'fragment-' + transcript.length };
+      transcript.push(fragment);
+      policy.onEvent({ type: 'fragment', ...fragment });
+      return fragment.eventId;
+    },
+    playback(id, state = 'completed') {
+      policy.onEvent({ type: 'playback', id, state });
+    },
+    request(route, role, body = {}) {
+      return policy.onRequest({
+        route: 'handoff/' + route,
+        role,
+        method: 'POST',
+        body: { transferId: updates.handoff?.transferId, ...body },
+      });
+    },
+  };
+}
+
+function signalBoth(testCall) {
+  testCall.request('signal', 'operator', { description: { type: 'offer', sdp: 'v=0\r\n' } });
+  testCall.request('signal', 'caller', { description: { type: 'answer', sdp: 'v=0\r\n' } });
+}
+
+test('an ordinary request becomes urgent once and retains the supporting caller evidence', () => {
+  const intake = fixture();
+  intake.fragment('I think my neighbour is playing music too late.', 100);
+  assert.equal(intake.policy.ownsConversation(), false);
+  intake.fragment('Is anyone in immediate danger right now?', 500, 'assistant');
+  assert.equal(intake.updates.handoff, undefined);
+  const ordinaryExcerpt = intake.fragment('Can I talk with a person?', 1_200);
+  assert.equal(intake.updates.handoff.priority, 'ordinary');
+  assert.deepEqual(intake.updates.handoff.evidenceIds, [ordinaryExcerpt]);
+  const transferId = intake.updates.handoff.transferId;
+  const dangerExcerpt = intake.fragment('Wait, he has a knife now and is trying to break in.', 2_000);
+  assert.equal(intake.updates.urgency, 'urgent');
+  assert.equal(intake.updates.handoff.priority, 'urgent');
+  assert.equal(intake.updates.handoff.transferId, transferId);
+  assert.deepEqual(intake.updates.handoff.evidenceIds, [dangerExcerpt]);
+  intake.fragment('He is still at my door.', 3_000);
+  intake.policy.onEvent({ type: 'media', state: 'muted', muted: true });
+  assert.equal(intake.updates.handoff.priority, 'urgent');
+  assert.equal(intake.log.filter(entry => entry.event === 'speak' && entry.id === 'handoff-notice').length, 1);
+  assert.deepEqual(intake.log.filter(entry => entry.event === 'handoff.transition').map(entry => entry.reason), ['requested', 'urgent_override']);
+  assert.equal(intake.log.findLast(entry => entry.event === 'spf-handoff').payload.evidenceIds, undefined);
+});
+
+test('the safety check waits from played audio and escalates on continuing uncertainty', () => {
+  const intake = fixture();
+  const cue = intake.fragment('I heard someone scream and I cannot tell what happened.', 100);
+  assert.equal(intake.policy.hasUrgency(), true);
+  assert.equal(intake.policy.ownsConversation(), true);
+  assert.equal(intake.updates.urgency, 'uncertain');
+  intake.tick(99);
+  intake.playback('handoff-safety-question');
+  intake.tick(99);
+  assert.equal(intake.updates.handoff, undefined);
+  const unsure = intake.fragment("I'm not sure, it still sounds serious.", 1_100);
+  assert.equal(intake.updates.handoff.priority, 'urgent');
+  assert.deepEqual(intake.updates.handoff.evidenceIds, [cue, unsure]);
+  assert.equal(intake.log.filter(entry => entry.id === 'handoff-safety-question').length, 1);
+});
+
+test('explicit safety confirmation clears uncertainty and a later danger cue still escalates', () => {
+  const intake = fixture();
+  intake.fragment('Someone is screaming downstairs.', 100);
+  intake.playback('handoff-safety-question');
+  intake.fragment('No, everyone is safe.', 1_100);
+  intake.tick(200);
+  assert.equal(intake.policy.ownsConversation(), false);
+  assert.equal(intake.updates.urgency, 'routine');
+  intake.fragment('He is kicking my door now.', 5_000);
+  assert.equal(intake.updates.handoff.priority, 'urgent');
+});
+
+test('a completed safety check still escalates when plausible danger remains and the caller falls silent', () => {
+  const intake = fixture();
+  const cue = intake.fragment('Someone is screaming downstairs.', 100);
+  intake.playback('handoff-safety-question');
+  intake.tick(99);
+  assert.equal(intake.updates.handoff, undefined);
+  intake.tick(1);
+  assert.deepEqual(intake.updates.handoff.evidenceIds, [cue]);
+  assert.equal(intake.updates.handoff.priority, 'urgent');
+});
+
+test('takeover requires authenticated claims, both browsers, notice completion and provider closure', async () => {
+  let finishProviderClose;
+  const intake = fixture({ closeProvider: () => new Promise(resolve => { finishProviderClose = resolve; }) });
+  intake.fragment('Can I speak to an operator?', 100);
+  assert.throws(() => intake.request('answer', 'caller'), { status: 403 });
+  assert.throws(() => intake.request('answer', 'operator', { transferId: 'late-transfer' }), { status: 409 });
+  assert.deepEqual(intake.request('answer', 'operator'), { ok: true });
+  assert.throws(() => intake.request('answer', 'operator'), { status: 409 });
+  assert.throws(() => intake.request('signal', 'caller', { description: { type: 'offer', sdp: 'v=0' } }), { status: 400 });
+  assert.throws(() => intake.request('media', 'operator', { state: 'connected' }), { status: 409 });
+  signalBoth(intake);
+  assert.deepEqual(intake.log.filter(entry => entry.event === 'spf-handoff-signal').map(entry => entry.role), ['caller', 'operator']);
+  intake.request('media', 'operator', { state: 'connected' });
+  intake.request('media', 'operator', { state: 'connected' });
+  intake.request('media', 'caller', { state: 'connected' });
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.equal(intake.log.find(entry => entry.event === 'close_provider'), undefined);
+  intake.playback('handoff-notice');
+  await Promise.resolve();
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  finishProviderClose();
+  await Promise.resolve();
+  assert.equal(intake.updates.handoff.status, 'connected');
+  assert.deepEqual(intake.log.filter(entry => ['cancel', 'handoff.audio_connected', 'close_provider'].includes(entry.event)).slice(-3).map(entry => entry.event), [
+    'cancel', 'handoff.audio_connected', 'close_provider',
+  ]);
+  assert.equal(intake.log.filter(entry => entry.event === 'handoff.browser_audio_ready').length, 2);
+  assert.throws(() => intake.request('answer', 'operator'), { status: 409 });
+  intake.policy.onEvent({ type: 'call', state: 'reset' });
+  assert.throws(() => intake.request('media', 'caller', { state: 'connected' }), { status: 409 });
+  assert.equal(intake.log.filter(entry => entry.event === 'close_provider').length, 1);
+});
+
+test('urgent no-answer gives one verified fallback and waits for caller playback', async () => {
+  const intake = fixture();
+  intake.fragment('He is attacking my neighbour now.', 100);
+  intake.tick(119);
+  assert.equal(intake.updates.handoff.status, 'waiting');
+  intake.tick(1);
+  assert.equal(intake.updates.handoff.status, 'missed');
+  assert.equal(intake.updates.handoff.source, SPF_EMERGENCY_SOURCE);
+  assert.match(intake.updates.handoff.fallback.display, /999.*70999/);
+  assert.match(intake.log.find(entry => entry.id === 'handoff-emergency-fallback').text, /nine nine nine.*seven zero nine nine nine/);
+  assert.equal(intake.log.find(entry => entry.event === 'end'), undefined);
+  intake.playback('handoff-emergency-fallback');
+  await Promise.resolve();
+  assert.equal(intake.log.find(entry => entry.event === 'end').reason, 'handoff_missed');
+  assert.throws(() => intake.request('answer', 'operator'), { status: 409 });
+});
+
+test('an urgent media failure gives guidance, while ordinary no-answer and caller disconnect do not', () => {
+  const failed = fixture();
+  failed.fragment('He is breaking in right now.', 100);
+  failed.request('answer', 'operator');
+  failed.request('media', 'operator', { state: 'failed' });
+  assert.equal(failed.updates.handoff.status, 'failed');
+  assert.ok(failed.updates.handoff.fallback);
+  assert.equal(failed.log.find(entry => entry.event === 'close_provider'), undefined);
+
+  const missed = fixture();
+  missed.fragment('Please get an operator.', 100);
+  missed.tick(200);
+  assert.equal(missed.updates.handoff.status, 'missed');
+  assert.equal(missed.updates.handoff.fallback, null);
+  assert.equal(missed.log.find(entry => entry.event === 'end').reason, 'handoff_missed');
+
+  const lost = fixture();
+  lost.fragment('He is breaking in right now.', 100);
+  lost.policy.onEvent({ type: 'media', state: 'disconnected' });
+  assert.equal(lost.updates.handoff.status, 'disconnected');
+  assert.equal(lost.updates.handoff.fallback, null);
+  assert.equal(lost.log.find(entry => entry.event === 'end').reason, 'handoff_disconnected');
+});
+
+test('late provider closure after a timed-out connection cannot publish a second outcome', async () => {
+  let finishProviderClose;
+  const intake = fixture({ closeProvider: () => new Promise(resolve => { finishProviderClose = resolve; }) });
+  intake.fragment('He is threatening to kill me.', 100);
+  intake.request('answer', 'operator');
+  signalBoth(intake);
+  intake.playback('handoff-notice');
+  intake.request('media', 'caller', { state: 'connected' });
+  intake.request('media', 'operator', { state: 'connected' });
+  intake.tick(150);
+  assert.equal(intake.updates.handoff.status, 'failed');
+  finishProviderClose();
+  await Promise.resolve();
+  assert.equal(intake.updates.handoff.status, 'failed');
+  assert.equal(intake.log.filter(entry => entry.event === 'close_provider').length, 1);
+});

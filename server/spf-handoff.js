@@ -1,0 +1,316 @@
+import { randomUUID } from 'node:crypto';
+
+export const SPF_EMERGENCY_SOURCE = Object.freeze({
+  name: 'Singapore Police Force emergency contact numbers',
+  url: 'https://www.police.gov.sg/Contact-Us',
+  verifiedAt: '2026-12-10',
+  ruleVersion: 'spf-human-handoff-v1',
+});
+
+const EMERGENCY_GUIDANCE = Object.freeze({
+  text: 'For immediate police assistance in Singapore, call nine nine nine now. If it is unsafe to talk, text seven zero nine nine nine.',
+  display: 'Call 999 for immediate police assistance in Singapore. If it is unsafe to talk, text 70999.',
+});
+const HANDOFF_NOTICE = 'I am requesting a human operator. Please stay on the line.';
+const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
+const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
+const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|cannot breathe|unconscious)\b/i;
+const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell)\b/i;
+const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
+const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
+const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
+const yesAnswer = /^(?:yes|yeah|yep|i am|we are)(?:[.!?,]|$|\s)/i;
+const terminalStates = new Set(['missed', 'failed', 'disconnected']);
+const callerUnavailable = new Set(['disconnected', 'ended', 'lost', 'closed', 'failed']);
+
+function normalise(value) {
+  return value.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+function dangerLevel(value) {
+  // Delimit clauses so a correction or a second disclosure can change the assessment.
+  const clauses = value.split(/\s+(?:but|however|actually|now)\s+|[.!?;]+/).map(text => text.trim()).filter(Boolean);
+  for (const text of clauses.reverse()) {
+    const cue = dangerNow.exec(text);
+    const beforeCue = cue ? text.slice(0, cue.index) : '';
+    const negated = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i.test(beforeCue);
+    if (cue && !negated && !historic.test(text) && !safeAnswer.test(text)) {
+      return uncertainty.test(text) ? 'unclear' : 'urgent';
+    }
+    if (!historic.test(text) && !safeAnswer.test(text) && qualifiedDanger.test(text)) return 'unclear';
+  }
+  return null;
+}
+
+function publicTransfer(transfer) {
+  if (!transfer) return null;
+  const { transferId, status, priority, fallback, source } = transfer;
+  return { transferId, status, priority, fallback, source };
+}
+
+function asError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+export function createSpfHandoff(call, {
+  noAnswerMs = 20_000,
+  urgentNoAnswerMs = 12_000,
+  connectionMs = 15_000,
+  safetyMs = 10_000,
+  fallbackMs = 16_000,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  let transfer;
+  let timer;
+  let pendingSafety;
+  let safetyAsked = false;
+  let lastFragment;
+  let callActive = false;
+  let closed = false;
+  let reachable = true;
+  let noticeFinished = false;
+  let takeoverStarted = false;
+  let terminating = false;
+  const noticeId = 'handoff-notice';
+  const safetyId = 'handoff-safety-question';
+  const fallbackId = 'handoff-emergency-fallback';
+  const connectedRoles = new Set();
+  const signalled = new Set();
+
+  function stopTimer() {
+    if (timer !== undefined) clearTimer(timer);
+    timer = undefined;
+  }
+
+  function schedule(ms, callback) {
+    stopTimer();
+    timer = setTimer(() => {
+      timer = undefined;
+      if (!closed) callback();
+    }, ms);
+    timer?.unref?.();
+  }
+
+  function publish(status, reasonCode, patch = {}, extra = {}) {
+    transfer = { ...transfer, ...extra, status };
+    call.diagnostic('handoff.transition', { transferId: transfer.transferId, status, priority: transfer.priority, reason: reasonCode });
+    call.update({ handoff: { ...transfer }, ...patch });
+    call.broadcast('spf-handoff', 'caller', publicTransfer(transfer));
+  }
+
+  function finishCall(reason) {
+    stopTimer();
+    call.end(reason);
+  }
+
+  function fail(status, reason, { callerReachable = reachable } = {}) {
+    if (!transfer || terminating || terminalStates.has(transfer.status)) return;
+    terminating = true;
+    const fallbackScheduled = transfer.priority === 'urgent' && callerReachable;
+    const label = { missed: 'Operator did not answer', failed: 'Operator audio connection failed', disconnected: 'Handoff disconnected' }[status];
+    stopTimer();
+    call.cancelSpeech('handoff_' + status);
+    publish(status, reason, { outcome: { status: 'unresolved', label, code: 'handoff_' + status } }, {
+      terminalReason: reason,
+      fallback: fallbackScheduled ? EMERGENCY_GUIDANCE : null,
+    });
+    if (!fallbackScheduled) return finishCall('handoff_' + status);
+    call.diagnostic('handoff.emergency_guidance', { transferId: transfer.transferId, reason });
+    const started = call.speak({ id: fallbackId, text: EMERGENCY_GUIDANCE.text, priority: 'urgent' });
+    if (started === false) return finishCall('handoff_' + status);
+    schedule(fallbackMs, () => finishCall('handoff_' + status));
+  }
+
+  function waitForAnswer() {
+    schedule(transfer.priority === 'urgent' ? urgentNoAnswerMs : noAnswerMs, () => fail('missed', 'operator_no_answer'));
+  }
+
+  function maybeConnect() {
+    if (closed || terminating || takeoverStarted || transfer?.status !== 'connecting' || connectedRoles.size !== 2 || !noticeFinished) return;
+    takeoverStarted = true;
+    call.cancelSpeech('human_takeover');
+    call.diagnostic('handoff.audio_connected', { transferId: transfer.transferId, caller: true, operator: true });
+    const providerClose = call.closeProvider('human_takeover');
+    function connected() {
+      if (closed || terminating || transfer.status !== 'connecting') return;
+      stopTimer();
+      publish('connected', 'two_way_audio', { outcome: { status: 'transferred', label: 'Operator connected', code: 'handoff_connected' } });
+    }
+    if (typeof providerClose?.then === 'function') {
+      providerClose.then(connected, () => fail('failed', 'provider_close_failed'));
+    } else {
+      connected();
+    }
+  }
+
+  function request({ priority, reason, evidenceIds = [] }) {
+    if (closed || !callActive || !['urgent', 'ordinary'].includes(priority)) return false;
+    if (pendingSafety && priority !== 'urgent') return false;
+    if (transfer && (terminalStates.has(transfer.status) || transfer.status === 'connected' || transfer.priority === 'urgent' || priority !== 'urgent')) return false;
+
+    const upgrading = Boolean(transfer);
+    if (!upgrading) {
+      transfer = { transferId: randomUUID() };
+      call.cancelSpeech(priority === 'urgent' ? 'urgent_handoff' : 'ordinary_handoff');
+    }
+    pendingSafety = null;
+    const fragments = call.snapshot().transcript ?? [];
+    const supportedIds = [...new Set(evidenceIds)].filter(id => fragments.some(fragment => fragment.eventId === id && fragment.speaker === 'caller'));
+    publish(transfer.status ?? 'waiting', upgrading ? 'urgent_override' : 'requested', {
+      urgency: priority === 'urgent' ? 'urgent' : 'routine',
+      nextSteps: [],
+      outcome: { status: 'handoff', label: priority === 'urgent' ? 'Urgent human handoff requested' : 'Human assistance requested', code: 'handoff_requested' },
+    }, { priority, reason, evidenceIds: supportedIds, source: priority === 'urgent' ? SPF_EMERGENCY_SOURCE : null });
+    // The same notification survives an ordinary-to-urgent update.
+    if (!upgrading) call.speak({ id: noticeId, text: HANDOFF_NOTICE, priority: 'urgent' });
+    if (transfer.status === 'waiting') waitForAnswer();
+    return true;
+  }
+
+  function escalate(ids, reason = 'Caller disclosed credible immediate danger') {
+    request({ priority: 'urgent', reason, evidenceIds: ids });
+  }
+
+  function checkSafety(ids) {
+    if (safetyAsked) return escalate(ids, 'Plausible immediate danger remains after one safety check');
+    safetyAsked = true;
+    pendingSafety = { ids };
+    call.cancelSpeech('safety_check');
+    call.update({ urgency: 'uncertain', nextSteps: [] });
+    call.diagnostic('handoff.safety_question', { reason: 'ambiguous_danger' });
+    call.speak({ id: safetyId, text: SAFETY_QUESTION, priority: 'urgent' });
+    schedule(safetyMs * 2, () => escalate(ids, 'Plausible immediate danger remains after one safety check'));
+  }
+
+  function onFragment(fragment) {
+    if (!callActive || fragment.speaker !== 'caller' || !fragment.text?.trim() || transfer?.priority === 'urgent' || terminalStates.has(transfer?.status) || transfer?.status === 'connected') return;
+    const text = normalise(fragment.text);
+    const prior = lastFragment;
+    if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
+    const nearby = prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
+    const joined = nearby ? normalise(prior.text + ' ' + fragment.text) : text;
+    const ownDanger = dangerLevel(text);
+    const joinedDanger = !ownDanger && nearby && !dangerLevel(normalise(prior.text)) ? dangerLevel(joined) : null;
+    const ids = joinedDanger ? [prior.eventId, fragment.eventId] : [fragment.eventId];
+    if (ownDanger === 'urgent' || joinedDanger === 'urgent') return escalate(ids);
+    if (pendingSafety) {
+      const evidence = [...pendingSafety.ids, fragment.eventId];
+      if (yesAnswer.test(text) || ownDanger === 'unclear' || joinedDanger === 'unclear' || uncertainty.test(text) && !safeAnswer.test(text)) {
+        return escalate(evidence, 'Caller confirmed danger or it remains plausible');
+      }
+      if (safeAnswer.test(text)) {
+        pendingSafety = null;
+        stopTimer();
+        call.update({ urgency: 'routine' });
+        call.diagnostic('handoff.safety_answer', { reason: 'caller_reported_safe' });
+        return;
+      }
+      return;
+    }
+    if ((ownDanger === 'unclear' || joinedDanger === 'unclear') && !transfer) return checkSafety(ids);
+    if (ownDanger === 'unclear' || joinedDanger === 'unclear') return escalate(ids, 'Plausible immediate danger disclosed during handoff');
+    if (ordinaryRequest.test(joined)) {
+      request({ priority: 'ordinary', reason: 'Caller asked to speak with a person', evidenceIds: nearby && !ordinaryRequest.test(text) ? [prior.eventId, fragment.eventId] : ids });
+    }
+  }
+
+  function onEvent(event) {
+    if (closed) return;
+    if (event.type === 'call') {
+      if (event.state === 'ready' || event.state === 'active') {
+        callActive = event.state === 'active';
+      } else if (event.state === 'review' || event.state === 'reset') {
+        callActive = false;
+        if (event.state === 'review' && transfer && !terminalStates.has(transfer.status)) {
+          const completedHandoff = transfer.status === 'connected' && event.reason === 'hangup';
+          publish('disconnected', event.reason ?? 'call_ended', {
+            outcome: completedHandoff
+              ? { status: 'transferred', label: 'Call ended after handoff', code: 'handoff_completed' }
+              : { status: 'unresolved', label: 'Call disconnected', code: 'handoff_disconnected' },
+          }, { terminalReason: event.reason });
+        }
+        stopTimer();
+        if (event.state === 'reset') closed = true;
+      }
+    } else if (event.type === 'fragment') {
+      onFragment(event);
+    } else if (event.type === 'media') {
+      reachable = !callerUnavailable.has(event.state);
+      if (!reachable) fail('disconnected', 'caller_disconnected', { callerReachable: false });
+    } else if (event.type === 'playback') {
+      if (event.id === noticeId && ['completed', 'interrupted', 'stalled'].includes(event.state)) {
+        noticeFinished = true;
+        queueMicrotask(maybeConnect);
+      } else if (event.id === safetyId && pendingSafety && ['completed', 'interrupted', 'stalled'].includes(event.state)) {
+        schedule(safetyMs, () => escalate(pendingSafety.ids, 'Plausible immediate danger remains after one safety check'));
+      } else if (event.id === fallbackId && transfer?.fallback && ['completed', 'interrupted', 'stalled'].includes(event.state)) {
+        queueMicrotask(() => {
+          if (!closed) finishCall('handoff_' + transfer.status);
+        });
+      }
+    }
+  }
+
+  function onRequest({ route, role, method, body = {} }) {
+    if (!['handoff/answer', 'handoff/signal', 'handoff/media'].includes(route)) return;
+    if (method !== 'POST') throw asError(405, 'Handoff commands require POST.');
+    if (route === 'handoff/answer' && role !== 'operator') throw asError(403, 'Operator authorization required.');
+    if (!['operator', 'caller'].includes(role)) throw asError(403, 'Call authorization required.');
+    if (closed || !callActive || !transfer || body.transferId !== transfer.transferId) throw asError(409, 'This handoff is no longer available.');
+
+    if (route === 'handoff/answer') {
+      if (transfer.status !== 'waiting') throw asError(409, 'This handoff has already been answered or closed.');
+      publish('connecting', 'operator_answered');
+      schedule(connectionMs, () => fail('failed', 'audio_connection_timeout'));
+      return { ok: true };
+    }
+
+    if (route === 'handoff/signal') {
+      const { description } = body;
+      const expected = role === 'operator' ? 'offer' : 'answer';
+      if (description?.type !== expected || typeof description.sdp !== 'string' || description.sdp.length > 48_000 || !description.sdp.startsWith('v=0')) {
+        throw asError(400, 'Invalid handoff session description.');
+      }
+      if (transfer.status !== 'connecting') throw asError(409, 'Handoff audio negotiation has ended.');
+      if (signalled.has(role)) return { ok: true };
+      if (role === 'caller' && !signalled.has('operator')) throw asError(409, 'Handoff audio offer is pending.');
+      signalled.add(role);
+      call.broadcast('spf-handoff-signal', role === 'operator' ? 'caller' : 'operator', {
+        transferId: transfer.transferId,
+        description: { type: expected, sdp: description.sdp },
+      });
+      return { ok: true };
+    }
+
+    if (terminalStates.has(transfer.status)) throw asError(409, 'This handoff has ended.');
+    if (body.state === 'disconnected') {
+      if (transfer.status === 'waiting' && role !== 'caller') throw asError(409, 'Awaiting an operator answer.');
+      fail('disconnected', role + '_disconnected', { callerReachable: role === 'operator' && reachable });
+    } else if (body.state === 'failed') {
+      if (transfer.status !== 'connecting') throw asError(409, 'Handoff audio is no longer connecting.');
+      fail('failed', role + '_media_failed');
+    } else if (body.state === 'connected') {
+      if (transfer.status !== 'connecting' || signalled.size !== 2) throw asError(409, 'Handoff audio is no longer connecting.');
+      if (connectedRoles.has(role)) return { ok: true };
+      connectedRoles.add(role);
+      call.diagnostic('handoff.browser_audio_ready', { transferId: transfer.transferId, role });
+      maybeConnect();
+    } else {
+      throw asError(400, 'Invalid handoff media state.');
+    }
+    return { ok: true };
+  }
+
+  return {
+    onEvent,
+    onRequest,
+    request,
+    ownsConversation: () => Boolean(transfer || pendingSafety),
+    hasUrgency: () => transfer?.priority === 'urgent' || Boolean(pendingSafety),
+    close() {
+      closed = true;
+      stopTimer();
+    },
+  };
+}

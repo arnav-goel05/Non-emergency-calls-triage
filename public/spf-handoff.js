@@ -1,0 +1,195 @@
+const terminalStates = new Set(['missed', 'failed', 'disconnected']);
+
+function abortError() {
+  return new DOMException('Handoff audio was closed.', 'AbortError');
+}
+
+function gatherIce(peer, signal) {
+  if (peer.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    function cleanUp() {
+      peer.removeEventListener('icegatheringstatechange', onGathering);
+      signal.removeEventListener('abort', onAbort);
+    }
+    function onGathering() {
+      if (peer.iceGatheringState !== 'complete') return;
+      cleanUp();
+      resolve();
+    }
+    function onAbort() {
+      cleanUp();
+      reject(abortError());
+    }
+    if (signal.aborted) return onAbort();
+    peer.addEventListener('icegatheringstatechange', onGathering);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function createSpfHandoffPeer({
+  role, request, subscribe, microphone, audio, rtcConfiguration,
+  onState = () => {}, onTakeover = () => {}, onDiagnostic = () => {},
+}) {
+  let handoff;
+  let negotiation;
+  let answering = false;
+  let closed = false;
+
+  function release() {
+    if (!negotiation) return;
+    const current = negotiation;
+    negotiation = undefined;
+    current.abort.abort();
+    current.peer.close();
+    clearTimeout(current.disconnectTimer);
+    if (role === 'operator') current.stream.getTracks().forEach(track => track.stop());
+    audio.muted = true;
+    audio.pause();
+    audio.srcObject = null;
+  }
+
+  function update(next) {
+    if (closed) return;
+    const previous = handoff;
+    handoff = next;
+    if (!next || terminalStates.has(next.status) || previous?.transferId && previous.transferId !== next.transferId) release();
+    if (next?.status === 'connected' && previous?.status !== 'connected' && negotiation?.transferId === next.transferId) {
+      onTakeover();
+      audio.muted = false;
+      onDiagnostic({ event: 'playback_unmuted', transferId: next.transferId, role });
+    }
+    onState(next);
+  }
+
+  async function postState(transferId, state, options) {
+    await request('handoff/media', { transferId, state }, options);
+  }
+
+  async function reportFailure(transferId) {
+    if (closed || !handoff || handoff.transferId !== transferId || terminalStates.has(handoff.status)) return;
+    const state = handoff.status === 'connected' ? 'disconnected' : 'failed';
+    release();
+    try {
+      await postState(transferId, state);
+    } catch {
+      // The server may already have closed the call or the network may have gone away.
+    }
+  }
+
+  function prepare(transferId, stream) {
+    if (!stream?.getAudioTracks().some(track => track.readyState === 'live')) throw new Error('Microphone audio is unavailable.');
+    const peer = new RTCPeerConnection(rtcConfiguration);
+    const abort = new AbortController();
+    const current = { transferId, stream, peer, abort, audioStarted: false, reported: false, remoteTrack: null, disconnectTimer: null };
+    negotiation = current;
+    audio.muted = true;
+
+    function reportReady() {
+      if (negotiation !== current || current.reported || !current.descriptionSent || peer.connectionState !== 'connected' || !current.audioStarted || current.remoteTrack?.muted || current.remoteTrack?.readyState !== 'live') return;
+      if (!stream.getAudioTracks().some(track => track.readyState === 'live')) return;
+      current.reported = true;
+      onDiagnostic({ event: 'media_ready', transferId, role, incomingTrack: true, outgoingTrack: true });
+      postState(transferId, 'connected').catch(() => reportFailure(transferId));
+    }
+
+    current.reportReady = reportReady;
+    peer.addEventListener('track', async (event) => {
+      if (negotiation !== current || event.track.kind !== 'audio') return;
+      current.remoteTrack = event.track;
+      audio.srcObject = new MediaStream([event.track]);
+      event.track.addEventListener('unmute', reportReady, { signal: abort.signal });
+      event.track.addEventListener('ended', () => reportFailure(transferId), { signal: abort.signal });
+      try {
+        await audio.play();
+        current.audioStarted = true;
+        reportReady();
+      } catch {
+        if (negotiation === current) await reportFailure(transferId);
+      }
+    });
+    peer.addEventListener('connectionstatechange', () => {
+      if (negotiation !== current) return;
+      clearTimeout(current.disconnectTimer);
+      if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+        void reportFailure(transferId);
+      } else if (peer.connectionState === 'disconnected') {
+        current.disconnectTimer = setTimeout(() => void reportFailure(transferId), 1_500);
+      } else {
+        reportReady();
+      }
+    });
+    for (const track of stream.getAudioTracks()) {
+      peer.addTrack(track, stream);
+      track.addEventListener('ended', () => reportFailure(transferId), { signal: abort.signal });
+    }
+    return current;
+  }
+
+  async function sendDescription(current, description) {
+    await current.peer.setLocalDescription(description);
+    await gatherIce(current.peer, current.abort.signal);
+    if (closed || current !== negotiation) throw abortError();
+    const { type, sdp } = current.peer.localDescription;
+    await request('handoff/signal', { transferId: current.transferId, description: { type, sdp } });
+    current.descriptionSent = true;
+    current.reportReady();
+  }
+
+  async function onSignal(message) {
+    const { transferId, description } = message;
+    if (closed || handoff?.transferId !== transferId || handoff.status !== 'connecting') return;
+    try {
+      if (role === 'caller' && description.type === 'offer' && !negotiation) {
+        const current = prepare(transferId, microphone());
+        await current.peer.setRemoteDescription(description);
+        await sendDescription(current, await current.peer.createAnswer());
+      } else if (role === 'operator' && description.type === 'answer' && negotiation && !negotiation.peer.remoteDescription) {
+        await negotiation.peer.setRemoteDescription(description);
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') await reportFailure(transferId);
+    }
+  }
+
+  const unsubscribeSignal = subscribe('spf-handoff-signal', message => void onSignal(message));
+
+  return {
+    update,
+    async answer() {
+      if (role !== 'operator' || answering || closed || handoff?.status !== 'waiting') return;
+      const transferId = handoff.transferId;
+      answering = true;
+      let accepted = false;
+      let stream;
+      try {
+        await request('handoff/answer', { transferId });
+        accepted = true;
+        if (closed || handoff?.transferId !== transferId || terminalStates.has(handoff.status)) return;
+        if (handoff.status === 'waiting') update({ ...handoff, status: 'connecting' });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
+        if (closed || handoff?.transferId !== transferId || handoff.status !== 'connecting') {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        const current = prepare(transferId, stream);
+        await sendDescription(current, await current.peer.createOffer());
+      } catch (error) {
+        if (stream) stream.getTracks().forEach(track => track.stop());
+        if (accepted && error.name !== 'AbortError') await reportFailure(transferId);
+        if (!accepted) throw error;
+      } finally {
+        answering = false;
+      }
+    },
+    disconnect() {
+      if (!handoff || !['waiting', 'connecting', 'connected'].includes(handoff.status) || role === 'operator' && handoff.status === 'waiting') return;
+      void postState(handoff.transferId, 'disconnected', { keepalive: true }).catch(() => {});
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      unsubscribeSignal?.();
+      release();
+    },
+  };
+}
