@@ -421,14 +421,14 @@ test('SPF retries a failed yield once and offers application speech without reco
   const reject = client_event_id => call.relay.emit({ type: 'error', error: { client_event_id } });
   assert.equal((await post('playback', 'started')).status, 200);
   assert.equal((await post('playback', 'stalled')).status, 200);
-  assert.equal((await post('media', 'provider_yield')).status, 200);
+  assert.deepEqual((await post('media', 'provider_yield')).data, { ok: true, outcome: 'requested' });
   reject('unrelated-command');
   assert.equal((await snapshot()).failedProviderYield, undefined);
   reject('yield-provider-1');
   assert.equal((await snapshot()).failedProviderYield, id);
-  assert.equal((await post('media', 'playback_blocked')).status, 200);
+  assert.deepEqual((await post('media', 'playback_blocked')).data, { ok: true, outcome: 'scheduled' });
   assert.equal((await snapshot()).speech.id, 'recovery:provider-1');
-  assert.equal((await post('media', 'playback_blocked')).status, 200);
+  assert.deepEqual((await post('media', 'playback_blocked')).data, { ok: true, outcome: 'scheduled' });
   reject('yield-provider-1-retry');
   assert.deepEqual(call.commands.filter(item => item.type === 'session.instructions.append').map(item => item.event_id),
     ['yield-provider-1', 'yield-provider-1-retry']);
@@ -443,11 +443,14 @@ test('SPF can yield an unheard provider burst without creating a provider playba
   const call = await scenario(t);
   const id = 'provider-gate-1';
   const hold = () => call.caller('/media', { attempt: 'a'.repeat(32), kind: 'media', state: 'provider_yield', id });
-  await hold();
+  assert.deepEqual((await hold()).data, { ok: true, outcome: 'unavailable' });
+  assert.deepEqual((await call.caller('/media', { attempt: 'a'.repeat(32), kind: 'media', state: 'playback_blocked', id })).data,
+    { ok: true, outcome: 'unavailable' });
   assert.equal(call.commands.length, 0);
   await call.media('speech_started');
-  await hold();
-  await hold();
+  await call.media('speech_ended');
+  assert.deepEqual((await hold()).data, { ok: true, outcome: 'requested' });
+  assert.deepEqual((await hold()).data, { ok: true, outcome: 'requested' });
   assert.deepEqual(call.commands.map(item => item.event_id), ['yield-provider-gate-1']);
   const interrupted = await call.caller('/media', { attempt: 'a'.repeat(32), kind: 'playback', state: 'started', id });
   assert.equal(interrupted.status, 409);

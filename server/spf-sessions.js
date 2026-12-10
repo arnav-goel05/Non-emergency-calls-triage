@@ -80,6 +80,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let latestCallerEndMs = 0;
     let latestAssistantEndMs = 0;
     let callerSpeaking = false;
+    let callerSpeechEndedAt = -Infinity;
     let providerState = 'idle';
     let lease;
     let muted = false;
@@ -255,7 +256,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function requestProviderYield(id, retry = false) {
       const command = 'yield-' + id + (retry ? '-retry' : '');
-      const gate = { id, command, afterOutput: latestAssistantEndMs, retry, reported: retry };
+      const gate = {
+        id, command, afterOutput: latestAssistantEndMs, retry, reported: retry,
+        recoveryQueued: retry && interruption?.id === id && interruption.recoveryQueued,
+      };
       interruption = gate;
       const sent = live?.send({
         type: 'session.instructions.append',
@@ -265,6 +269,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       });
       if (!sent) gate.failed = true;
       diagnostic(sent ? 'voice.provider_yield_requested' : 'voice.provider_yield_failed', { id, clientEventId: command });
+      return sent ? 'requested' : 'command_failed';
     }
 
     function closeProvider(cause = 'handoff') {
@@ -511,25 +516,28 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (body.kind === 'media' && body.state === 'provider_yield') {
         const id = speechId(body.id);
         const stalled = /^provider-[1-9]\d{0,4}$/.test(id) && playout.get(id)?.state === 'stalled';
-        const unheard = /^provider-gate-[1-9]\d{0,4}$/.test(id) && (callerSpeaking || activeSpeech);
-        if (providerState === 'open' && (stalled || unheard) && !segment && !interruption) {
-          requestProviderYield(id);
-          publish();
-        }
-        return { ok: true };
+        // The browser keeps the caller's floor briefly through a natural pause,
+        // even after its microphone activity event has ended.
+        const unheard = /^provider-gate-[1-9]\d{0,4}$/.test(id) &&
+          (callerSpeaking || now() - callerSpeechEndedAt < 840 || activeSpeech);
+        if (!id || providerState !== 'open' || segment) return { ok: true, outcome: 'unavailable' };
+        if (interruption?.id === id) return { ok: true, outcome: interruption.failed ? 'command_failed' : 'requested' };
+        if (interruption || (!stalled && !unheard)) return { ok: true, outcome: 'unavailable' };
+        const outcome = requestProviderYield(id);
+        publish();
+        return { ok: true, outcome };
       }
       if (body.kind === 'media' && body.state === 'playback_blocked') {
-        if (providerState === 'open' && interruption?.id === body.id && !interruption.reported) {
-          const { id, failed } = interruption;
-          interruption.reported = true;
-          diagnostic('voice.provider_playback_blocked', { id });
-          if (failed) requestProviderYield(id, true);
-          if (!activeSpeech && !queue.length && !dashboard.handoff) {
-            speak({ id: 'recovery:' + id, text: 'The AI audio did not come through. You can continue speaking or ask for the demo operator.' });
-          }
-          publish();
-        }
-        return { ok: true };
+        if (providerState !== 'open' || !interruption || interruption.id !== body.id) return { ok: true, outcome: 'unavailable' };
+        const { id, failed, reported, recoveryQueued } = interruption;
+        if (reported) return { ok: true, outcome: recoveryQueued ? 'scheduled' : 'unavailable' };
+        interruption.reported = true;
+        diagnostic('voice.provider_playback_blocked', { id });
+        if (failed) requestProviderYield(id, true);
+        interruption.recoveryQueued = !activeSpeech && !queue.length && !dashboard.handoff &&
+          speak({ id: 'recovery:' + id, text: 'The AI audio did not come through. You can continue speaking or ask for the demo operator.' });
+        publish();
+        return { ok: true, outcome: interruption.recoveryQueued ? 'scheduled' : 'unavailable' };
       }
       if (body.kind !== 'media' || !browserMediaStates.has(body.state)) fail(400, 'Unknown media event.');
       const { state: mediaState } = body;
@@ -543,7 +551,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       if (providerState !== 'open' && ['disconnected', 'stalled', 'recovered'].includes(mediaState)) return { ok: true };
       if (mediaState === 'muted' || mediaState === 'unmuted') muted = mediaState === 'muted';
-      if (mediaState === 'speech_started' || mediaState === 'speech_ended') callerSpeaking = mediaState === 'speech_started';
+      if (mediaState === 'speech_started') callerSpeaking = true;
+      if (mediaState === 'speech_ended' && callerSpeaking) {
+        callerSpeaking = false;
+        callerSpeechEndedAt = now();
+      }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
       diagnostic(`voice.media_${mediaState}`, { state: mediaState, muted, reason: cause });
       notify({ type: 'media', state: mediaState, muted, reason: cause, offsetMs: offset() });

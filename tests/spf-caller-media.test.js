@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfCallerVoice } from '../public/spf-voice.js';
 
-function browser(t) {
+function browser(t, outcomes = {}) {
   const posts = [];
+  const errors = [];
+  const statuses = [];
   let now = 1;
   let sample;
   let peer;
   let utterance;
   const levels = { microphone: 0, provider: 0 };
+  const providerSamples = new Map();
+  const heard = [];
   class Track extends EventTarget {
     stop() { this.stopped = true; }
   }
@@ -24,19 +28,31 @@ function browser(t) {
     }
     pause() { this.paused = true; }
   }
+  function node(level = () => 0) {
+    return {
+      level,
+      connect(next) { next.input = this; },
+      disconnect() {},
+    };
+  }
   class Context {
     state = 'running';
     async resume() {}
     async close() {}
-    createMediaStreamSource(stream) {
-      return {
-        connect(meter) {
-          meter.getFloatTimeDomainData = values => values.fill(levels[stream.tracks[0].source]);
-        },
-        disconnect() {},
-      };
+    createMediaStreamSource(stream) { return node(() => levels[stream.tracks[0].source]); }
+    createAnalyser() {
+      return { getFloatTimeDomainData(values) { values.fill(this.input.level()); } };
     }
-    createAnalyser() { return {}; }
+    createDelay() {
+      const delayTime = { value: 0 };
+      return { ...node(() => providerSamples.get(now - delayTime.value * 1000) ?? 0), delayTime };
+    }
+    createMediaStreamDestination() {
+      const stream = new Stream([new Track()]);
+      const destination = { stream };
+      stream.level = () => destination.input.level();
+      return destination;
+    }
   }
   class Peer extends EventTarget {
     channel = new EventTarget();
@@ -68,6 +84,7 @@ function browser(t) {
   install('RTCPeerConnection', Peer);
   install('MediaStream', Stream);
   install('AudioContext', Context);
+  install('Audio', Audio);
   install('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
   install('speechSynthesis', {
     getVoices: () => [{ localService: true, lang: 'en-SG' }],
@@ -85,16 +102,23 @@ function browser(t) {
   t.mock.method(performance, 'now', () => now);
   const audio = new Audio();
   const voice = createSpfCallerVoice({
-    async request(route, body) { posts.push({ route, ...body }); return { sdp: 'fixture SDP' }; },
-    remoteAudio: audio, disclosureAudio: new Audio(), onStatus() {}, onError() {},
+    async request(route, body) {
+      posts.push({ route, ...body });
+      if (outcomes[body.state] instanceof Error) throw outcomes[body.state];
+      return outcomes[body.state] ?? { sdp: 'fixture SDP', outcome: body.state === 'provider_yield' ? 'requested' : 'scheduled' };
+    },
+    remoteAudio: audio, disclosureAudio: new Audio(),
+    onStatus: value => statuses.push(value), onError: value => errors.push(value),
   });
   return {
-    voice, audio, posts, levels, microphone,
+    voice, audio, errors, statuses, posts, levels, microphone, heard,
     tick(duration, values = {}) {
       Object.assign(levels, values);
       for (const end = now + duration; now < end;) {
         now += 40;
+        providerSamples.set(now, levels.provider);
         sample();
+        if (!audio.muted) heard.push(audio.srcObject.level());
       }
     },
     flush: () => new Promise(resolve => setImmediate(resolve)),
@@ -153,7 +177,97 @@ test('remote playback survives an ordinary pause and suppresses stale sound duri
   assert.equal(state.audio.muted, true);
   state.tick(40, { provider: 0.025 });
   assert.equal(state.audio.muted, false);
+  state.tick(200);
   await state.flush();
+  assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
+});
+
+test('provider output survives a post-drain onset one sample before matching fresh evidence', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(240, { provider: 0.025 });
+  state.tick(1280, { microphone: 0.04 });
+  state.tick(680, { microphone: 0, provider: 0 });
+  const before = state.heard.length;
+  state.tick(40, { provider: 0.018 });
+  assert.equal(state.audio.muted, true);
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2500 });
+  state.tick(40, { provider: 0.025 });
+  state.tick(1800);
+  await state.flush();
+  assert.equal(state.audio.muted, false);
+  // The delayed stream starts from the original early sample, not the later burst.
+  assert.equal(state.heard.slice(before).find(level => level > 0), 0.018);
+  assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
+  assert.equal(state.posts.some(item => item.state === 'playback_blocked'), false);
+});
+
+test('provider output does not start during a natural pause within caller speech', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(640, { microphone: 0.04 });
+  state.tick(600, { microphone: 0 });
+  state.tick(160, { provider: 0.025 });
+  assert.equal(state.audio.muted, true);
+  state.tick(640, { microphone: 0.04 });
+  await state.flush();
+  assert.equal(state.posts.some(item => item.id === 'provider-1' && item.state === 'started'), false);
+  assert.ok(state.posts.some(item => item.id === 'provider-gate-1' && item.state === 'provider_yield'));
+});
+
+test('failed yield and a no-op playback report produce bounded visible recovery', async (t) => {
+  const state = browser(t, {
+    provider_yield: new Error('Connection failed'),
+    playback_blocked: { ok: true, outcome: 'unavailable' },
+  });
+  await state.voice.start();
+  state.tick(640, { microphone: 0.04 });
+  state.tick(400, { provider: 0.025 });
+  await state.flush();
+  state.tick(3000);
+  assert.deepEqual(state.errors.filter(Boolean), []);
+  state.tick(3000, { microphone: 0 });
+  await state.flush();
+  assert.match(state.errors.at(-1), /AI audio did not come through/);
+  assert.equal(state.statuses.at(-1), 'AI audio unavailable');
+  assert.equal(state.audio.muted, true);
+  assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
+  assert.equal(state.utterance, undefined);
+  assert.equal(state.posts.some(item => item.kind === 'playback' && item.id === 'provider-1'), false);
+});
+
+test('first raw caller activity suppresses pending native playback until the caller has the floor', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(200, { provider: 0.025 });
+  state.tick(40, { microphone: 0.04 });
+  assert.equal(state.audio.muted, true);
+  assert.equal(state.heard.some(level => level > 0), false);
+  state.tick(160);
+  await state.flush();
+  assert.equal(state.posts.some(item => item.id === 'provider-1' && item.state === 'started'), false);
+  assert.ok(state.posts.some(item => item.id === 'provider-gate-1' && item.state === 'provider_yield'));
+});
+
+test('too-late proof leaves the burst muted, and fresh proof can recover a later reply', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(240, { provider: 0.025 });
+  state.tick(1280, { microphone: 0.04 });
+  state.tick(680, { microphone: 0, provider: 0 });
+  state.tick(200, { provider: 0.025 });
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2500 });
+  state.tick(3100);
+  await state.flush();
+  assert.equal(state.audio.muted, true);
+  assert.equal(state.statuses.at(-1), 'AI audio unavailable');
+  state.tick(400, { provider: 0 });
+  state.tick(40, { provider: 0.018 });
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 8000 });
+  state.tick(240, { provider: 0.025 });
+  await state.flush();
+  assert.equal(state.audio.muted, false);
+  assert.equal(state.statuses.at(-1), undefined);
   assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
 });
 
@@ -184,7 +298,7 @@ test('missing output captions lead to a single local recovery while the micropho
 test('urgent local speech suppresses a stalled provider tail before and after the prompt', async (t) => {
   const state = browser(t);
   await state.voice.start();
-  state.tick(240, { provider: 0.025 });
+  state.tick(280, { provider: 0.025 });
   state.audio.dispatchEvent(new Event('waiting'));
   const speech = { id: 'urgent', text: 'Local prompt', priority: 'urgent' };
   state.voice.update({ state: 'active', speech });
@@ -222,6 +336,7 @@ test('provider output that begins while the caller already has the floor stays u
   state.tick(40, { provider: 0.025 });
   assert.equal(state.audio.muted, false);
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
+  state.tick(200);
   await state.flush();
   assert.ok(state.posts.some(item => item.id === 'provider-1' && item.state === 'started'));
 });
