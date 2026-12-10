@@ -57,6 +57,7 @@ export function createSpfHandoffPeer({
       onTakeover();
       audio.muted = false;
       onDiagnostic({ event: 'playback_unmuted', transferId: next.transferId, role });
+      postState(next.transferId, 'playback_unmuted').catch(() => {});
     }
     onState(next);
   }

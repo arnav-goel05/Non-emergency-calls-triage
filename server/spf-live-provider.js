@@ -47,18 +47,24 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {
     const ws = new WebSocket(sidebandUrl, { headers, handshakeTimeout: 6_000, maxPayload: 256 * 1024 });
     let closing = false;
     let closed = false;
+    let confirmed = false;
     let closeTimer;
     let closedResolve;
     const closedPromise = new Promise((resolve) => { closedResolve = resolve; });
     function send(event) {
-      if (ws.readyState !== WebSocket.OPEN || closed) return false;
-      ws.send(JSON.stringify(event));
-      return true;
+      if (ws.readyState !== WebSocket.OPEN || closed || confirmed) return false;
+      try {
+        ws.send(JSON.stringify(event));
+        return true;
+      } catch {
+        return false;
+      }
     }
     ws.on('message', (raw) => {
       let event;
       try { event = JSON.parse(raw); } catch { return; }
       if (event?.type === 'session.closed') {
+        confirmed = true;
         onEvent(event);
         ws.close();
         return;
@@ -69,8 +75,8 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {
     ws.once('close', () => {
       closed = true;
       clearTimeout(closeTimer);
-      closedResolve();
-      if (!closing) onDisconnect('sideband_lost');
+      closedResolve(confirmed);
+      if (!closing && !confirmed) onDisconnect('sideband_lost');
     });
 
     await new Promise((resolve, reject) => {
@@ -83,7 +89,7 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {
       sdp: transport.sdp,
       send,
       close() {
-        if (closing || closed) return closedPromise;
+        if (closing || closed || confirmed) return closedPromise;
         closing = true;
         if (send({ type: 'session.close' })) {
           closeTimer = setTimeout(() => ws.terminate(), 1500);

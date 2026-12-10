@@ -76,6 +76,7 @@ export function createSpfHandoff(call, {
   const safetyId = 'handoff-safety-question';
   const fallbackId = 'handoff-emergency-fallback';
   const connectedRoles = new Set();
+  const playingRoles = new Set();
   const signalled = new Set();
 
   function stopTimer() {
@@ -286,7 +287,12 @@ export function createSpfHandoff(call, {
     }
 
     if (terminalStates.has(transfer.status)) throw asError(409, 'This handoff has ended.');
-    if (body.state === 'disconnected') {
+    if (body.state === 'playback_unmuted') {
+      if (transfer.status !== 'connected' || !connectedRoles.has(role)) throw asError(409, 'Handoff audio has not connected.');
+      if (playingRoles.has(role)) return { ok: true };
+      playingRoles.add(role);
+      call.diagnostic('handoff.playback_unmuted', { transferId: transfer.transferId, role });
+    } else if (body.state === 'disconnected') {
       if (transfer.status === 'waiting' && role !== 'caller') throw asError(409, 'Awaiting an operator answer.');
       fail('disconnected', role + '_disconnected', { callerReachable: role === 'operator' && reachable });
     } else if (body.state === 'failed') {

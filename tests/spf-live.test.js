@@ -252,9 +252,11 @@ test('browser playback tracker requires measured sound and leaves a gap before c
   tracker.sample(false, 2030);
   assert.equal(tracker.playing(), true);
   tracker.sample(false, 2200);
+  assert.equal(tracker.playing(), true);
+  tracker.sample(false, 3030);
   assert.deepEqual(events[1], { state: 'completed', id: 'provider-1', durationMs: 970 });
   tracker.sample(true, 3200);
-  assert.equal(tracker.interrupt('local_interruption'), true);
+  assert.equal(tracker.interrupt('local_interruption'), 'provider-2');
   assert.equal(tracker.interrupt('local_interruption'), false);
   assert.deepEqual(events.at(-1), { state: 'interrupted', id: 'provider-2', reason: 'local_interruption' });
 });

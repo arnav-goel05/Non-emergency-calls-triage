@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createSpfCallerVoice } from '../public/spf-voice.js';
+
+function browser(t) {
+  const posts = [];
+  let now = 1;
+  let sample;
+  let peer;
+  let utterance;
+  const levels = { microphone: 0, provider: 0 };
+  class Track extends EventTarget {
+    stop() { this.stopped = true; }
+  }
+  class Stream {
+    constructor(tracks) { this.tracks = tracks; }
+    getAudioTracks() { return this.tracks; }
+    getTracks() { return this.tracks; }
+  }
+  class Audio extends EventTarget {
+    async play() {
+      this.paused = false;
+      queueMicrotask(() => this.dispatchEvent(new Event('ended')));
+    }
+    pause() { this.paused = true; }
+  }
+  class Context {
+    state = 'running';
+    async resume() {}
+    async close() {}
+    createMediaStreamSource(stream) {
+      return {
+        connect(meter) {
+          meter.getFloatTimeDomainData = values => values.fill(levels[stream.tracks[0].source]);
+        },
+        disconnect() {},
+      };
+    }
+    createAnalyser() { return {}; }
+  }
+  class Peer extends EventTarget {
+    channel = new EventTarget();
+    iceGatheringState = 'complete';
+    constructor() {
+      super();
+      peer = this;
+    }
+    createDataChannel() { return this.channel; }
+    addTrack(track) {
+      this.track = track;
+      return { replaceTrack: async next => { this.track = next; } };
+    }
+    async createOffer() { return { sdp: 'fixture SDP' }; }
+    async setLocalDescription(description) { this.localDescription = description; }
+    async setRemoteDescription() {
+      this.channel.dispatchEvent(new MessageEvent('message', { data: '{"type":"session.started"}' }));
+      this.dispatchEvent(Object.assign(new Event('track'), { track: Object.assign(new Track(), { source: 'provider' }) }));
+    }
+    close() { this.closed = true; }
+  }
+  const original = new Map();
+  function install(key, value) {
+    original.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  const microphone = new Stream([Object.assign(new Track(), { source: 'microphone' })]);
+  install('navigator', { mediaDevices: { async getUserMedia() { return microphone; } } });
+  install('RTCPeerConnection', Peer);
+  install('MediaStream', Stream);
+  install('AudioContext', Context);
+  install('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
+  install('speechSynthesis', {
+    getVoices: () => [{ localService: true, lang: 'en-SG' }],
+    speak(item) { utterance = item; item.onstart(); },
+    cancel() { utterance = undefined; },
+  });
+  t.after(() => {
+    for (const [key, descriptor] of original) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  t.mock.method(globalThis, 'setInterval', (callback) => { sample = callback; });
+  t.mock.method(globalThis, 'setTimeout', () => {});
+  t.mock.method(performance, 'now', () => now);
+  const audio = new Audio();
+  const voice = createSpfCallerVoice({
+    async request(route, body) { posts.push({ route, ...body }); return { sdp: 'fixture SDP' }; },
+    remoteAudio: audio, disclosureAudio: new Audio(), onStatus() {}, onError() {},
+  });
+  return {
+    voice, audio, posts, levels, microphone,
+    tick(duration, values = {}) {
+      Object.assign(levels, values);
+      for (const end = now + duration; now < end;) {
+        now += 40;
+        sample();
+      }
+    },
+    flush: () => new Promise(resolve => setImmediate(resolve)),
+    get peer() { return peer; },
+    get utterance() { return utterance; },
+  };
+}
+
+test('remote playback survives an ordinary pause and suppresses stale sound during a sustained interruption', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(240, { provider: 0.025 });
+  state.tick(1080, { provider: 0 });
+  await state.flush();
+  const completions = () => state.posts.filter(item => item.id === 'provider-1' && item.state === 'completed');
+  assert.equal(completions().length, 0);
+  state.tick(360, { provider: 0.025, microphone: 0.04 });
+  assert.equal(state.audio.muted, false);
+  state.tick(320, { microphone: 0 });
+  state.tick(1280, { microphone: 0.04 });
+  assert.equal(state.audio.muted, true);
+  state.tick(440, { provider: 0 });
+  state.tick(160, { provider: 0.025 });
+  assert.equal(state.audio.muted, true);
+  assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
+  await state.flush();
+  assert.deepEqual(state.posts.filter(item => item.reason === 'local_interruption').map(item => item.id), ['provider-1']);
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1' });
+  state.tick(160);
+  assert.equal(state.audio.muted, true);
+  state.tick(320, { microphone: 0 });
+  assert.equal(state.audio.muted, false);
+  await state.flush();
+  assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
+});
+
+test('a provider waiting event does not block the urgent local fallback', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.audio.dispatchEvent(new Event('waiting'));
+  state.voice.update({ state: 'active', providerState: 'closed', speech: { id: 'fallback', text: 'Call emergency services.', priority: 'urgent' } });
+  state.tick(40);
+  assert.equal(state.utterance?.text, 'Call emergency services.');
+  state.utterance.onend();
+  await state.flush();
+  assert.deepEqual(state.posts.filter(item => item.id === 'fallback').map(item => item.state), ['started', 'completed']);
+});
+
+test('closing the provider preserves the caller audio track and stops it at call end', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.voice.update({ state: 'active', providerState: 'closing', handoff: { status: 'connecting' } });
+  await state.flush();
+  assert.equal(state.peer.track, null);
+  assert.ok(state.posts.some(item => item.state === 'provider_detached'));
+  state.peer.channel.dispatchEvent(new Event('close'));
+  assert.equal(state.voice.active(), true);
+  assert.equal(state.microphone.getAudioTracks()[0].stopped, undefined);
+  state.voice.update({ state: 'active', providerState: 'closed', handoff: { status: 'connected' } });
+  assert.equal(state.peer.closed, true);
+  assert.equal(state.voice.microphone(), state.microphone);
+  state.voice.update({ state: 'review' });
+  assert.equal(state.microphone.getAudioTracks()[0].stopped, true);
+});
+
+test('nonurgent application speech waits for caller activity, including before the speech-start report', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.voice.update({ state: 'active', speech: { id: 'question', text: 'Which line was it?' } });
+  state.tick(80, { microphone: 0.04 });
+  assert.equal(state.utterance, undefined);
+  state.tick(1200);
+  assert.equal(state.utterance, undefined);
+  state.tick(320, { microphone: 0 });
+  assert.equal(state.utterance?.text, 'Which line was it?');
+});

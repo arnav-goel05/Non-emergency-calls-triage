@@ -3,10 +3,12 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 const makeToken = (bytes) => randomBytes(bytes).toString('hex');
 const publicFieldNames = ['intent', 'urgency', 'details', 'nextSteps', 'outcome', 'handoff'];
 const browserMediaStates = new Set(['connected', 'disconnected', 'muted', 'unmuted', 'speech_started', 'speech_ended', 'stalled', 'recovered']);
+const primaryMediaStates = new Set(['connected', 'failed', 'disconnected', 'data_channel_closed', 'remote_track_ended']);
 const playbackStates = new Set(['started', 'completed', 'interrupted', 'stalled']);
+const providerCloseReasons = new Set(['close_requested', 'expired', 'content', 'remote_hangup', 'connection_lost']);
 const browserReasons = new Set(['local_interruption', 'audio_unavailable', 'media_stall', 'track_ended', 'page_closed', 'permission_denied']);
 const providerEvents = new Set([
-  'session.started', 'session.closed', 'session.delegation.created', 'session.delegation.cancelled',
+  'session.started', 'session.resumed', 'session.paused', 'session.closed', 'session.delegation.created', 'session.delegation.cancelled',
   'session.delegation.canceled', 'session.thinking.appended', 'session.commentary.appended',
   'session.instructions.appended', 'session.input_transcript.delta', 'session.output_transcript.delta',
   'error',
@@ -72,6 +74,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let live;
     let providerSessionId;
     let closureEventSeen = false;
+    let providerClosing;
+    let acknowledgeDetach;
+    let interruption;
+    let latestCallerEndMs = 0;
+    let callerSpeaking = false;
     let providerState = 'idle';
     let lease;
     let muted = false;
@@ -91,7 +98,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
             (key === 'id' ? speechId(value) : providerId(value))) safe[key] = value;
         if (['elapsedMs', 'durationMs', 'count', 'revision', 'code', 'startMs', 'endMs'].includes(key) && ms(value) !== undefined) safe[key] = value;
         if (['muted', 'duplicate'].includes(key) && typeof value === 'boolean') safe[key] = value;
-        if (key === 'reason' && (playbackReasons.has(value) || handoffCodes.has(value))) safe[key] = value;
+        if (key === 'reason' && (playbackReasons.has(value) || handoffCodes.has(value) || providerCloseReasons.has(value))) safe[key] = value;
         if (['status', 'priority', 'role', 'channel'].includes(key) && handoffCodes.has(value)) safe[key] = value;
         if (key === 'transferId' && providerId(value)) safe[key] = value;
         if (key === 'speaker' && (value === 'caller' || value === 'assistant')) safe[key] = value;
@@ -118,7 +125,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         source: dashboard.handoff.source,
         fallback: dashboard.handoff.fallback,
       };
-      return { ...base, handoff: callerHandoff, speech: activeSpeech };
+      return { ...base, handoff: callerHandoff, speech: activeSpeech, freshProviderSpeech: !callerSpeaking && interruption?.freshStart !== undefined ? interruption.id : undefined };
     }
 
     function notify(event) {
@@ -205,22 +212,52 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
     }
 
+    function interruptProviderSegment(cause) {
+      if (!segment) return;
+      const interrupted = segment;
+      segment = null;
+      playout.set(interrupted, { state: 'interrupted' });
+      diagnostic('audio.playback_interrupted', { id: interrupted, reason: cause });
+      notify({ type: 'playback', id: interrupted, state: 'interrupted', reason: cause, offsetMs: offset() });
+    }
+
     function closeProvider(cause = 'handoff') {
-      if (providerState === 'closed') return opening;
-      // Change the state before closing so replayed or queued sideband events cannot be accepted.
-      providerState = 'closed';
+      if (providerClosing || providerState === 'closed') return providerClosing ?? opening;
+      const current = live;
+      live = undefined;
+      providerState = current ? 'closing' : 'closed';
+      interruptProviderSegment(cause);
       cancelDelegations(cause);
       diagnostic('voice.provider_closing', { reason: cause });
-      let completion;
-      if (live) {
-        const current = live;
-        live = undefined;
-        completion = Promise.resolve(current.close()).then(() => {
-          if (!closureEventSeen) diagnostic('voice.provider_disconnected', { reason: cause });
-        }).catch(() => diagnostic('voice.provider_close_failed'));
+      if (current) {
+        const detached = cause !== 'human_takeover' ? Promise.resolve(true) : new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            acknowledgeDetach = undefined;
+            resolve(false);
+          }, 3000);
+          timer.unref?.();
+          acknowledgeDetach = () => {
+            clearTimeout(timer);
+            acknowledgeDetach = undefined;
+            resolve(true);
+          };
+        });
+        providerClosing = detached.then(async (senderDetached) => {
+          try {
+            const confirmed = await current.close();
+            if (confirmed === false || !closureEventSeen) throw new Error('GPT-Live did not confirm finalization.');
+            if (!senderDetached) throw new Error('The caller did not confirm provider detachment.');
+          } finally {
+            providerState = 'closed';
+            publish();
+          }
+        });
+        // Handoff callers await this promise. Ordinary call termination still
+        // closes the provider asynchronously after entering review.
+        void providerClosing.catch(() => diagnostic('voice.provider_close_failed'));
       }
       publish();
-      return completion ?? opening;
+      return providerClosing ?? opening;
     }
 
     function finish(cause = 'hangup') {
@@ -230,11 +267,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       endedAt = startedAt !== null ? now() : null;
       clearTimeout(lease);
       cancelSpeech(cause);
-      if (segment) {
-        diagnostic('audio.playback_interrupted', { id: segment, reason: cause });
-        notify({ type: 'playback', id: segment, state: 'interrupted', reason: cause, offsetMs: offset() });
-        segment = null;
-      }
       closeProvider(cause);
       diagnostic('voice.call_ended', { reason: cause });
       notify({ type: 'call', state, reason: cause });
@@ -292,11 +324,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (event?.type === 'session.closed') {
         if (closureEventSeen) return;
         closureEventSeen = true;
-        diagnostic('voice.provider_closed', { eventId: providerId(event.event_id) });
-        if (isActive() && providerState !== 'closed') finish('provider_closed');
+        diagnostic('voice.provider_closed', { eventId: providerId(event.event_id), reason: event.reason });
+        if (isActive() && providerState !== 'closed' && providerState !== 'closing') finish('provider_closed');
         return;
       }
-      if (!isActive() || !providerEvents.has(event?.type) || providerState === 'closed') return;
+      if (!isActive() || !providerEvents.has(event?.type) || providerState !== 'open') return;
       const eventId = providerId(event.event_id);
       if (eventId && eventIds.has(eventId)) {
         diagnostic('voice.provider_duplicate', { eventId, duplicate: true });
@@ -308,6 +340,14 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         case 'session.output_transcript.delta': {
           if (!eventId || typeof event.delta !== 'string' || !event.delta || event.delta.length > 3000) return;
           const speaker = event.type === 'session.input_transcript.delta' ? 'caller' : 'assistant';
+          const end = ms(event.end_ms);
+          const start = ms(event.start_ms);
+          if (speaker === 'caller' && end !== undefined) {
+            latestCallerEndMs = Math.max(end, latestCallerEndMs);
+            if (interruption?.freshStart < latestCallerEndMs) interruption.freshStart = undefined;
+          }
+          if (speaker === 'assistant' && interruption?.boundary !== undefined && start !== undefined &&
+              start >= Math.max(interruption.boundary, latestCallerEndMs)) interruption.freshStart = start;
           appendFragment({
             eventId, speaker, text: event.delta, offsetMs: ms(event.start_ms) ?? offset(),
             endMs: ms(event.end_ms), streamId: speaker + ':provider',
@@ -329,7 +369,13 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           break;
         }
         case 'session.started':
-          diagnostic('voice.provider_started', { eventId });
+        case 'session.resumed':
+        case 'session.paused':
+          diagnostic('voice.provider_' + event.type.split('.')[1], { eventId });
+          break;
+        case 'session.instructions.appended':
+          if (interruption && event.client_event_id === interruption.command) interruption.boundary = ms(event.end_ms);
+          diagnostic('voice.provider_acknowledged', { eventId, clientEventId: providerId(event.client_event_id) });
           break;
         case 'error':
           diagnostic('voice.provider_event_error', { eventId, clientEventId: providerId(event.error?.client_event_id) }, 'error');
@@ -358,11 +404,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         opening = provider.open({
           sdp: body.sdp,
           onEvent(event) {
-            if (live || providerState === 'closed') onProviderEvent(event);
+            if (live || providerState === 'closed' || providerState === 'closing') onProviderEvent(event);
             else if (providerEvents.has(event?.type) && earlyEvents.length < 150) earlyEvents.push(event);
           },
           onDisconnect(cause) {
-            if (isActive() && providerState !== 'closed') finish(cause);
+            if (isActive() && providerState !== 'closed' && providerState !== 'closing') finish(cause);
           },
         });
         const connection = await opening;
@@ -395,6 +441,16 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function media(body) {
       assertAttempt(body);
       if (body.kind === 'playback') return playback(body);
+      if (body.kind === 'primary' && primaryMediaStates.has(body.state)) {
+        diagnostic('voice.primary_' + body.state);
+        return { ok: true };
+      }
+      if (body.kind === 'media' && body.state === 'provider_detached') {
+        if (providerState !== 'closing' || !acknowledgeDetach) fail(409, 'There is no provider detachment pending.');
+        diagnostic('voice.provider_detached');
+        acknowledgeDetach();
+        return { ok: true };
+      }
       if (body.kind !== 'media' || !browserMediaStates.has(body.state)) fail(400, 'Unknown media event.');
       const { state: mediaState } = body;
       if (mediaState === 'connected' && state === 'joining') {
@@ -405,7 +461,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         state = 'active';
         notify({ type: 'call', state });
       }
+      if (providerState !== 'open' && ['disconnected', 'stalled', 'recovered'].includes(mediaState)) return { ok: true };
       if (mediaState === 'muted' || mediaState === 'unmuted') muted = mediaState === 'muted';
+      if (mediaState === 'speech_started' || mediaState === 'speech_ended') callerSpeaking = mediaState === 'speech_started';
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
       diagnostic(`voice.media_${mediaState}`, { state: mediaState, muted, reason: cause });
       notify({ type: 'media', state: mediaState, muted, reason: cause, offsetMs: offset() });
@@ -423,9 +481,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!id || !playbackStates.has(status) || (!remote && !disclosure && activeSpeech?.id !== id)) {
         fail(409, 'This playback item is no longer active.');
       }
-      if (remote && providerState !== 'open') fail(409, 'The provider audio has closed.');
       const previous = playout.get(id)?.state;
       if (previous === status) return { ok: true };
+      if (remote && providerState !== 'open') fail(409, 'The provider audio has closed.');
       if ((previous && previous !== 'started') || (!previous && status === 'completed')) fail(409, 'Invalid playback transition.');
       if (remote) {
         if (status === 'started' && segment && segment !== id) fail(409, 'Another provider segment is playing.');
@@ -434,6 +492,17 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
       playout.set(id, { state: status });
+      if (remote && previous === 'started' && status === 'interrupted' && cause === 'local_interruption') {
+        const command = 'yield-' + id;
+        interruption = { id, command };
+        const sent = live?.send({
+          type: 'session.instructions.append',
+          event_id: command,
+          delegation_id: null,
+          content: 'Yield to the caller now. Stop the previous reply and listen without speaking until the caller has finished. Then respond only to the new information without resuming the interrupted reply.',
+        });
+        diagnostic(sent ? 'voice.provider_yield_requested' : 'voice.provider_yield_failed', { id, clientEventId: command });
+      }
       if (disclosure && status === 'completed') disclosureDone = true;
       diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });
       if (!remote && status === 'started') {

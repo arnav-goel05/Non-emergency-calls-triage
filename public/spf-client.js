@@ -325,6 +325,9 @@ function clearSession() {
   retainedDashboard = undefined;
   transcriptVersion = undefined;
   evidenceAnchors = [];
+  fragmentNodes.clear();
+  for (const id of ['messages', 'overview', 'details', 'next-steps']) element(id).replaceChildren();
+  element('caller-link').value = '';
   localStatus = '';
   credentials = undefined;
   callerVoice.finish();
@@ -463,21 +466,41 @@ for (const role of ['operator', 'caller']) {
   installSpfHandoffView({ role, getRole, request, subscribe, callerVoice, highlightFragments });
 }
 
-if (sharedCaller) {
+async function openCallerLink() {
   const match = location.hash.slice(1).match(credentialPattern);
-  if (match) credentials = { id: match[1], callerToken: match[2] };
-  else errorText('Open the caller link from the dashboard.');
+  if (match && credentials?.id === match[1] && credentials.callerToken === match[2]) return;
+  callerVoice.hangup(true);
+  clearSession();
+  if (!match) {
+    errorText('Open the caller link from the dashboard.');
+    return;
+  }
+  errorText('');
+  const next = { id: match[1], callerToken: match[2] };
+  credentials = next;
+  try {
+    await openSession();
+  } catch (error) {
+    if (credentials !== next) return;
+    clearSession();
+    errorText(error.message);
+  }
+}
+
+if (sharedCaller) {
+  addEventListener('hashchange', () => void openCallerLink());
+  void openCallerLink();
 } else {
   try {
     const saved = JSON.parse(sessionStorage.getItem(sessionKey));
     if (saved && credentialPattern.test(saved.id + '.' + saved.operatorToken) &&
         credentialPattern.test(saved.id + '.' + saved.callerToken)) credentials = saved;
   } catch { /* Storage can be disabled. */ }
-}
-render();
-if (credentials) {
-  void openSession().catch((error) => {
-    clearSession();
-    errorText(error.message);
-  });
+  render();
+  if (credentials) {
+    void openSession().catch((error) => {
+      clearSession();
+      errorText(error.message);
+    });
+  }
 }

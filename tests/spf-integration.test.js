@@ -62,7 +62,7 @@ async function snapshots(url, token) {
   };
 }
 
-async function scenario(t) {
+async function scenario(t, { providerConfirmsClose = true } = {}) {
   const clock = fixtureClock();
   const commands = [];
   let relay;
@@ -84,7 +84,8 @@ async function scenario(t) {
           send(command) { commands.push(command); return true; },
           async close() {
             closed++;
-            onEvent({ type: 'session.closed', event_id: 'close' });
+            if (providerConfirmsClose) onEvent({ type: 'session.closed', event_id: 'close', reason: 'close_requested' });
+            return providerConfirmsClose;
           },
         };
       },
@@ -257,13 +258,27 @@ test('SPF urgent override retains evidence, takes both browser roles and stops p
   assert.equal((await call.state()).handoff.status, 'connecting');
   assert.equal(call.closed(), 0);
   await call.play(notice.id);
+  assert.equal((await call.state()).providerState, 'closing');
+  assert.equal((await call.state()).handoff.status, 'connecting');
+  assert.equal(call.closed(), 0);
+  assert.equal((await call.caller('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 409);
+  assert.equal((await call.media('disconnected')).status, 200);
+  assert.equal((await call.media('provider_detached')).status, 200);
   assert.equal((await call.state()).handoff.status, 'connected');
+  for (const participant of [call.operator, call.caller]) {
+    assert.equal((await participant('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 200);
+    assert.equal((await participant('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 200);
+  }
   assert.equal(call.closed(), 1);
   const diagnostics = (await call.operator('/diagnostics')).data.events;
   const audioIndex = diagnostics.findIndex(record => record.event === 'handoff.audio_connected');
   const closingIndex = diagnostics.findIndex(record => record.event === 'voice.provider_closing');
   assert.ok(audioIndex >= 0 && closingIndex >= 0);
   assert.ok(diagnostics[audioIndex].id < diagnostics[closingIndex].id);
+  const finalized = diagnostics.find(record => record.event === 'voice.provider_closed');
+  const playback = diagnostics.filter(record => record.event === 'handoff.playback_unmuted');
+  assert.deepEqual(playback.map(record => record.payload.role), ['operator', 'caller']);
+  assert.ok(playback.every(record => record.id > finalized.id));
   call.say('Late provider audio cannot resume.');
   assert.ok(!(await call.state()).transcript.some(fragment => fragment.text.includes('Late provider')));
 });
@@ -313,4 +328,52 @@ test('SPF recovery hands off an unclear caller after one repetition and hears an
   await joke.play('recovery-assistance-check');
   joke.say('No, I do not need help.');
   assert.equal((await joke.state()).outcome.label, 'No assistance requested');
+});
+
+test('SPF barge-in waits for provider evidence on the new side of the caller and correction', async t => {
+  const call = await scenario(t);
+  const attempt = 'a'.repeat(32);
+  const interrupted = (state, reason) => call.caller('/media', { attempt, kind: 'playback', id: 'provider-1', state, reason });
+  await interrupted('started');
+  await call.media('speech_started');
+  await interrupted('interrupted', 'local_interruption');
+  const command = call.commands.find(item => item.type === 'session.instructions.append');
+  assert.equal(command.event_id, 'yield-provider-1');
+  const emit = (type, start_ms, end_ms) =>
+    call.relay.emit({ type: 'session.' + type, event_id: type.replace('.', '_') + '-' + start_ms, start_ms, end_ms, delta: ' fixture' });
+
+  emit('output_transcript.delta', 400, 450);
+  assert.equal((await call.caller()).data.freshProviderSpeech, undefined);
+  call.relay.emit({ type: 'session.instructions.appended', client_event_id: command.event_id, end_ms: 500 });
+  emit('output_transcript.delta', 460, 480);
+  assert.equal((await call.caller()).data.freshProviderSpeech, undefined);
+  emit('input_transcript.delta', 520, 750);
+  emit('output_transcript.delta', 600, 800);
+  emit('output_transcript.delta', 810, 850);
+  assert.equal((await call.caller()).data.freshProviderSpeech, undefined);
+  await call.media('speech_ended');
+  assert.equal((await call.caller()).data.freshProviderSpeech, 'provider-1');
+  assert.equal((await call.operator()).data.freshProviderSpeech, undefined);
+});
+
+test('SPF urgent takeover with no provider finalization keeps human audio unavailable and plays fallback', async t => {
+  const call = await scenario(t, { providerConfirmsClose: false });
+  call.say('Someone has a knife right now.');
+  const handoff = (await call.state()).handoff;
+  assert.equal(handoff.priority, 'urgent');
+  const body = { transferId: handoff.transferId };
+  assert.equal((await call.operator('/handoff/answer', body)).status, 200);
+  assert.equal((await call.operator('/handoff/signal', { ...body, description: { type: 'offer', sdp: 'v=0\r\n' } })).status, 200);
+  assert.equal((await call.caller('/handoff/signal', { ...body, description: { type: 'answer', sdp: 'v=0\r\n' } })).status, 200);
+  for (const participant of [call.operator, call.caller]) {
+    assert.equal((await participant('/handoff/media', { ...body, state: 'connected' })).status, 200);
+  }
+  await call.play('handoff-notice');
+  assert.equal((await call.media('provider_detached')).status, 200);
+  assert.equal((await call.state()).handoff.status, 'failed');
+  assert.equal((await call.state()).providerState, 'closed');
+  assert.equal((await call.caller('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 409);
+  assert.equal((await call.speech()).id, 'handoff-emergency-fallback');
+  await call.play('handoff-emergency-fallback');
+  assert.equal((await call.state()).state, 'review');
 });
