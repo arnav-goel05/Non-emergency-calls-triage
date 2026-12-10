@@ -31,6 +31,7 @@ const scamAnswers = {
   'scam-check-transfer': SCAM_FIELDS.transferStatus,
   'scam-check-account': SCAM_FIELDS.accountCompromised,
 };
+const bankRepeatRequest = /^(?:(?:can|could|would) you (?:please )?)?(?:please )?(?:repeat (?:that|the bank (?:advice|guidance|instructions?))|say that again)(?: please)?[.!?]*$/i;
 const binaryReply = /^(?:(?<yes>yes)(?:,? i did)?|no(?:,? i did(?: not|n't))?)[.!\s]*$/i;
 const scamLabels = {
   [SCAM_FIELDS.transferStatus]: ['Money transfer', { transferred: 'Transferred', not_transferred: 'No transfer' }],
@@ -159,7 +160,8 @@ export function createSpfPolicy(call, {
       if (stillCurrent) return;
       // Bank guidance always finishes unless an urgent conversation takes over
       // or the caller retracts the premise of the bank advice.
-      if (currentSpeech.id === 'scam-bank-first' && scam.snapshot().bank.status === 'advice-pending') return;
+      const { bank } = scam.snapshot();
+      if (currentSpeech.id === bank.id && bank.status === 'advice-pending') return;
       call.cancelSpeech('superseded');
       currentSpeech = undefined;
     }
@@ -269,7 +271,7 @@ export function createSpfPolicy(call, {
     const streamId = `caller:excerpt-${++utterance}`;
     for (const fragment of fragments) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
-      recovery.onEvent({ type: 'fragment', ...fragment, streamId });
+      recovery.onEvent({ type: 'fragment', ...fragment, streamId, micOnsetMs });
     }
     const current = excerpt(fragments);
     const last = fragments.at(-1);
@@ -292,7 +294,7 @@ export function createSpfPolicy(call, {
       return;
     }
 
-    const analysis = { evidenceIds, offsetMs: last.offsetMs, micOnsetMs };
+    const analysis = { evidenceIds, offsetMs: last.offsetMs, micOnsetMs, speechStartMs: speechStart };
     if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return;
     if (jokeCue.test(text)) {
       const assessment = { ...analysis, intent: 'apparent_joke' };
@@ -325,8 +327,10 @@ export function createSpfPolicy(call, {
       } else if (afterQuestion && followsBrowserPlayback && draft && question.id === `scam-report-review-${draft.revision}` &&
           scam.confirmDraft({ revision: draft.revision, evidence: current.evidence(), speechStartMs: speechStart })) {
         project();
+      } else if (bankRepeatRequest.test(text) && scam.repeatBankGuidance()) {
+        project();
       } else if (!briefReply.test(text) && !credentialCue.test(text)) {
-        scamCapture(ledger, current, assertions);
+        scamCapture(ledger, current, callerAssertions(current.text, { omitReportedClaims: true }));
         project();
       } else if (credentialCue.test(text)) {
         // A credential disclosure can establish compromise. Only the validated
@@ -386,6 +390,8 @@ export function createSpfPolicy(call, {
       else project();
     } else if (next.route) {
       lostPlayback.interrupt(next.id, event.reason ?? event.state);
+    } else if (next.started) {
+      scam.playback(event);
     }
   }
 
@@ -405,11 +411,10 @@ export function createSpfPolicy(call, {
     if (event.state === 'speech_ended' && lastActivity !== undefined) {
       callerStream = undefined;
       settleCaption();
-      const started = lastActivity;
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
       transcriptTimer = schedule(() => {
-        if (active && latestOffset < started && !pending.size) recovery.assess({ intent: 'unclear_speech' });
+        if (active && !pending.size) recovery.assess({ intent: 'unclear_speech' });
       }, noCaptionMs);
     }
     if (['disconnected', 'muted', 'stalled'].includes(event.state)) {

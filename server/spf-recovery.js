@@ -157,7 +157,7 @@ export function createSpfRecovery({
     startWaiting();
   }
 
-  function onMedia({ state, reason, muted: isMuted, offsetMs }) {
+  function onMedia({ state, reason, muted: isMuted, offsetMs, browserTimeMs }) {
     if (typeof isMuted === 'boolean') muted = isMuted;
     if (state === 'connected' || state === 'recovered') mediaHealthy = true;
     if (state === 'disconnected' || state === 'stalled') {
@@ -173,7 +173,7 @@ export function createSpfRecovery({
     if (state === 'unmuted') muted = false;
     if (state === 'speech_started' && mediaHealthy && !muted && !callerSpeech && reason !== 'echo') {
       const captured = Boolean(lastFragment && reachesActivity(lastFragment, { offsetMs }));
-      callerSpeech = { offsetMs, playbackIds: [...playing], captured };
+      callerSpeech = { offsetMs, browserTimeMs, playbackIds: [...playing], captured };
       cancelWaiting('speech');
     }
     if (state === 'speech_ended' && callerSpeech) {
@@ -182,7 +182,7 @@ export function createSpfRecovery({
       const briefPlaybackSpike = duration >= 0 && duration < PLAYBACK_SPIKE_MS &&
         callerSpeech.playbackIds.some(id => playing.has(id));
       if (!callerSpeech.captured && !briefPlaybackSpike) {
-        missingTranscript = { offsetMs: callerSpeech.offsetMs, observedSpeech: true };
+        missingTranscript = { offsetMs: callerSpeech.offsetMs, browserTimeMs: callerSpeech.browserTimeMs, observedSpeech: true };
         call.diagnostic('policy.caller_transcript_pending');
       }
       callerSpeech = undefined;
@@ -205,14 +205,15 @@ export function createSpfRecovery({
     callerFragments.set(event.eventId, event);
     if (!lastFragment || (event.offsetMs ?? 0) >= (lastFragment.offsetMs ?? 0)) lastFragment = event;
     if (callerSpeech && reachesActivity(event, callerSpeech)) callerSpeech.captured = true;
-    if (missingTranscript && reachesActivity(event, missingTranscript)) missingTranscript = undefined;
+    if (missingTranscript && (Number.isFinite(event.micOnsetMs)
+      ? event.micOnsetMs === missingTranscript.browserTimeMs : reachesActivity(event, missingTranscript))) missingTranscript = undefined;
     // A caption for earlier speech does not change a wait that began after it.
     if (!reachesActivity(event, { offsetMs: lastAudibleEnd })) return;
     cancelWaiting('caption');
     startWaiting();
   }
 
-  function assess({ intent, evidenceIds = [], offsetMs, micOnsetMs } = {}) {
+  function assess({ intent, evidenceIds = [], offsetMs, micOnsetMs, speechStartMs } = {}) {
     if (!active || !mediaHealthy || muted || closed || handedOff() || callerSpeech || pendingPrompt || playing.size) return false;
     if (!['unclear_speech', 'apparent_joke', 'no_assistance'].includes(intent) || !Array.isArray(evidenceIds)) return false;
     const evidence = [...new Set(evidenceIds)].map(id => callerFragments.get(id));
@@ -223,18 +224,23 @@ export function createSpfRecovery({
     const attempt = latestId ?? missingTranscript;
     const latestOffset = evidence.length ? lastFragment.offsetMs : missingTranscript.offsetMs;
     if (attempt === lastAssessmentFragment || (Number.isFinite(offsetMs) && latestOffset > offsetMs)) return false;
-    const afterPrompt = reply => reply && (latestOffset ?? -1) >= reply.afterMs &&
-      (latestId ? latestId !== reply.afterFragment : missingTranscript !== reply.afterActivity);
+    const onset = acousticOnly ? missingTranscript.browserTimeMs : micOnsetMs;
+    const start = acousticOnly ? missingTranscript.offsetMs : speechStartMs;
+    const providerBoundary = reply => reply.browserTimeMs !== undefined || start !== undefined
+      ? reply.afterProviderOffset : reply.afterMs;
+    const afterPrompt = reply => {
+      if (!reply) return false;
+      const browserTiming = reply.browserTimeMs !== undefined || onset !== undefined;
+      const followsPlayback = browserTiming ? onset > reply.browserTimeMs : (start ?? latestOffset ?? -1) >= reply.afterMs;
+      return followsPlayback && (acousticOnly
+        ? missingTranscript !== reply.afterActivity
+        : evidence.every(item => item.eventId !== reply.afterFragment && item.offsetMs >= providerBoundary(reply)));
+    };
 
     if (intent === 'no_assistance') {
-      if (!replyToJoke) return false;
-      const browserTiming = replyToJoke.browserTimeMs !== undefined;
-      if (browserTiming ? !(micOnsetMs > replyToJoke.browserTimeMs) : missingTranscript || !afterPrompt(replyToJoke)) return false;
-      const providerBoundary = browserTiming ? replyToJoke.afterProviderOffset : replyToJoke.afterMs;
+      if (!afterPrompt(replyToJoke) || missingTranscript) return false;
       const latest = latestCallerStream(callerFragments.values());
-      if (!latest || latest.length !== evidence.length ||
-          latest.some(fragment => !evidence.includes(fragment) || fragment.offsetMs < providerBoundary ||
-            fragment.eventId === replyToJoke.afterFragment)) return false;
+      if (!latest || latest.length !== evidence.length || latest.some(fragment => !evidence.includes(fragment))) return false;
       const confirmation = latest.map(fragment => fragment.text).join('');
       return explicitDecline(confirmation) &&
         finish('no_assistance_requested', latest.map(fragment => fragment.eventId));

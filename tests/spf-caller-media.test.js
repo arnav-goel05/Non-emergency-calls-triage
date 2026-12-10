@@ -413,3 +413,33 @@ test('nonurgent application speech waits for caller activity, including before t
   state.tick(320, { microphone: 0 });
   assert.equal(state.utterance?.text, 'Which line was it?');
 });
+
+test('a fully spoken application response suppresses the stale native warning for the same caller turn', async (t) => {
+  for (const [id, title] of [
+    ['scam-report-review-1', 'Please check this report draft.'],
+    ['scam-report-ready-1', 'Your reviewed report draft is ready.'],
+    ['lost-property:4:sbs-transit', 'You can use SBS Transit Lost & Found.'],
+  ]) {
+    await t.test(id, async (t) => {
+      const state = browser(t, { playback_blocked: { ok: true, outcome: 'unavailable' } });
+      await state.voice.start();
+      state.tick(640, { microphone: 0.04 });
+      state.tick(200, { provider: 0.025 });
+      state.tick(400, { microphone: 0, provider: 0 });
+      state.voice.update({ state: 'active', speech: { id, text: title, deferDuringCallerTurn: true } });
+      state.tick(40);
+      assert.equal(state.utterance.text, title);
+      state.tick(2000);
+      state.utterance.onend();
+      state.voice.update({ state: 'active' });
+      state.tick(3000);
+      await state.flush();
+
+      assert.ok(state.posts.some(post => post.id === id && post.state === 'completed'));
+      assert.ok(state.posts.some(post => post.state === 'provider_yield'));
+      assert.equal(state.posts.some(post => post.state === 'playback_blocked'), false);
+      assert.deepEqual(state.errors.filter(Boolean), []);
+      assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
+    });
+  }
+});

@@ -84,6 +84,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let latestCallerEndMs = 0;
     let latestAssistantEndMs = 0;
     let callerSpeaking = false;
+    let callerTurn = 0;
+    let localResponseTurn;
     let callerSpeechEndedAt = -Infinity;
     let fragmentCount = 0;
     let providerState = 'idle';
@@ -560,6 +562,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         return { ok: true, outcome };
       }
       if (body.kind === 'media' && body.state === 'playback_blocked') {
+        if (localResponseTurn === callerTurn) return { ok: true, outcome: 'superseded' };
         if (providerState !== 'open' || !interruption || interruption.id !== body.id) return { ok: true, outcome: 'unavailable' };
         const { id, failed, reported, recoveryQueued } = interruption;
         if (reported) return { ok: true, outcome: recoveryQueued ? 'scheduled' : 'unavailable' };
@@ -583,7 +586,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       if (providerState !== 'open' && ['disconnected', 'stalled', 'recovered'].includes(mediaState)) return { ok: true };
       if (mediaState === 'muted' || mediaState === 'unmuted') muted = mediaState === 'muted';
-      if (mediaState === 'speech_started') callerSpeaking = true;
+      if (mediaState === 'speech_started' && !callerSpeaking) {
+        callerSpeaking = true;
+        callerTurn += 1;
+      }
       if (mediaState === 'speech_ended' && callerSpeaking) {
         callerSpeaking = false;
         callerSpeechEndedAt = now();
@@ -608,7 +614,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!id || !playbackStates.has(status) || (!remote && !disclosure && activeSpeech?.id !== id)) {
         fail(409, 'This playback item is no longer active.');
       }
-      const previous = playout.get(id)?.state;
+      const previousPlayback = playout.get(id);
+      const previous = previousPlayback?.state;
       if (previous === status) return { ok: true };
       if (remote && providerState !== 'open') fail(409, 'The provider audio has closed.');
       if ((previous && previous !== 'started') || (!previous && status === 'completed')) fail(409, 'Invalid playback transition.');
@@ -621,7 +628,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (status !== 'started' && segment === id) segment = null;
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
-      playout.set(id, { state: status });
+      playout.set(id, { state: status, callerTurn: !remote && !disclosure && status === 'started' ? callerTurn : undefined });
+      if (!remote && !disclosure && status === 'completed' && !id.startsWith('recovery:')) {
+        localResponseTurn = previousPlayback.callerTurn;
+      }
       if (remote && previous === 'started' && status === 'interrupted' && cause === 'local_interruption') {
         requestProviderYield(id);
         publish();

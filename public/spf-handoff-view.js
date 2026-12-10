@@ -16,7 +16,9 @@ function createNode(tag, text, className) {
   return node;
 }
 
-export function installSpfHandoffView({ role, getRole = () => role, request, subscribe, callerVoice, highlightFragments }) {
+export function installSpfHandoffView({
+  role, getRole = () => role, request, subscribe, callerVoice, highlightFragments, onAnswering,
+}) {
   const callerMode = role === 'caller';
   const status = document.getElementById(callerMode ? 'caller-dispatch' : 'handoff-status');
   const actions = document.getElementById('handoff-actions');
@@ -84,6 +86,7 @@ export function installSpfHandoffView({ role, getRole = () => role, request, sub
       answer.addEventListener('click', async () => {
         const current = peer;
         answering = true;
+        onAnswering?.(true);
         answerError = undefined;
         answer.disabled = true;
         try {
@@ -93,6 +96,7 @@ export function installSpfHandoffView({ role, getRole = () => role, request, sub
         } finally {
           if (current === peer) {
             answering = false;
+            onAnswering?.(false);
             render();
           }
         }
@@ -109,6 +113,7 @@ export function installSpfHandoffView({ role, getRole = () => role, request, sub
   function releasePeer() {
     peer?.close();
     peer = undefined;
+    if (answering) onAnswering?.(false);
     answering = false;
     answerError = undefined;
   }

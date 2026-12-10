@@ -9,6 +9,10 @@ export function omitQuotedSpeech(text, { preserveSentenceBoundary = false } = {}
 
 const reportedExample = /\b(?:(?:the|a|this|that) (?:training (?:video|scenario|example|exercise)|video|movie|film|script|story|example|actor|character) (?:says?|said|reads?|read|shows?|showed)|(?:in|from) (?:a|the|this|that) (?:training (?:video|scenario|example|exercise)|movie|film|script|fictional story)|hypothetically|imagine if|suppose)\b/i;
 
+const reportedClaim = /\b(?:(?:the|a|this|that|my) (?:message|text(?: message)?|e-?mail|notification|letter|scammer|caller|sender) (?:says?|said|claims?|claimed|reads?|read|told (?:me|us))|(?:tell (?:them|him|her)|say) that)\b/i;
+const hypothetical = /^\s*(?:what )?if\b/i;
+const independentAssertion = /\b(?:but|however|actually)\s+(?=i\b|my\b)/i;
+
 const reportedQuestion = /\b(?:ask(?:s|ed|ing)?|wonder(?:s|ed|ing)?)\s+(?:(?:me|us|him|her|them)\s+)?(?:if|whether)\b/i;
 
 // Sentence marks may arrive without surrounding spaces in transcript deltas.
@@ -29,22 +33,28 @@ export function callerClauses(text) {
   return clauses;
 }
 
-export function callerAssertions(text) {
+export function callerAssertions(text, { omitReportedClaims = false } = {}) {
   const outsideQuotes = omitQuotedSpeech(text, { preserveSentenceBoundary: true });
   let start = 0;
   let visible = '';
   for (const clause of callerClauses(outsideQuotes)) {
-    if (!reportedExample.test(clause.text)) continue;
-    visible += outsideQuotes.slice(start, clause.start) + ' '.repeat(clause.end - clause.start);
-    start = clause.end;
+    const at = reportedExample.test(clause.text) || omitReportedClaims && hypothetical.test(clause.text)
+      ? 0 : omitReportedClaims ? clause.text.search(reportedClaim) : -1;
+    if (at < 0) continue;
+    const tail = clause.text.slice(at);
+    const independent = omitReportedClaims && independentAssertion.exec(tail);
+    const maskedStart = clause.start + at;
+    const maskedEnd = independent ? maskedStart + independent.index : clause.end;
+    visible += outsideQuotes.slice(start, maskedStart) + ' '.repeat(maskedEnd - maskedStart);
+    start = maskedEnd;
   }
   return visible + outsideQuotes.slice(start);
 }
 
 // A narrow evidence span can be inside a quotation whose delimiters are outside it.
-export function callerAssertionEvidence({ text, context, contextRanges }) {
-  const conversation = callerAssertions(context ?? text);
-  if (!contextRanges) return { exact: callerAssertions(text), conversation };
+export function callerAssertionEvidence({ text, context, contextRanges }, options) {
+  const conversation = callerAssertions(context ?? text, options);
+  if (!contextRanges) return { exact: callerAssertions(text, options), conversation };
   const exact = contextRanges.map(({ start, end, streamId }, index) =>
     `${index && streamId !== contextRanges[index - 1].streamId ? '\n' : ''}${conversation.slice(start, end)}`,
   ).join('');

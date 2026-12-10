@@ -221,7 +221,8 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
 
   function showRecoveryNotice(current, gate) {
     if (run !== current || current.interruption !== gate || current.providerClosed || current.providerClosing ||
-        current.providerLost || current.micStart !== undefined || current.recoveryNotice) return;
+        current.providerLost || current.micStart !== undefined || current.local || current.recoveryNotice ||
+        current.localResponseTurn === current.callerTurn || gate.superseded) return;
     current.recoveryNotice = true;
     onStatus('AI audio unavailable');
     onError('The AI audio did not come through. Your microphone is still connected.');
@@ -257,13 +258,14 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         }
       }
     }
-    if (current.micStart !== undefined) return;
+    if (current.micStart !== undefined || current.localResponseTurn === current.callerTurn || gate.superseded) return;
     if (gate.reportedAt !== undefined) {
       if (now - gate.reportedAt >= recoveryNoticeMs) showRecoveryNotice(current, gate);
     } else if (!current.local && gate.candidateAt === undefined &&
         (gate.failed || gate.commandFailed || now - gate.blockedAt >= outputRecoveryMs)) {
       gate.reportedAt = now;
       void queued(current, 'media', { kind: 'media', state: 'playback_blocked', id: gate.id }).then(result => {
+        if (result?.outcome === 'superseded') gate.superseded = true;
         if (result?.outcome === 'unavailable') showRecoveryNotice(current, gate);
       }, () => showRecoveryNotice(current, gate));
     }
@@ -284,6 +286,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         current.micStart ??= now;
         if (!current.speaking && now - current.micStart >= 120) {
           current.speaking = true;
+          current.callerTurn += 1;
           void media(current, 'speech_started', undefined, current.micStart);
         }
         if (current.speaking) current.lastCallerSpeech = now;
@@ -368,11 +371,16 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     utterance.onstart = () => {
       if (run !== current || current.local !== item) return;
       current.speechIds.add(item.id);
+      item.callerTurn = current.callerTurn;
       void playback(current, { id: item.id, state: 'started' });
     };
     utterance.onend = () => {
       if (run !== current || current.local !== item) return;
       current.local = undefined;
+      if (item.callerTurn !== undefined && !item.id.startsWith('recovery:')) {
+        current.localResponseTurn = item.callerTurn;
+        clearRecoveryNotice(current);
+      }
       const browserTimeMs = Math.round(performance.now());
       void playback(current, { id: item.id, state: 'completed', browserTimeMs, durationMs: browserTimeMs - item.startedAt });
     };
@@ -411,7 +419,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     const current = {
       speechIds: new Set(),
       attempt: token(), posts: Promise.resolve(), abort: new AbortController(), muted: false,
-      lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0,
+      lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
     current.tracker = createSpfPlaybackTracker((event) => void playback(current, event));
     run = current;

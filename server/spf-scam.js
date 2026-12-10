@@ -46,7 +46,7 @@ const includesPhrase = (text, phrase) => new RegExp(`(?:^|[^a-z0-9])${phrase.rep
 
 export function validateScamFact({ field, value, text, context, contextRanges, uncertain = false }) {
   if (typeof value !== 'string' || typeof text !== 'string' || !text.trim()) return null;
-  const { exact, conversation } = callerAssertionEvidence({ text, context, contextRanges });
+  const { exact, conversation } = callerAssertionEvidence({ text, context, contextRanges }, { omitReportedClaims: true });
   const captured = normalise(exact);
   const utterance = conversation.replace(/[’‘]/g, "'");
   const candidate = normalise(value);
@@ -126,11 +126,15 @@ const replyText = text => normalise(text).replace(/[,\u2014]/g, '').replace(/ +/
 
 export function createScamIntake(ledger) {
   let bankStatus = 'not-required';
+  let bankAttempt = 1;
+  let interruptedBankRevision;
   let bankEvidence = [];
   let draft = null;
   let draftRevision = 0;
   let review = null;
   let readyEvidence = null;
+
+  const bankSpeechId = () => bankAttempt === 1 ? bankId : `${bankId}:attempt-${bankAttempt}`;
 
   function refresh() {
     const transferFact = confirmed(ledger, SCAM_FIELDS.transferStatus);
@@ -175,9 +179,14 @@ export function createScamIntake(ledger) {
 
   function decision() {
     const { transferFact, account, shouldContactBank } = refresh();
-    const revision = ledger.snapshot().routingRevision;
+    const { revision: evidenceRevision, routingRevision: revision } = ledger.snapshot();
     if (shouldContactBank && bankStatus !== 'completed') {
-      return { kind: 'guidance', id: bankId, revision, text: bankText, evidence: bankEvidence, sources: bankSources, ruleVersion };
+      if (interruptedBankRevision !== undefined) {
+        if (interruptedBankRevision === evidenceRevision) return null;
+        bankAttempt += 1;
+        interruptedBankRevision = undefined;
+      }
+      return { kind: 'guidance', id: bankSpeechId(), revision, text: bankText, evidence: bankEvidence, sources: bankSources, ruleVersion };
     }
 
     if (draft && readyEvidence) {
@@ -224,9 +233,20 @@ export function createScamIntake(ledger) {
     };
   }
 
-  function playback({ id, state, offsetMs }) {
+  function repeatBankGuidance() {
+    if (bankStatus !== 'pending' || interruptedBankRevision === undefined) return false;
+    bankAttempt += 1;
+    interruptedBankRevision = undefined;
+    return true;
+  }
+
+  function playback({ id, state, offsetMs, reason }) {
     refresh();
-    if (id === bankId && bankStatus === 'pending') {
+    if (id === bankSpeechId() && bankStatus === 'pending') {
+      if (state === 'interrupted' && reason === 'local_interruption') {
+        interruptedBankRevision = ledger.snapshot().revision;
+        return true;
+      }
       if (state === 'completed') {
         bankStatus = 'completed';
         refresh();
@@ -264,7 +284,7 @@ export function createScamIntake(ledger) {
     refresh();
     return {
       bank: {
-        id: bankId,
+        id: bankSpeechId(),
         status: bankStatus === 'completed' ? 'advice-delivered' : bankStatus === 'pending' ? 'advice-pending' : bankStatus,
         text: bankText, evidence: bankEvidence, sources: bankSources, ruleVersion,
       },
@@ -277,5 +297,5 @@ export function createScamIntake(ledger) {
     };
   }
 
-  return { decision, playback, confirmDraft, snapshot };
+  return { decision, playback, confirmDraft, repeatBankGuidance, snapshot };
 }

@@ -21,6 +21,7 @@ let transcriptVersion;
 let retainedDashboard;
 let localStatus = '';
 let sessionChanging = false;
+let operatorAnswering = false;
 const scenarios = sharedCaller ? null : createSpfScenarios({
   launch: (scenario) => changeSession(async () => {
     if (credentials) await resetSession();
@@ -282,6 +283,10 @@ function renderTranscript(fragments) {
   if (stickToBottom && evidenceAnchors.length === 0) container.scrollTop = container.scrollHeight;
 }
 
+function handoffLocksView() {
+  return operatorAnswering || snapshot?.state === 'active' && ['connecting', 'connected'].includes(snapshot?.handoff?.status);
+}
+
 function render() {
   const operatorView = currentView === 'operator';
   const hasSession = Boolean(credentials);
@@ -289,9 +294,11 @@ function render() {
   element('operator').hidden = !operatorView || !hasSession;
   element('caller').hidden = operatorView;
   element('views').hidden = sharedCaller || !hasSession;
-  for (const id of ['start', 'reset', 'operator-view', 'caller-view', 'copy']) {
+  for (const id of ['start', 'reset', 'copy']) {
     element(id).disabled = sessionChanging;
   }
+  element('operator-view').disabled = sessionChanging || !operatorView && handoffLocksView();
+  element('caller-view').disabled = sessionChanging || operatorView && handoffLocksView();
   scenarios?.render({ visible: operatorView, disabled: sessionChanging });
   element('copy').hidden = sharedCaller || !hasSession;
   element('operator-view').setAttribute('aria-pressed', String(operatorView));
@@ -388,7 +395,7 @@ function watchLocalCaller() {
 }
 
 async function setView(view) {
-  if (!credentials || currentView === view) return;
+  if (!credentials || currentView === view || handoffLocksView()) return;
   const previous = currentView;
   currentView = view;
   localCallerStream?.close();
@@ -465,7 +472,13 @@ addEventListener('pagehide', () => callerVoice.hangup(true));
 setInterval(renderTimer, 250);
 
 for (const role of ['operator', 'caller']) {
-  installSpfHandoffView({ role, getRole, request, subscribe, callerVoice, highlightFragments });
+  installSpfHandoffView({
+    role, getRole, request, subscribe, callerVoice, highlightFragments,
+    onAnswering(value) {
+      operatorAnswering = value;
+      render();
+    },
+  });
 }
 
 async function openCallerLink() {

@@ -15,12 +15,14 @@ const EMERGENCY_GUIDANCE = Object.freeze({
 const HANDOFF_NOTICE = 'I am requesting a human operator. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
-const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
+const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
 const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
 const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
 const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|(?:just|only) (?:kidding|joking))\b/i;
 const retraction = /^(?:(?:i(?:'m| was| am) )?(?:just|only) (?:kidding|joking)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical))\b/i;
+const fictionalRetraction = /^(?:sorry[, ]+)?i(?:'m| am) (?:just |only )?(?:quoting|(?:reading|reciting) (?:from )?(?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))\b/i;
+const fictionalAttribution = /\b(?:the|a|this|that) (?:actor|character|movie|film|script|training video) (?:says?|said|reads?|read)\b/i;
 const reportedSpeech = /\b(?:quoted|quoting|pretend(?:ing)?|rehears(?:e|ing))\b/i;
 const fictionalFrame = /\b(?:(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor)|hypothetically|imagine if|suppose)\b/i;
 const returnToPresent = /^\s*(?:wait\b|in real life\b|i(?:'m| am) serious\b|this is real\b)/i;
@@ -61,6 +63,12 @@ function dangerAssertion(value) {
       assertion = null;
       continue;
     }
+    if (fictionalRetraction.test(text)) {
+      assertion = null;
+      fictional = true;
+      continue;
+    }
+    if (fictionalAttribution.test(text)) continue;
     if (fictionalFrame.test(text)) {
       fictional = true;
       continue;
@@ -90,7 +98,7 @@ function dangerAssertion(value) {
 export function findImmediateDangerClause(value) {
   // Live captions are deltas. A sentence boundary is needed before an
   // irreversible handoff, even when the caller continues the same turn.
-  const assertion = dangerAssertion(omitQuotedSpeech(value));
+  const assertion = dangerAssertion(omitQuotedSpeech(value, { preserveSentenceBoundary: true }));
   return assertion?.level === 'urgent' && assertion.bounded && assertion.explicit
     ? { start: assertion.start, end: assertion.end }
     : null;
@@ -240,13 +248,13 @@ export function createSpfHandoff(call, {
 
   function onFragment(fragment) {
     if (!callActive || fragment.speaker !== 'caller' || !fragment.text?.trim() || transfer?.priority === 'urgent' || terminalStates.has(transfer?.status) || transfer?.status === 'connected') return;
-    const outsideQuotes = omitQuotedSpeech(fragment.text);
+    const outsideQuotes = omitQuotedSpeech(fragment.text, { preserveSentenceBoundary: true });
     const text = normalise(outsideQuotes);
     const prior = lastFragment;
     if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
     const priorText = nearby ? omitQuotedSpeech(prior.text) : '';
-    const combined = nearby ? omitQuotedSpeech(prior.text + ' ' + fragment.text) : outsideQuotes;
+    const combined = nearby ? omitQuotedSpeech(prior.text + ' ' + fragment.text, { preserveSentenceBoundary: true }) : outsideQuotes;
     const joined = normalise(combined);
     const ownDanger = dangerAssertion(nearby && !dangerAssertion(priorText) ? combined : outsideQuotes)?.level;
     const joinedDanger = ownDanger && nearby && !dangerAssertion(outsideQuotes) ? ownDanger : null;

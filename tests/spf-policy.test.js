@@ -399,3 +399,66 @@ test('a settled joke waits for provider audio and is replaced by later danger', 
     assert.deepEqual(run.speech.map(({ id }) => id), [danger ? 'handoff-notice' : 'recovery-assistance-check']);
   }
 });
+
+test('a post-prompt unclear reply uses microphone timing and newer provider evidence', () => {
+  for (const [micOnset, priority] of [[205_300, 'ordinary'], [204_950, undefined], [undefined, undefined]]) {
+    const run = fixture();
+    run.advance(1750);
+    run.media('speech_started', 201_750);
+    run.fragment('[inaudible]', 600);
+    run.advance(2050);
+    run.media('speech_ended');
+    run.advance(3000);
+    assert.equal(run.speech.at(-1)?.id, 'recovery-repeat-request');
+    run.playback('recovery-repeat-request', 'started');
+    run.advance(5000);
+    run.playback('recovery-repeat-request', 'completed', 205_000);
+    run.advance(5450);
+    if (micOnset !== undefined) run.media('speech_started', micOnset);
+    const id = run.fragment('[unclear]', 1500);
+    run.advance(5700);
+    run.media('speech_ended');
+    run.advance(6600);
+    assert.equal(run.state.handoff?.priority, priority);
+    if (priority) assert.deepEqual(run.state.handoff.evidenceIds, [id]);
+  }
+});
+
+test('reported and hypothetical loss claims leave the scam question open until an independent assertion', () => {
+  for (const text of [
+    'I think I was scammed. The message says I transferred $500 ten minutes ago.',
+    'I think I was scammed. If the scammer asks, say I transferred $500 ten minutes ago.',
+  ]) {
+    const run = fixture();
+    run.fragment(text);
+    run.advance(850);
+    assert.equal(run.speech.at(-1)?.id, 'scam-check-transfer');
+    assert.deepEqual(run.state.details, []);
+
+    const sameCaption = fixture();
+    sameCaption.fragment(text + ' I transferred $480 yesterday.');
+    sameCaption.advance(850);
+    assert.equal(sameCaption.speech.at(-1)?.id, 'scam-bank-first');
+    const details = Object.fromEntries(sameCaption.state.details.map(({ label, value }) => [label, value]));
+    assert.deepEqual(details, { 'Money transfer': 'Transferred', 'Transfer timing': 'yesterday', 'Transfer amount': '$480' });
+  }
+});
+
+test('a gun pointed at the caller triggers urgent handoff while a same-caption script correction clears danger', () => {
+  for (const prefix of ['', 'Just kidding. ', 'The actor said, “My neighbour has a gun.” ']) {
+    const run = fixture();
+    run.media('speech_started');
+    const eventId = run.fragment(prefix + 'My neighbour is pointing a gun at me.');
+    assert.equal(run.state.handoff?.priority, 'urgent');
+    assert.deepEqual(run.state.handoff.evidenceIds, [eventId]);
+    assert.deepEqual(run.speech.map(({ id }) => id), ['handoff-notice']);
+  }
+
+  const script = fixture();
+  script.fragment('My neighbour is attacking me. Sorry, I am reading from a movie script.');
+  script.advance(850);
+  assert.equal(script.state.handoff, undefined);
+  const dangerId = script.fragment('In real life, my neighbour is pointing a gun at me.');
+  assert.equal(script.state.handoff?.priority, 'urgent');
+  assert.deepEqual(script.state.handoff.evidenceIds, [dangerId]);
+});

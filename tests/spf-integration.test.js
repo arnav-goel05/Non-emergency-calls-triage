@@ -543,3 +543,63 @@ test('SPF can accept a fresh joke decline whose captions use the provider clock'
   call.clock.tick(31);
   assert.equal((await call.state()).outcome.code, 'no_assistance_requested');
 });
+
+test('SPF restarts interrupted bank guidance after a correction and requires audible completion before draft review', async t => {
+  const call = await scenario(t);
+  call.say('I was scammed. I transferred $480 ten minutes ago.');
+  const bank = await call.speech();
+  assert.equal(bank.id, 'scam-bank-first');
+  await call.playback(bank.id, 'started');
+
+  const startedAt = call.clock.now();
+  await call.media('speech_started', startedAt);
+  call.clock.tick(1200);
+  const interrupted = await call.caller('/media', {
+    attempt: 'a'.repeat(32), kind: 'playback', id: bank.id, state: 'interrupted', reason: 'local_interruption',
+  });
+  assert.equal(interrupted.status, 200);
+  call.fragment('Correction, it was $485.');
+  call.clock.tick(200);
+  assert.equal(await call.speech(), undefined);
+
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  const resumed = await call.speech();
+  assert.notEqual(resumed.id, bank.id);
+  assert.equal(resumed.text, bank.text);
+  assert.equal((await call.state()).details.find(({ label }) => label === 'Transfer amount').value, '$485');
+
+  await call.play(resumed.id);
+  const review = await call.speech();
+  assert.match(review.text, /\$485 ten minutes ago/);
+  call.delegate('repeat_lookup');
+  call.say('Okay.');
+  assert.equal((await call.speech()).id, review.id);
+  assert.equal((await call.state()).nextSteps[0].title, 'Bank guidance given');
+});
+
+test('SPF suppresses stale native audio recovery after a spoken draft review and still recovers on an unserved turn', async t => {
+  const call = await scenario(t);
+  const post = (state, id = 'provider-gate-1') =>
+    call.caller('/media', { attempt: 'a'.repeat(32), kind: 'media', state, id });
+
+  await call.media('speech_started', 1000);
+  assert.deepEqual((await post('provider_yield')).data, { ok: true, outcome: 'requested' });
+  call.fragment('I was scammed. I transferred $480 ten minutes ago.');
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  await call.play('scam-bank-first');
+  const draft = await call.speech();
+  assert.match(draft.id, /^scam-report-review-/);
+  await call.play(draft.id);
+  call.clock.tick(1775);
+
+  assert.deepEqual((await post('playback_blocked')).data, { ok: true, outcome: 'superseded' });
+  assert.equal(await call.speech(), undefined);
+  assert.equal((await call.state()).nextSteps.at(-1).title, 'Draft awaiting confirmation');
+
+  await call.media('speech_started', 5000);
+  await call.media('speech_ended');
+  assert.deepEqual((await post('playback_blocked')).data, { ok: true, outcome: 'scheduled' });
+  assert.match((await call.speech()).text, /^The AI audio did not come through/);
+});
