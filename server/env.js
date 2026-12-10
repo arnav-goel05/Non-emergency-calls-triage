@@ -68,6 +68,7 @@ export function loadEnv({
     dbPath: effective.ATLAS_DB_PATH
       ? (effective.ATLAS_DB_PATH === ':memory:' ? ':memory:' : path.resolve(cwd, effective.ATLAS_DB_PATH))
       : path.resolve(cwd, 'atlas.db'),
+    openaiApiKey: effective.OPENAI_API_KEY || '',
     geminiApiKey: effective.GEMINI_API_KEY || '',
     hasGeminiApiKey: Boolean(effective.GEMINI_API_KEY),
     geminiLiveModel: effective.GEMINI_LIVE_MODEL || 'gemini-4-live',

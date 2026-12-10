@@ -336,7 +336,7 @@ test('T06-1: Scenario assets, UI wiring, strict scenarioId validation, and zero 
 
     // Static HTML, CSS, and JS modules serve cleanly
     const [indexRes, callerRes, jsRes, cssRes, clientRes] = await Promise.all([
-      fetch(`${url}/`),
+      fetch(`${url}/gemini`),
       fetch(`${url}/caller`),
       fetch(`${url}/scenarios.js`),
       fetch(`${url}/scenarios.css`),

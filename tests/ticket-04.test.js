@@ -157,7 +157,7 @@ test('T04-1: POST /api/sessions/:id/map enforces operator-only auth, CSP allows 
     assert.equal('incidentMapKey' in callerSnap.data, false);
 
     // Operator HTML & incident-map.js serve with OneMap CSP + SLA attribution
-    const htmlRes = await fetch(`${url}/`);
+    const htmlRes = await fetch(`${url}/gemini`);
     assert.equal(htmlRes.status, 200);
     const csp = htmlRes.headers.get('content-security-policy') || '';
     assert.match(csp, /img-src[^;]*https:\/\/www\.onemap\.gov\.sg/);

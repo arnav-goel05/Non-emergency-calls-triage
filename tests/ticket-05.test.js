@@ -299,7 +299,7 @@ test('T05-1: Operator-only auth, eligible SPF station checks, stale evidenceKey 
     const { url } = await app.listen();
 
     // Verify static HTML and dispatch.js UI assets serve cleanly
-    const htmlRes = await fetch(`${url}/`);
+    const htmlRes = await fetch(`${url}/gemini`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /id="dispatch-conflict"/);

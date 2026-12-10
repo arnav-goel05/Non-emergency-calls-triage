@@ -1,0 +1,476 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+
+const makeToken = (bytes) => randomBytes(bytes).toString('hex');
+const publicFieldNames = ['intent', 'urgency', 'details', 'nextSteps', 'outcome', 'handoff'];
+const browserMediaStates = new Set(['connected', 'disconnected', 'muted', 'unmuted', 'speech_started', 'speech_ended', 'stalled', 'recovered']);
+const playbackStates = new Set(['started', 'completed', 'interrupted', 'stalled']);
+const browserReasons = new Set(['local_interruption', 'audio_unavailable', 'media_stall', 'track_ended', 'page_closed', 'permission_denied']);
+const providerEvents = new Set([
+  'session.started', 'session.closed', 'session.delegation.created', 'session.delegation.cancelled',
+  'session.delegation.canceled', 'session.thinking.appended', 'session.commentary.appended',
+  'session.instructions.appended', 'session.input_transcript.delta', 'session.output_transcript.delta',
+  'error',
+]);
+const handoffCodes = new Set([
+  'normal', 'urgent', 'pending', 'requested', 'waiting', 'accepted', 'connecting', 'connected',
+  'failed', 'disconnected', 'no_answer', 'caller_disconnect', 'media_failed', 'operator', 'caller',
+  'operator_disconnected', 'urgent_override', 'human_takeover', 'operator_takeover', 'handoff_complete',
+]);
+const playbackReasons = new Set([
+  ...browserReasons, 'urgent', 'handoff', 'reset', 'hangup', 'shutdown', 'superseded', 'caller_interrupted',
+  'startup_timeout', 'sideband_lost', 'provider_closed', 'provider_failed', 'playback_timeout',
+]);
+const maxFragments = 6000;
+const maxCallMs = 20 * 60_000;
+
+function tokenMatches(value, expected) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) &&
+    timingSafeEqual(Buffer.from(value, 'hex'), Buffer.from(expected, 'hex'));
+}
+
+function providerId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? value : undefined;
+}
+
+function speechId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_:.\-]{1,100}$/.test(value) ? value : undefined;
+}
+
+function ms(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= maxCallMs ? value : undefined;
+}
+
+function fail(status, error) {
+  throw Object.assign(new Error(error), { status, spfPublic: true });
+}
+
+export function createSpfSessions({ provider, observability, sse, createPolicy, now = Date.now }) {
+  const sessions = new Map();
+
+  function create() {
+    if (sessions.size >= 100) fail(503, 'Reset an existing demo before creating another session.');
+    const id = makeToken(12);
+    const callerToken = makeToken(32);
+    const operatorToken = makeToken(32);
+    const fragments = [];
+    const eventIds = new Set();
+    const delegations = new Map();
+    const speechIds = new Set();
+    const playout = new Map();
+    const queue = [];
+    const dashboard = { intent: null, urgency: null, details: [], nextSteps: [], outcome: null, handoff: null };
+    let state = 'ready';
+    let reason = null;
+    let startedAt = null;
+    let endedAt = null;
+    let attempt = null;
+    let opening;
+    let live;
+    let providerSessionId;
+    let closureEventSeen = false;
+    let providerState = 'idle';
+    let lease;
+    let muted = false;
+    let activeSpeech;
+    let segment;
+    let policy;
+    let speechTimer;
+    let disclosureDone = false;
+
+    const offset = () => startedAt === null ? 0 : Math.max(0, now() - startedAt);
+    const isActive = () => state === 'joining' || state === 'active';
+    const diagnostic = (event, payload = {}, level) => {
+      if (!/^(voice|audio|policy|handoff)\.[a-z_]+(?:\.[a-z_]+)*$/.test(event)) return;
+      const safe = { offsetMs: offset(), providerSessionId };
+      for (const [key, value] of Object.entries(payload)) {
+        if (['eventId', 'requestId', 'id', 'clientEventId'].includes(key) &&
+            (key === 'id' ? speechId(value) : providerId(value))) safe[key] = value;
+        if (['elapsedMs', 'durationMs', 'count', 'revision', 'code', 'startMs', 'endMs'].includes(key) && ms(value) !== undefined) safe[key] = value;
+        if (['muted', 'duplicate'].includes(key) && typeof value === 'boolean') safe[key] = value;
+        if (key === 'reason' && (playbackReasons.has(value) || handoffCodes.has(value))) safe[key] = value;
+        if (['status', 'priority', 'role', 'channel'].includes(key) && handoffCodes.has(value)) safe[key] = value;
+        if (key === 'transferId' && providerId(value)) safe[key] = value;
+        if (key === 'speaker' && (value === 'caller' || value === 'assistant')) safe[key] = value;
+        if (key === 'state' && (playbackStates.has(value) || browserMediaStates.has(value))) safe[key] = value;
+      }
+      observability.emit({ sessionId: id, category: event.split('.')[0], event, payload: safe, level });
+    };
+
+    function snapshot(role = 'operator') {
+      const base = {
+        id, state, reason, startedAt, endedAt, muted, serverTime: now(), providerState,
+      };
+      if (role === 'operator') {
+        return { ...base, ...dashboard, transcript: [...fragments].sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence) };
+      }
+      // Only explicit caller display text may cross this role boundary.
+      const callerHandoff = dashboard.handoff && {
+        state: dashboard.handoff.state,
+        status: dashboard.handoff.callerStatus ?? dashboard.handoff.status,
+        transferId: dashboard.handoff.transferId,
+        priority: dashboard.handoff.priority,
+        fallbackScheduled: dashboard.handoff.fallbackScheduled,
+        fallbackVia: dashboard.handoff.fallbackVia,
+        source: dashboard.handoff.source,
+        fallback: dashboard.handoff.fallback,
+      };
+      return { ...base, handoff: callerHandoff, speech: activeSpeech };
+    }
+
+    function notify(event) {
+      try {
+        Promise.resolve(policy?.onEvent?.(event)).catch(() => diagnostic('policy.event_failed'));
+      } catch {
+        diagnostic('policy.event_failed');
+      }
+    }
+
+    function publish() {
+      sse.broadcast(id, 'snapshot', snapshot);
+    }
+
+    function update(fields) {
+      if (state === 'reset') return false;
+      for (const key of publicFieldNames) {
+        if (Object.hasOwn(fields, key)) dashboard[key] = fields[key];
+      }
+      publish();
+      return true;
+    }
+
+    function appendFragment({ eventId, speaker, text, offsetMs, endMs, streamId }) {
+      if (fragments.length >= maxFragments) {
+        finish('playback_timeout');
+        return;
+      }
+      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, sequence: fragments.length };
+      fragments.push(fragment);
+      diagnostic('voice.transcript_fragment', { eventId, speaker, startMs: offsetMs, endMs });
+      notify({ type: 'fragment', ...fragment });
+      publish();
+    }
+
+    function advanceSpeech() {
+      if (state !== 'active' || activeSpeech || !disclosureDone || queue.length === 0) return;
+      activeSpeech = queue.shift();
+      speechTimer = setTimeout(() => settleSpeech('stalled', 'playback_timeout'), Math.max(18_000, activeSpeech.text.length * 105));
+      speechTimer.unref?.();
+      publish();
+    }
+
+    function settleSpeech(status, interruptionReason) {
+      if (!activeSpeech) return;
+      const item = activeSpeech;
+      const heard = playout.get(item.id);
+      activeSpeech = undefined;
+      clearTimeout(speechTimer);
+      if (heard?.state !== status) {
+        playout.set(item.id, { state: status });
+        diagnostic(`audio.playback_${status}`, { id: item.id, reason: interruptionReason });
+        notify({ type: 'playback', state: status, id: item.id, reason: interruptionReason, offsetMs: offset() });
+      }
+      advanceSpeech();
+      publish();
+    }
+
+    function speak({ id: itemId, text, priority = 'normal' }) {
+      if (!isActive() || !speechId(itemId) || typeof text !== 'string' || !text.trim() || text.length > 1500) return false;
+      if (speechIds.has(itemId)) {
+        diagnostic('audio.speech_duplicate', { id: itemId, duplicate: true });
+        return false;
+      }
+      speechIds.add(itemId);
+      if (priority === 'urgent') cancelSpeech('urgent');
+      queue.push({ id: itemId, text, priority: priority === 'urgent' ? 'urgent' : 'normal' });
+      diagnostic('audio.speech_queued', { id: itemId });
+      advanceSpeech();
+      return true;
+    }
+
+    function cancelSpeech(cause = 'superseded') {
+      queue.length = 0;
+      settleSpeech('interrupted', cause);
+    }
+
+    function cancelDelegations(cause) {
+      for (const job of delegations.values()) {
+        if (job.settled) continue;
+        job.settled = true;
+        job.controller.abort();
+        diagnostic('voice.delegation_cancelled', { requestId: job.id, reason: cause, elapsedMs: now() - job.createdAt });
+      }
+    }
+
+    function closeProvider(cause = 'handoff') {
+      if (providerState === 'closed') return opening;
+      // Change the state before closing so replayed or queued sideband events cannot be accepted.
+      providerState = 'closed';
+      cancelDelegations(cause);
+      diagnostic('voice.provider_closing', { reason: cause });
+      let completion;
+      if (live) {
+        const current = live;
+        live = undefined;
+        completion = Promise.resolve(current.close()).then(() => {
+          if (!closureEventSeen) diagnostic('voice.provider_disconnected', { reason: cause });
+        }).catch(() => diagnostic('voice.provider_close_failed'));
+      }
+      publish();
+      return completion ?? opening;
+    }
+
+    function finish(cause = 'hangup') {
+      if (state === 'review' || state === 'reset') return false;
+      state = 'review';
+      reason = cause;
+      endedAt = startedAt !== null ? now() : null;
+      clearTimeout(lease);
+      cancelSpeech(cause);
+      if (segment) {
+        diagnostic('audio.playback_interrupted', { id: segment, reason: cause });
+        notify({ type: 'playback', id: segment, state: 'interrupted', reason: cause, offsetMs: offset() });
+        segment = null;
+      }
+      closeProvider(cause);
+      diagnostic('voice.call_ended', { reason: cause });
+      notify({ type: 'call', state, reason: cause });
+      try {
+        policy?.close?.();
+      } catch {
+        diagnostic('policy.close_failed');
+      }
+      publish();
+      return true;
+    }
+
+    function reset(cause = 'reset') {
+      finish(cause);
+      state = 'reset';
+      notify({ type: 'call', state, reason: cause });
+      sse.broadcast(id, 'reset', { id });
+      sse.closeSession(id, cause);
+      sessions.delete(id);
+      fragments.length = 0;
+      eventIds.clear();
+      playout.clear();
+      delegations.clear();
+    }
+
+    function sendDelegate(job, payload) {
+      if (!live?.send(payload)) return false;
+      diagnostic('voice.delegation_responded', { requestId: job.id, elapsedMs: now() - job.createdAt });
+      return true;
+    }
+
+    function delegate(event) {
+      const requestId = providerId(event.delegation?.id);
+      if (!requestId || event.delegation.target !== 'client') return;
+      if (delegations.has(requestId)) {
+        diagnostic('voice.delegation_duplicate', { requestId, duplicate: true });
+        return;
+      }
+      const job = { id: requestId, createdAt: now(), controller: new AbortController(), settled: false };
+      delegations.set(requestId, job);
+      diagnostic('voice.delegation_created', { requestId, eventId: providerId(event.event_id) });
+      live?.send({ type: 'session.thinking.append', event_id: 'ack_' + makeToken(8), delegation_id: requestId, content: '' });
+      notify({
+        type: 'delegation', requestId, eventId: providerId(event.event_id), offsetMs: ms(event.offset_ms) ?? offset(),
+        input: null, signal: job.controller.signal,
+        respond(result) {
+          if (job.settled || providerState !== 'open' || !isActive() || typeof result !== 'string' || result.length > 1500) return false;
+          job.settled = true;
+          return sendDelegate(job, { type: 'session.thinking.append', event_id: 'result_' + makeToken(8), delegation_id: requestId, content: result });
+        },
+      });
+    }
+
+    function onProviderEvent(event) {
+      if (event?.type === 'session.closed') {
+        if (closureEventSeen) return;
+        closureEventSeen = true;
+        diagnostic('voice.provider_closed', { eventId: providerId(event.event_id) });
+        if (isActive() && providerState !== 'closed') finish('provider_closed');
+        return;
+      }
+      if (!isActive() || !providerEvents.has(event?.type) || providerState === 'closed') return;
+      const eventId = providerId(event.event_id);
+      if (eventId && eventIds.has(eventId)) {
+        diagnostic('voice.provider_duplicate', { eventId, duplicate: true });
+        return;
+      }
+      if (eventId && eventIds.size < maxFragments * 2) eventIds.add(eventId);
+      switch (event.type) {
+        case 'session.input_transcript.delta':
+        case 'session.output_transcript.delta': {
+          if (!eventId || typeof event.delta !== 'string' || !event.delta || event.delta.length > 3000) return;
+          const speaker = event.type === 'session.input_transcript.delta' ? 'caller' : 'assistant';
+          appendFragment({
+            eventId, speaker, text: event.delta, offsetMs: ms(event.start_ms) ?? offset(),
+            endMs: ms(event.end_ms), streamId: speaker + ':provider',
+          });
+          break;
+        }
+        case 'session.delegation.created':
+          delegate(event);
+          break;
+        case 'session.delegation.canceled':
+        case 'session.delegation.cancelled': {
+          const requestId = providerId(event.delegation?.id ?? event.delegation_id);
+          const job = delegations.get(requestId);
+          if (job && !job.settled) {
+            job.settled = true;
+            job.controller.abort();
+            diagnostic('voice.delegation_cancelled', { requestId, eventId });
+          }
+          break;
+        }
+        case 'session.started':
+          diagnostic('voice.provider_started', { eventId });
+          break;
+        case 'error':
+          diagnostic('voice.provider_event_error', { eventId, clientEventId: providerId(event.error?.client_event_id) }, 'error');
+          break;
+        default:
+          diagnostic('voice.provider_acknowledged', { eventId, clientEventId: providerId(event.client_event_id) });
+      }
+    }
+
+    async function offer(body) {
+      if (state !== 'ready') fail(409, 'This demo session already has a call.');
+      if (typeof body.sdp !== 'string' || !/^v=0\r?\n/.test(body.sdp) || !/^[a-f0-9]{32}$/.test(body.attempt ?? '')) {
+        fail(400, 'A valid WebRTC offer and call attempt are required.');
+      }
+      attempt = body.attempt;
+      state = 'joining';
+      providerState = 'opening';
+      startedAt = now();
+      lease = setTimeout(() => finish('startup_timeout'), 32_000);
+      lease.unref?.();
+      notify({ type: 'call', state });
+      publish();
+      diagnostic('voice.provider_opening');
+      const earlyEvents = [];
+      try {
+        opening = provider.open({
+          sdp: body.sdp,
+          onEvent(event) {
+            if (live || providerState === 'closed') onProviderEvent(event);
+            else if (providerEvents.has(event?.type) && earlyEvents.length < 150) earlyEvents.push(event);
+          },
+          onDisconnect(cause) {
+            if (isActive() && providerState !== 'closed') finish(cause);
+          },
+        });
+        const connection = await opening;
+        providerSessionId = providerId(connection.id);
+        if (!isActive() || providerState === 'closed') {
+          await connection.close();
+          fail(409, 'This call ended during startup.');
+        }
+        live = connection;
+        providerState = 'open';
+        diagnostic('voice.provider_attached');
+        for (const event of earlyEvents) onProviderEvent(event);
+        publish();
+        return { sdp: connection.sdp };
+      } catch (error) {
+        if (!isActive()) fail(409, 'This call ended during startup.');
+        diagnostic('voice.provider_open_failed', {}, 'error');
+        finish('provider_failed');
+        if (error?.status === 503 && error?.code === 'unconfigured') fail(503, 'GPT-Live is not configured on this server.');
+        fail(502, 'Could not connect to GPT-Live.');
+      } finally {
+        opening = undefined;
+      }
+    }
+
+    function assertAttempt(body) {
+      if (!isActive() || !attempt || body.attempt !== attempt) fail(409, 'This call attempt is no longer active.');
+    }
+
+    function media(body) {
+      assertAttempt(body);
+      if (body.kind === 'playback') return playback(body);
+      if (body.kind !== 'media' || !browserMediaStates.has(body.state)) fail(400, 'Unknown media event.');
+      const { state: mediaState } = body;
+      if (mediaState === 'connected' && state === 'joining') {
+        if (providerState !== 'open') fail(409, 'GPT-Live is still connecting.');
+        clearTimeout(lease);
+        lease = setTimeout(() => finish('shutdown'), maxCallMs);
+        lease.unref?.();
+        state = 'active';
+        notify({ type: 'call', state });
+      }
+      if (mediaState === 'muted' || mediaState === 'unmuted') muted = mediaState === 'muted';
+      const cause = browserReasons.has(body.reason) ? body.reason : undefined;
+      diagnostic(`voice.media_${mediaState}`, { state: mediaState, muted, reason: cause });
+      notify({ type: 'media', state: mediaState, muted, reason: cause, offsetMs: offset() });
+      if (mediaState === 'disconnected' && providerState !== 'closed') finish(cause ?? 'sideband_lost');
+      advanceSpeech();
+      publish();
+      return { ok: true };
+    }
+
+    function playback(body) {
+      const id = speechId(body.id);
+      const status = body.state;
+      const remote = /^provider-[1-9]\d{0,4}$/.test(id ?? '');
+      const disclosure = id === 'demo-disclosure';
+      if (!id || !playbackStates.has(status) || (!remote && !disclosure && activeSpeech?.id !== id)) {
+        fail(409, 'This playback item is no longer active.');
+      }
+      if (remote && providerState !== 'open') fail(409, 'The provider audio has closed.');
+      const previous = playout.get(id)?.state;
+      if (previous === status) return { ok: true };
+      if ((previous && previous !== 'started') || (!previous && status === 'completed')) fail(409, 'Invalid playback transition.');
+      if (remote) {
+        if (status === 'started' && segment && segment !== id) fail(409, 'Another provider segment is playing.');
+        if (status === 'started') segment = id;
+        if (status !== 'started' && segment === id) segment = null;
+      }
+      const cause = browserReasons.has(body.reason) ? body.reason : undefined;
+      playout.set(id, { state: status });
+      if (disclosure && status === 'completed') disclosureDone = true;
+      diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });
+      if (!remote && status === 'started') {
+        const text = disclosure
+          ? 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?'
+          : activeSpeech?.text;
+        if (text) appendFragment({ eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application' });
+      }
+      notify({ type: 'playback', state: status, id, reason: cause, offsetMs: offset() });
+      if (activeSpeech?.id === id && status !== 'started') settleSpeech(status, cause);
+      advanceSpeech();
+      return { ok: true };
+    }
+
+    const scoped = {
+      id, snapshot, update, speak, cancelSpeech, closeProvider, end: finish, diagnostic,
+      broadcast(name, role, payload) {
+        if (!/^[a-z][a-z-]{0,49}$/.test(name) || !['operator', 'caller'].includes(role) || state === 'reset') return;
+        sse.broadcast(id, name, (recipient) => recipient === role ? payload : null);
+      },
+    };
+    policy = createPolicy(scoped);
+    sessions.set(id, {
+      id, callerToken, operatorToken, snapshot, offer, media, finish, reset, assertAttempt,
+      customRequest: (request) => policy?.onRequest?.(request),
+    });
+    notify({ type: 'call', state });
+    return { id, callerToken, operatorToken, snapshot: snapshot() };
+  }
+
+  return {
+    create,
+    authenticate(id, token) {
+      const session = sessions.get(id);
+      if (!session) fail(404, 'This demo session has expired.');
+      if (tokenMatches(token, session.operatorToken)) return { role: 'operator', session };
+      if (tokenMatches(token, session.callerToken)) return { role: 'caller', session };
+      fail(401, 'Session authorization required.');
+    },
+    close() {
+      for (const session of sessions.values()) session.reset('shutdown');
+    },
+  };
+}

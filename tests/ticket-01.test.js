@@ -157,7 +157,7 @@ test('Static Atlas shell, caller route (including trailing slash), assets, and h
   try {
     const { url } = await app.listen(0);
 
-    const rootRes = await fetch(`${url}/`);
+    const rootRes = await fetch(`${url}/gemini`);
     assert.equal(rootRes.status, 200);
     assert.equal(rootRes.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(rootRes.headers.get('x-content-type-options'), 'nosniff');

@@ -1,0 +1,396 @@
+const sampleMs = 40;
+const quietMs = 1050;
+
+export function createSpfPlaybackTracker(emit) {
+  let sequence = 0;
+  let segment;
+  return {
+    sample(audible, time) {
+      if (audible) {
+        if (!segment) {
+          segment = { id: `provider-${++sequence}`, start: time, heard: time };
+          emit({ state: 'started', id: segment.id });
+        }
+        segment.heard = time;
+      } else if (segment && time - segment.heard >= quietMs) {
+        const { id, start, heard } = segment;
+        segment = undefined;
+        emit({ state: 'completed', id, durationMs: heard - start + sampleMs });
+      }
+    },
+    interrupt(reason) {
+      if (!segment) return false;
+      const { id } = segment;
+      segment = undefined;
+      emit({ state: 'interrupted', id, reason });
+      return true;
+    },
+    stalled() {
+      if (!segment) return false;
+      const { id } = segment;
+      segment = undefined;
+      emit({ state: 'stalled', id, reason: 'media_stall' });
+      return true;
+    },
+    playing: () => Boolean(segment),
+  };
+}
+
+function token() {
+  return [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function makeMeter(context, stream) {
+  const source = context.createMediaStreamSource(stream);
+  const meter = context.createAnalyser();
+  meter.fftSize = 512;
+  source.connect(meter);
+  const samples = new Float32Array(meter.fftSize);
+  return {
+    measure() {
+      meter.getFloatTimeDomainData(samples);
+      const sum = samples.reduce((total, value) => total + value * value, 0);
+      return Math.sqrt(sum / samples.length);
+    },
+    close: () => source.disconnect(),
+  };
+}
+
+async function gatherIce(peer, signal) {
+  if (peer.iceGatheringState === 'complete' || signal.aborted) return;
+  await new Promise((resolve) => {
+    function finish() {
+      clearTimeout(timeout);
+      peer.removeEventListener('icegatheringstatechange', changed);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    function changed() {
+      if (peer.iceGatheringState === 'complete') finish();
+    }
+    const timeout = setTimeout(finish, 1700);
+    signal.addEventListener('abort', finish, { once: true });
+    peer.addEventListener('icegatheringstatechange', changed);
+  });
+}
+
+export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, onStatus, onError }) {
+  let run;
+
+  function queued(run, route, body, options) {
+    // Preserve the observed ordering of connected, playback and interruption
+    // events across requests even if the server answers some requests slowly.
+    const send = () => request(route, { ...body, attempt: run.attempt }, options);
+    run.posts = run.posts.catch(() => {}).then(send);
+    return run.posts;
+  }
+
+  function media(run, state, reason) {
+    return queued(run, 'media', { kind: 'media', state, reason }).catch(() => {});
+  }
+
+  function playback(run, values) {
+    return queued(run, 'media', { kind: 'playback', ...values }).catch(() => {});
+  }
+
+  function stopLocal(run) {
+    if (!run.local) return;
+    run.local = undefined;
+    speechSynthesis.cancel();
+  }
+
+  function clearProvider(run) {
+    if (run.providerClosed) return;
+    run.providerClosed = true;
+    stopLocal(run);
+    run.tracker.interrupt('track_ended');
+    run.peer?.close();
+    run.remoteMeter?.close();
+    run.remoteMeter = undefined;
+    remoteAudio.muted = true;
+    remoteAudio.pause();
+    remoteAudio.srcObject = null;
+    disclosureAudio.pause();
+  }
+
+  function finish() {
+    if (!run) return;
+    const current = run;
+    run = undefined;
+    current.abort.abort();
+    clearProvider(current);
+    clearInterval(current.sampler);
+    clearTimeout(current.disconnectedTimer);
+    current.micMeter?.close();
+    for (const track of current.microphone?.getTracks() ?? []) track.stop();
+    void current.context?.close().catch(() => {});
+    onStatus();
+  }
+
+  function disconnect(current, reason) {
+    if (run !== current || current.providerClosed) return;
+    onError('The GPT-Live audio connection ended.');
+    void media(current, 'disconnected', reason);
+    finish();
+  }
+
+  function startMetering(current) {
+    current.sampler = setInterval(() => {
+      if (current.context.state !== 'running' || !current.disclosed) return;
+      const now = Math.round(performance.now());
+      const remoteLevel = current.remoteMeter?.measure() ?? 0;
+      const remoteSignal = remoteLevel > 0.003;
+      if (remoteSignal) current.lastRemoteSignal = now;
+      const micSignal = !current.muted && (current.micMeter?.measure() ?? 0) > Math.max(0.015, remoteLevel * 0.65);
+      if (micSignal) {
+        current.lastMicSignal = now;
+        current.micStart ??= now;
+        if (!current.speaking && now - current.micStart >= 120) {
+          current.speaking = true;
+          void media(current, 'speech_started');
+        }
+      } else if (now - current.lastMicSignal >= 270) {
+        if (current.speaking) void media(current, 'speech_ended');
+        current.speaking = false;
+        current.micStart = undefined;
+        current.barged = false;
+      }
+
+      // Brief acknowledgements leave playback alone. Keep transmitting the mic
+      // when a sustained caller utterance does deliberately take the floor.
+      if (!current.barged && current.speaking && now - current.micStart >= 1150) {
+        const local = current.local;
+        if (local?.startedAt && local.priority !== 'urgent') {
+          current.barged = true;
+          stopLocal(current);
+          void playback(current, { id: local.id, state: 'interrupted', reason: 'local_interruption' });
+        }
+        if (!current.providerClosed && current.tracker.interrupt('local_interruption')) {
+          current.barged = true;
+          current.holdRemote = true;
+        }
+      }
+
+      if (!current.providerClosed) {
+        if (current.holdRemote && now - current.lastRemoteSignal > 380 && !current.local) current.holdRemote = false;
+        remoteAudio.muted = !current.mediaReady || current.holdRemote || Boolean(current.local?.startedAt);
+        if (!remoteAudio.muted && !remoteAudio.paused && !current.remoteStalled) current.tracker.sample(remoteSignal, now);
+      }
+
+      if (current.local && !current.local.startedAt && current.remoteStalled) {
+        const item = current.local;
+        stopLocal(current);
+        void playback(current, { id: item.id, state: 'stalled', reason: 'media_stall' });
+      } else if (current.local && !current.local.startedAt) {
+        const urgent = current.local.priority === 'urgent';
+        if (urgent || (!current.tracker.playing() && !current.speaking && now - current.lastRemoteSignal > 400)) {
+          playLocal(current, current.local);
+        }
+      }
+    }, sampleMs);
+  }
+
+  function playLocal(current, item) {
+    if (!('speechSynthesis' in globalThis)) {
+      current.local = undefined;
+      void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
+      return;
+    }
+    if (item.priority === 'urgent' && !current.providerClosed) current.tracker.interrupt('local_interruption');
+    const voice = speechSynthesis.getVoices().find((candidate) => candidate.localService && /^en[-_]/i.test(candidate.lang));
+    if (!voice) {
+      current.local = undefined;
+      void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
+      onError('The browser has no local English voice for approved guidance.');
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(item.text);
+    utterance.voice = voice;
+    utterance.lang = voice.lang;
+    utterance.rate = 0.98;
+    item.startedAt = Math.round(performance.now());
+    item.utterance = utterance;
+    current.holdRemote = true;
+    remoteAudio.muted = true;
+    utterance.onstart = () => {
+      if (run === current && current.local === item) void playback(current, { id: item.id, state: 'started' });
+    };
+    utterance.onend = () => {
+      if (run !== current || current.local !== item) return;
+      current.local = undefined;
+      void playback(current, { id: item.id, state: 'completed', durationMs: Math.round(performance.now()) - item.startedAt });
+    };
+    utterance.onerror = () => {
+      if (run !== current || current.local !== item) return;
+      current.local = undefined;
+      void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
+    };
+    speechSynthesis.speak(utterance);
+  }
+
+  async function disclose(current) {
+    const complete = new Promise((resolve, reject) => {
+      disclosureAudio.addEventListener('ended', resolve, { once: true, signal: current.abort.signal });
+      disclosureAudio.addEventListener('error', () => reject(new Error('Could not play the AI disclosure.')), { once: true, signal: current.abort.signal });
+      current.abort.signal.addEventListener('abort', () => reject(new Error('Call cancelled.')), { once: true });
+    });
+    const start = performance.now();
+    // Attach both handlers immediately so a missing audio asset can never leave
+    // the disclosure promise unhandled.
+    await Promise.all([
+      disclosureAudio.play().then(() => playback(current, { id: 'demo-disclosure', state: 'started' })),
+      complete,
+    ]);
+    await playback(current, { id: 'demo-disclosure', state: 'completed', durationMs: Math.round(performance.now() - start) });
+    current.disclosed = true;
+  }
+
+  async function start() {
+    if (run) return;
+    if (!navigator.mediaDevices?.getUserMedia || !globalThis.RTCPeerConnection) {
+      onError('This browser needs a secure page and microphone access.');
+      return;
+    }
+    const current = {
+      attempt: token(), posts: Promise.resolve(), abort: new AbortController(), muted: false,
+      lastMicSignal: -Infinity, lastRemoteSignal: -Infinity,
+    };
+    current.tracker = createSpfPlaybackTracker((event) => void playback(current, event));
+    run = current;
+    onError('');
+    onStatus('Requesting microphone…');
+    try {
+      current.context = new AudioContext();
+      void current.context.resume().catch(() => {});
+      const microphone = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (run !== current) {
+        microphone.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      current.microphone = microphone;
+      const track = microphone.getAudioTracks()[0];
+      track.enabled = false;
+      track.addEventListener('ended', () => disconnect(current, 'track_ended'), { signal: current.abort.signal });
+      current.micMeter = makeMeter(current.context, microphone);
+      const peer = current.peer = new RTCPeerConnection();
+      peer.addTrack(track, microphone);
+      const channel = peer.createDataChannel('oai-events');
+      channel.addEventListener('close', () => disconnect(current, 'track_ended'));
+      let providerStarted;
+      const started = new Promise((resolve) => { providerStarted = resolve; });
+      channel.addEventListener('message', ({ data }) => {
+        let event;
+        try { event = JSON.parse(data); } catch { return; }
+        if (event?.type === 'session.started') providerStarted(true);
+      });
+      peer.addEventListener('track', ({ track: audioTrack }) => {
+        if (run !== current || current.providerClosed) return;
+        const stream = new MediaStream([audioTrack]);
+        current.remoteMeter?.close();
+        current.remoteMeter = makeMeter(current.context, stream);
+        remoteAudio.srcObject = stream;
+        remoteAudio.muted = true;
+        remoteAudio.play().catch(() => {
+          if (run !== current) return;
+          onError('The browser blocked the call audio.');
+          disconnect(current, 'audio_unavailable');
+        });
+      });
+      peer.addEventListener('connectionstatechange', () => {
+        clearTimeout(current.disconnectedTimer);
+        if (peer.connectionState === 'failed') disconnect(current, 'track_ended');
+        if (peer.connectionState === 'disconnected') {
+          current.disconnectedTimer = setTimeout(() => disconnect(current, 'media_stall'), 4000);
+        }
+      });
+      for (const name of ['waiting', 'stalled']) {
+        remoteAudio.addEventListener(name, () => {
+          if (!current.mediaReady || current.providerClosed || remoteAudio.paused) return;
+          current.remoteStalled = true;
+          current.tracker.stalled();
+          void media(current, 'stalled', 'media_stall');
+        }, { signal: current.abort.signal });
+      }
+      remoteAudio.addEventListener('playing', () => {
+        if (!current.remoteStalled) return;
+        current.remoteStalled = false;
+        void media(current, 'recovered');
+      }, { signal: current.abort.signal });
+
+      onStatus('Connecting to Atlas…');
+      await peer.setLocalDescription(await peer.createOffer());
+      await gatherIce(peer, current.abort.signal);
+      if (run !== current) return;
+      current.offered = true;
+      const response = await queued(current, 'offer', { sdp: peer.localDescription.sdp });
+      if (run !== current) return;
+      await peer.setRemoteDescription({ type: 'answer', sdp: response.sdp });
+      onStatus('Playing the AI disclosure…');
+      await disclose(current);
+      if (run !== current) return;
+      if (!await Promise.race([started, delay(8000).then(() => false)])) {
+        throw new Error('GPT-Live did not finish connecting.');
+      }
+      if (run !== current) return;
+      await queued(current, 'media', { kind: 'media', state: 'connected' });
+      if (run !== current) return;
+      current.mediaReady = true;
+      track.enabled = !current.muted;
+      startMetering(current);
+      onStatus();
+    } catch (error) {
+      if (run !== current) return;
+      onError(error.name === 'NotAllowedError' ? 'Allow microphone access to start the call.' : error.message || 'Could not start the voice call.');
+      if (current.offered) void queued(current, 'hangup', {}).catch(() => {});
+      finish();
+    }
+  }
+
+  function setMuted(next) {
+    if (!run?.microphone) return;
+    run.muted = next;
+    for (const track of run.microphone.getAudioTracks()) track.enabled = run.disclosed && !next;
+    void media(run, next ? 'muted' : 'unmuted');
+  }
+
+  return {
+    start,
+    finish,
+    setMuted,
+    active: () => Boolean(run),
+    microphone: () => run?.microphone ?? null,
+    closeProvider: () => { if (run) clearProvider(run); },
+    update(snapshot) {
+      if (!run) return;
+      if (snapshot.state === 'review' || snapshot.state === 'reset') {
+        finish();
+        return;
+      }
+      if (snapshot.providerState === 'closed') clearProvider(run);
+      const speech = snapshot.speech;
+      if (run.local?.id === speech?.id) return;
+      if (run.local) stopLocal(run);
+      if (speech?.id && !run.speechIds?.has(speech.id)) {
+        run.speechIds ??= new Set();
+        run.speechIds.add(speech.id);
+        run.local = { ...speech };
+      }
+    },
+    hangup(keepalive = false) {
+      if (!run) return;
+      const current = run;
+      if (current.offered) {
+        if (keepalive) void request('hangup', { attempt: current.attempt }, { keepalive: true }).catch(() => {});
+        else void queued(current, 'hangup', {}).catch(() => {});
+      }
+      finish();
+    },
+  };
+}

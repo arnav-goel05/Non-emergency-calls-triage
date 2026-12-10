@@ -7,6 +7,9 @@ import { createDatabase } from './db.js';
 import { createObservability } from './observability.js';
 import { createSseHub } from './sse.js';
 import { createSessionService } from './sessions.js';
+import { createGptLiveProvider } from './spf-live-provider.js';
+import { createSpfPolicy } from './spf-policy.js';
+import { createSpfSessions } from './spf-sessions.js';
 import { createVoiceProxy } from './voice-ws.js';
 import { sanitizeSecretText } from './gemini-live.js';
 import { resolveEligibleStation, resolveIncidentMap } from './sg-geocoder.js';
@@ -24,6 +27,7 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
+  '.mp3': 'audio/mpeg',
   '.svg': 'image/svg+xml',
   '.txt': 'text/plain; charset=utf-8',
 };
@@ -36,6 +40,7 @@ const CSP_HEADER = [
   "font-src 'self'",
   "img-src 'self' data: blob: https://www.onemap.gov.sg",
   "connect-src 'self' ws: wss:",
+  "media-src 'self' blob:",
   "base-uri 'self'",
   "frame-ancestors 'none'",
 ].join('; ');
@@ -131,6 +136,13 @@ export function createAtlasServer(options = {}) {
   const db = createDatabase(config.dbPath);
   const observability = createObservability({ db, logJson: config.logJson });
   const sse = createSseHub({ observability, keepaliveMs: options.sseKeepaliveMs ?? 15_000 });
+  const spfSessions = createSpfSessions({
+    sse,
+    observability,
+    provider: options.spfProvider ?? createGptLiveProvider({ apiKey: options.openaiApiKey ?? config.openaiApiKey }),
+    createPolicy: options.spfPolicy ?? createSpfPolicy,
+    now: options.spfNow,
+  });
   const sessions = createSessionService({
     db,
     observability,
@@ -203,6 +215,65 @@ export function createAtlasServer(options = {}) {
 
     try {
       // Health check
+      if (pathname === '/api/spf/sessions' && method === 'POST') {
+        sendJson(res, 201, spfSessions.create());
+        return;
+      }
+      const spfMatch = pathname.match(/^\/api\/spf\/sessions\/([a-f0-9]{24})(?:\/([a-z-]{1,50}(?:\/[a-z-]{1,50})?))?$/);
+      if (spfMatch) {
+        const [, id, route] = spfMatch;
+        trackedSessionId = id;
+        const token = readBearerToken(req, url, { allowQueryToken: route === 'events' && method === 'GET' });
+        const { role, session } = spfSessions.authenticate(id, token);
+        if (!route && method === 'GET') {
+          sendJson(res, 200, session.snapshot(role));
+          return;
+        }
+        if (route === 'events' && method === 'GET') {
+          isSse = true;
+          sse.subscribe({ sessionId: id, role, req, res, initialSnapshot: session.snapshot(role) });
+          return;
+        }
+        if ((route === 'reset' || route === 'diagnostics') && role !== 'operator') {
+          sendJson(res, 403, { error: 'Operator authorization required.' });
+          return;
+        }
+        if (route === 'diagnostics' && method === 'GET') {
+          sendJson(res, 200, observability.getSessionDiagnostics(id, { limit: url.searchParams.get('limit'), sseStats: sse.getStats(id) }));
+          return;
+        }
+        if (route === 'reset' && method === 'POST') {
+          session.reset();
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (['offer', 'media', 'hangup'].includes(route) && method === 'POST') {
+          if (role !== 'caller') {
+            sendJson(res, 403, { error: 'Caller authorization required.' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          if (route === 'offer') sendJson(res, 201, await session.offer(body));
+          if (route === 'media') sendJson(res, 200, session.media(body));
+          if (route === 'hangup') {
+            session.assertAttempt(body);
+            session.finish();
+            sendJson(res, 200, { ok: true });
+          }
+          return;
+        }
+        const custom = await session.customRequest({
+          route, role, method,
+          body: method === 'POST' ? await readJsonBody(req) : {},
+        });
+        if (custom) {
+          sendJson(res, custom.status ?? 200, custom.body ?? custom);
+          return;
+        }
+        sendJson(res, 404, { error: 'Not found.' });
+        return;
+      }
+
       if (pathname === '/api/health' && method === 'GET') {
         sendJson(res, 200, {
           ok: true,
@@ -542,9 +613,11 @@ export function createAtlasServer(options = {}) {
       }
 
       const relPath =
-        pathname === '/' || pathname === '/caller' || pathname === '/caller/'
-          ? 'index.html'
-          : pathname.replace(/^\/+/, '');
+        pathname === '/' || /^\/spf(?:\/caller)?\/?$/.test(pathname)
+          ? 'spf.html'
+          : /^\/(?:gemini|caller)\/?$/.test(pathname)
+            ? 'index.html'
+            : pathname.replace(/^\/+/, '');
       const resolved = path.resolve(publicDir, relPath);
       if (!resolved.startsWith(publicDir + path.sep) && resolved !== publicDir) {
         sendJson(res, 403, { error: 'Forbidden.' });
@@ -558,7 +631,10 @@ export function createAtlasServer(options = {}) {
       serveStaticFile(res, resolved, method);
     } catch (error) {
       const status = Number.isInteger(error?.status) ? error.status : 500;
-      const safeErrorMessage = sanitizeSecretText(error?.message || 'Internal server error.', config.geminiApiKey);
+      const spfError = pathname.startsWith('/api/spf/');
+      const safeErrorMessage = spfError && status >= 500 && !error.spfPublic
+        ? 'Internal server error.'
+        : sanitizeSecretText(error?.message || 'Internal server error.', config.geminiApiKey);
       observability.emit({
         sessionId: trackedSessionId,
         category: 'error',
@@ -568,11 +644,11 @@ export function createAtlasServer(options = {}) {
           method,
           path: pathname,
           statusCode: status,
-          message: safeErrorMessage,
+          ...(spfError ? {} : { message: safeErrorMessage }),
         },
       });
       if (!res.headersSent) {
-        sendJson(res, status, { error: status >= 500 ? 'Internal server error.' : safeErrorMessage });
+        sendJson(res, status, { error: status >= 500 && !(spfError && error.spfPublic) ? 'Internal server error.' : safeErrorMessage });
       } else if (!res.writableEnded) {
         res.end();
       }
@@ -609,6 +685,7 @@ export function createAtlasServer(options = {}) {
   }
 
   async function close() {
+    spfSessions.close();
     sessions.close();
     voiceProxy.closeAll();
     sse.closeAll();
@@ -629,6 +706,7 @@ export function createAtlasServer(options = {}) {
     observability,
     sse,
     sessions,
+    spfSessions,
     voiceProxy,
     config,
     listen,

@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createAtlasServer } from '../server/index.js';
+import { createSpfPlaybackTracker } from '../public/spf-voice.js';
+
+const attempt = 'a'.repeat(32);
+const initialOffer = { sdp: 'v=0\r\nfictional offer', attempt };
+
+function fixtures() {
+  const calls = [];
+  return {
+    calls,
+    async open({ onEvent, onDisconnect }) {
+      const call = {
+        commands: [],
+        ended: 0,
+        emit: onEvent,
+        disconnect: onDisconnect,
+      };
+      calls.push(call);
+      onEvent({ type: 'session.started', event_id: 'event_start' });
+      return {
+        id: `sess_fixture_${calls.length}`,
+        sdp: 'v=0\r\nfixture answer',
+        send(command) { call.commands.push(command); return true; },
+        async close() {
+          call.ended++;
+          onEvent({ type: 'session.closed', event_id: 'event_closed' });
+        },
+      };
+    },
+  };
+}
+
+async function api(url, token, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const response = await fetch(url, { method: body === undefined ? 'GET' : 'POST', headers, body: JSON.stringify(body) });
+  return { status: response.status, data: await response.json() };
+}
+
+async function stream(url, token) {
+  const response = await fetch(url + '?token=' + token);
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  return {
+    close: () => reader.cancel(),
+    async until(predicate) {
+      while (true) {
+        const boundary = pending.indexOf('\n\n');
+        if (boundary < 0) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error('SSE closed before the expected event');
+          pending += decoder.decode(chunk.value, { stream: true });
+          continue;
+        }
+        const frame = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        const name = /^event: (.+)$/m.exec(frame)?.[1];
+        const data = /^data: (.+)$/m.exec(frame)?.[1];
+        if (data && predicate(name, JSON.parse(data))) return JSON.parse(data);
+      }
+    },
+  };
+}
+
+test('SPF provider events, playback lifecycle, role-scoped views, cancellation, review, and reset', { timeout: 10_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'atlas-spf-test-'));
+  const provider = fixtures();
+  const observations = [];
+  const app = createAtlasServer({
+    dbPath: join(temp, 'atlas.db'),
+    spfProvider: provider,
+    spfPolicy(call) {
+      return {
+        onEvent(event) {
+          observations.push(event);
+          if (event.type === 'fragment' && event.speaker === 'caller') {
+            call.update({ intent: 'Fixture intent', details: [{ label: 'Fixture evidence', value: event.text }] });
+          }
+          if (event.type === 'call' && event.state === 'active') {
+            assert.equal(call.speak({ id: 'guidance:1', text: 'A fictional next step.' }), true);
+            assert.equal(call.speak({ id: 'guidance:1', text: 'Duplicate must never play.' }), false);
+          }
+        },
+      };
+    },
+  });
+  let operatorEvents;
+  let callerEvents;
+  try {
+    const { url } = await app.listen(0);
+    assert.match(await (await fetch(url)).text(), /AI \+ Dashboard/);
+    assert.match(await (await fetch(url + '/spf/caller')).text(), /SPF non-emergency/);
+    assert.match(await (await fetch(url + '/gemini')).text(), /Police dispatch/);
+    const created = await api(url + '/api/spf/sessions', null, {});
+    assert.equal(created.status, 201);
+    const { id, callerToken, operatorToken } = created.data;
+    const base = url + '/api/spf/sessions/' + id;
+    const other = await api(url + '/api/spf/sessions', null, {});
+    assert.equal((await api(base, other.data.operatorToken)).status, 401);
+    assert.equal((await api(base + '/offer', operatorToken, initialOffer)).status, 403);
+    assert.equal((await api(base + '/diagnostics', callerToken)).status, 403);
+    assert.equal((await api(base + '/reset', callerToken, {})).status, 403);
+
+    [operatorEvents, callerEvents] = await Promise.all([
+      stream(base + '/events', operatorToken),
+      stream(base + '/events', callerToken),
+    ]);
+    assert.equal((await operatorEvents.until((name) => name === 'snapshot')).state, 'ready');
+    const callerInitial = await callerEvents.until((name) => name === 'snapshot');
+    assert.equal(callerInitial.state, 'ready');
+    assert.equal(Object.hasOwn(callerInitial, 'transcript'), false);
+
+    assert.deepEqual(await api(base + '/offer', callerToken, initialOffer), {
+      status: 201, data: { sdp: 'v=0\r\nfixture answer' },
+    });
+    assert.equal((await api(base + '/offer', callerToken, initialOffer)).status, 409);
+    const [relay] = provider.calls;
+    const media = (body) => api(base + '/media', callerToken, { attempt, ...body });
+    const playback = (id, state) => media({ kind: 'playback', state, id });
+    assert.equal((await playback('demo-disclosure', 'started')).status, 200);
+    assert.equal((await playback('demo-disclosure', 'completed')).status, 200);
+    assert.equal((await media({ kind: 'media', state: 'connected' })).status, 200);
+
+    const privateTranscript = 'Fictional cobalt bag';
+    const callerLine = {
+      type: 'session.input_transcript.delta', event_id: 'caller_evt_1',
+      delta: privateTranscript, start_ms: 2320, end_ms: 2460,
+    };
+    relay.emit(callerLine);
+    relay.emit(callerLine);
+    relay.emit({ type: 'session.output_transcript.delta', event_id: 'assistant_evt_1', delta: 'I hear you.', start_ms: 2310, end_ms: 2400 });
+    relay.emit({ type: 'session.input_transcript.delta', event_id: 'caller_evt_0', delta: 'My ', start_ms: 2300, end_ms: 2320 });
+    const operator = await operatorEvents.until((name, data) => name === 'snapshot' && data.transcript?.length === 4);
+    assert.deepEqual(operator.transcript.slice(1).map(({ eventId, speaker }) => [eventId, speaker]), [
+      ['caller_evt_0', 'caller'], ['assistant_evt_1', 'assistant'], ['caller_evt_1', 'caller'],
+    ]);
+    assert.equal(operator.transcript.filter((row) => row.eventId === 'caller_evt_1').length, 1);
+    const caller = await callerEvents.until((name, data) => name === 'snapshot' && data.speech?.id === 'guidance:1');
+    assert.equal(caller.speech.text, 'A fictional next step.');
+    for (const key of ['details', 'transcript', 'intent', 'urgency', 'operatorToken']) assert.equal(Object.hasOwn(caller, key), false);
+
+    const delegation = (requestId, eventId) => ({ type: 'session.delegation.created', event_id: eventId, delegation: { id: requestId, target: 'client' } });
+    relay.emit(delegation('job_a', 'job_evt_a'));
+    relay.emit(delegation('job_a', 'job_evt_duplicate'));
+    relay.emit({ type: 'session.delegation.cancelled', event_id: 'job_cancel', delegation_id: 'job_a' });
+    relay.emit(delegation('job_b', 'job_evt_b'));
+    const jobs = observations.filter((event) => event.type === 'delegation');
+    assert.equal(jobs.length, 2);
+    assert.equal(jobs[0].signal.aborted, true);
+    assert.equal(jobs[0].respond('Outdated result'), false);
+    assert.equal(jobs[1].respond('Verified result'), true);
+    assert.equal(jobs[1].respond('Replayed result'), false);
+    assert.equal(relay.commands.filter(({ content }) => content === 'Verified result').length, 1);
+
+    assert.equal((await playback('guidance:1', 'completed')).status, 409);
+    assert.equal((await playback('guidance:1', 'started')).status, 200);
+    relay.emit({ type: 'session.output_transcript.delta', event_id: 'assistant_delayed', delta: ' Late words.', start_ms: 3330, end_ms: 3550 });
+    assert.equal(observations.some((event) => event.id === 'guidance:1' && event.state === 'completed'), false);
+    assert.equal((await playback('guidance:1', 'completed')).status, 200);
+    assert.equal((await playback('provider-1', 'started')).status, 200);
+    assert.equal((await media({ kind: 'media', state: 'speech_started' })).status, 200);
+    assert.equal((await media({ kind: 'media', state: 'speech_ended' })).status, 200);
+    assert.equal((await media({ kind: 'playback', state: 'interrupted', id: 'provider-1', reason: 'local_interruption' })).status, 200);
+
+    assert.equal((await api(base + '/hangup', callerToken, { attempt })).status, 200);
+    assert.equal(relay.ended, 1);
+    relay.emit({ ...callerLine, event_id: 'too_late', delta: 'After teardown' });
+    assert.equal((await playback('provider-2', 'started')).status, 409);
+    const review = await api(base, operatorToken);
+    assert.equal(review.data.state, 'review');
+    assert.equal(review.data.transcript.some((row) => row.eventId === 'too_late'), false);
+    const diagnostics = await api(base + '/diagnostics', operatorToken);
+    assert.equal(diagnostics.status, 200);
+    const names = new Set(diagnostics.data.events.map((event) => event.event));
+    for (const name of ['voice.provider_attached', 'voice.provider_duplicate', 'voice.delegation_cancelled', 'audio.playback_started', 'audio.playback_completed', 'audio.playback_interrupted', 'voice.provider_closed']) assert.ok(names.has(name), name);
+    assert.doesNotMatch(JSON.stringify(diagnostics.data), /fictional|After teardown|Verified result|duplicate must never play/i);
+
+    assert.equal((await api(base + '/reset', operatorToken, {})).status, 200);
+    await operatorEvents.until((name) => name === 'reset');
+    await callerEvents.until((name) => name === 'reset');
+    assert.equal((await api(base, operatorToken)).status, 404);
+    assert.equal((await api(base, callerToken)).status, 404);
+    for (const file of await readdir(temp)) {
+      const persisted = await readFile(join(temp, file), 'utf8');
+      assert.doesNotMatch(persisted, /Fictional cobalt bag|A fictional next step|Verified result/);
+    }
+  } finally {
+    await operatorEvents?.close();
+    await callerEvents?.close();
+    await app.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('SPF reports provider setup failure and closes an offer that resolves after reset', { timeout: 8_000 }, async () => {
+  let connection;
+  let startOpen;
+  const opened = new Promise((resolve) => { startOpen = resolve; });
+  let attempts = 0;
+  let closed = 0;
+  const app = createAtlasServer({
+    dbPath: ':memory:',
+    spfProvider: {
+      async open() {
+        if (++attempts === 1) throw new Error('private upstream failure');
+        startOpen();
+        return await new Promise((resolve) => { connection = resolve; });
+      },
+    },
+  });
+  try {
+    const { url } = await app.listen(0);
+    const start = async () => (await api(url + '/api/spf/sessions', null, {})).data;
+    let entry = await start();
+    let base = url + '/api/spf/sessions/' + entry.id;
+    assert.deepEqual(await api(base + '/offer', entry.callerToken, initialOffer), {
+      status: 502, data: { error: 'Could not connect to GPT-Live.' },
+    });
+    assert.equal((await api(base, entry.operatorToken)).data.reason, 'provider_failed');
+    const diagnostics = await api(base + '/diagnostics', entry.operatorToken);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private upstream failure/);
+
+    entry = await start();
+    base = url + '/api/spf/sessions/' + entry.id;
+    const offering = api(base + '/offer', entry.callerToken, initialOffer);
+    await opened;
+    assert.equal((await api(base + '/reset', entry.operatorToken, {})).status, 200);
+    connection({ id: 'sess_late_fixture', sdp: 'v=0', close() { closed++; } });
+    assert.equal((await offering).status, 409);
+    assert.equal(closed, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('browser playback tracker requires measured sound and leaves a gap before completion', () => {
+  const events = [];
+  const tracker = createSpfPlaybackTracker((event) => events.push(event));
+  tracker.sample(false, 100);
+  assert.deepEqual(events, []);
+  tracker.sample(true, 200);
+  tracker.sample(false, 1000);
+  assert.deepEqual(events, [{ state: 'started', id: 'provider-1' }]);
+  tracker.sample(true, 1130);
+  tracker.sample(false, 2030);
+  assert.equal(tracker.playing(), true);
+  tracker.sample(false, 2200);
+  assert.deepEqual(events[1], { state: 'completed', id: 'provider-1', durationMs: 970 });
+  tracker.sample(true, 3200);
+  assert.equal(tracker.interrupt('local_interruption'), true);
+  assert.equal(tracker.interrupt('local_interruption'), false);
+  assert.deepEqual(events.at(-1), { state: 'interrupted', id: 'provider-2', reason: 'local_interruption' });
+});

@@ -235,6 +235,14 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     }
   }
 
+  function closeSession(sessionId, reason = 'session-reset') {
+    for (const sub of [...(bySession.get(sessionId) ?? [])]) {
+      removeSubscriber(sub, reason, true);
+    }
+    broadcastCounts.delete(sessionId);
+    closedSessions.delete(sessionId);
+  }
+
   function closeAll() {
     if (keepaliveTimer) {
       clearInterval(keepaliveTimer);
@@ -255,6 +263,7 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
     broadcast,
     getStats,
     evictSession,
+    closeSession,
     closeAll,
   };
 }

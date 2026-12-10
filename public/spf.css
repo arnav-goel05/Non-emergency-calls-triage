@@ -1,0 +1,21 @@
+.spf-case-actions { justify-content: flex-end; align-self: center; margin-top: 0; }
+.spf-grid { grid-template-rows: minmax(156px, .48fr) minmax(230px, 1fr); }
+.spf-overview { grid-area: map; align-self: stretch; min-width: 0; }
+.spf-overview .report-fields { margin: 0; padding: 4px var(--panel-pad) 12px; }
+.spf-grid .incident-column .panel > p { color: var(--ink-muted); margin-top: 6px; }
+.spf-results { display: grid; gap: 9px; list-style: none; margin: 8px 0 0; padding: 0; }
+.spf-results li + li { border-top: 1px solid var(--line); padding-top: 8px; }
+.spf-results li p { margin-block: 3px; color: var(--ink-muted); }
+.spf-results .secondary { min-height: 26px; margin-top: 4px; padding: 2px 9px; font-size: 13px; }
+.spf-source { display: block; overflow-wrap: anywhere; margin-top: 4px; }
+.spf-transcript-note { padding: 5px var(--panel-pad); color: var(--ink-muted); font-size: 13px; }
+.spf-fragment { white-space: pre-wrap; }
+.spf-fragment mark { color: inherit; background: #ffed95; }
+.spf .phone-actions { grid-template-columns: 1fr; }
+.spf .phone-contact h1 { font-size: clamp(25px, 6vw, 40px); }
+.spf .case-number { overflow-wrap: anywhere; }
+
+@media (max-width: 830px) {
+  .spf-grid { grid-template-areas: "map" "transcript" "details"; grid-template-rows: auto minmax(230px, 42vh) auto; }
+  .spf .turns { overflow-y: auto; }
+}
