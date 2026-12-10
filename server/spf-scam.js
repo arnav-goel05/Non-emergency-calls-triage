@@ -259,7 +259,7 @@ export function createScamIntake(ledger) {
       bank: {
         id: bankId,
         status: bankStatus === 'completed' ? 'advice-delivered' : bankStatus === 'pending' ? 'advice-pending' : bankStatus,
-        text: bankText, evidence: bankEvidence, sources: bankSources,
+        text: bankText, evidence: bankEvidence, sources: bankSources, ruleVersion,
       },
       reportDraft: draft && {
         revision: draftRevision,

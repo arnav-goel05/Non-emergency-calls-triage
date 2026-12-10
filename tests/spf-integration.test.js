@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createAtlasServer } from '../server/index.js';
+
+function fixtureClock() {
+  const timers = new Map();
+  let next = 0;
+  let now = 0;
+  return {
+    now: () => now,
+    setTimeout(callback, delay) {
+      const id = ++next;
+      timers.set(id, { callback, at: now + delay });
+      return id;
+    },
+    clearTimeout: id => timers.delete(id),
+    tick(duration) {
+      const end = now + duration;
+      while (true) {
+        const [id, timer] = [...timers.entries()].filter(([, entry]) => entry.at <= end)
+          .sort(([, first], [, second]) => first.at - second.at)[0] ?? [];
+        if (!timer) break;
+        now = timer.at;
+        timers.delete(id);
+        timer.callback();
+      }
+      now = end;
+    },
+  };
+}
+
+async function request(url, token, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const response = await fetch(url, { method: body === undefined ? 'GET' : 'POST', headers, body: JSON.stringify(body) });
+  return { status: response.status, data: await response.json() };
+}
+
+async function snapshots(url, token) {
+  const response = await fetch(url + '/events?token=' + token, { signal: AbortSignal.timeout(4000) });
+  assert.equal(response.status, 200);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  return {
+    close: () => reader.cancel().catch(() => {}),
+    async until(predicate) {
+      while (true) {
+        const boundary = pending.indexOf('\n\n');
+        if (boundary < 0) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error('SSE closed before the expected snapshot');
+          pending += chunk.value;
+          continue;
+        }
+        const frame = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        if (!/^event: snapshot$/m.test(frame)) continue;
+        const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1]);
+        if (predicate(data)) return data;
+      }
+    },
+  };
+}
+
+async function scenario(t) {
+  const clock = fixtureClock();
+  const commands = [];
+  let relay;
+  let closed = 0;
+  const app = createAtlasServer({
+    dbPath: ':memory:',
+    spfNow: clock.now,
+    spfPolicySettings: {
+      clock, fragmentQuietMs: 30, noCaptionMs: 100,
+      recovery: { firstWaitMs: 8000, secondWaitMs: 10_000 },
+      handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout, urgentNoAnswerMs: 200 },
+    },
+    spfProvider: {
+      async open({ onEvent, onDisconnect }) {
+        relay = { emit: onEvent, disconnect: onDisconnect };
+        return {
+          id: 'fixture_integration',
+          sdp: 'v=0\r\nfixture answer',
+          send(command) { commands.push(command); return true; },
+          async close() {
+            closed++;
+            onEvent({ type: 'session.closed', event_id: 'close' });
+          },
+        };
+      },
+    },
+  });
+  t.after(() => app.close());
+  const { url } = await app.listen(0);
+  const { data: session } = await request(url + '/api/spf/sessions', null, {});
+  const base = url + '/api/spf/sessions/' + session.id;
+  const caller = (route = '', body) => request(base + route, session.callerToken, body);
+  const operator = (route = '', body) => request(base + route, session.operatorToken, body);
+  const attempt = 'a'.repeat(32);
+  const media = (state) => caller('/media', { attempt, kind: 'media', state });
+  const playback = async (id, state) => {
+    const reply = await caller('/media', { attempt, kind: 'playback', id, state });
+    assert.equal(reply.status, 200, JSON.stringify(reply.data));
+  };
+  const play = async (id) => {
+    await playback(id, 'started');
+    clock.tick(80);
+    await playback(id, 'completed');
+  };
+  assert.equal((await caller('/offer', { attempt, sdp: 'v=0\r\nfixture offer' })).status, 201);
+  await play('demo-disclosure');
+  assert.equal((await media('connected')).status, 200);
+  let sequence = 0;
+  function fragment(delta, type = 'input', start_ms = clock.now()) {
+    const event = { type: `session.${type}_transcript.delta`, event_id: `fragment_${++sequence}`, delta, start_ms };
+    relay.emit(event);
+    return event;
+  }
+  function delegate(id, extras) {
+    relay.emit({ type: 'session.delegation.created', event_id: `delegate_${id}`, delegation: { id, target: 'client', ...extras } });
+  }
+  function say(...parts) {
+    const events = parts.map(part => fragment(part));
+    clock.tick(31);
+    return events;
+  }
+  return {
+    clock, commands, relay, caller, operator, playback, play, media, say, fragment, delegate,
+    state: async () => (await operator()).data,
+    speech: async () => (await caller()).data.speech,
+    callerEvents: () => snapshots(base, session.callerToken),
+    operatorEvents: () => snapshots(base, session.operatorToken),
+    closed: () => closed,
+  };
+}
+
+test('SPF HTTP and SSE show an evidenced MRT correction, suppress stale routing and mark audible guidance', async t => {
+  const call = await scenario(t);
+  const operatorSse = await call.operatorEvents();
+  const callerSse = await call.callerEvents();
+  try {
+    call.say('I left a grey backpack on an MRT train. Can you tell me who to contact?');
+    const question = await call.speech();
+    assert.match(question.text, /reason to think someone stole/);
+    await call.play(question.id);
+    call.fragment('It was the East-');
+    call.fragment('Which operator?', 'output');
+    call.fragment('West Line. I don’t have any reason to think someone stole it.');
+    call.delegate('original');
+    call.clock.tick(31);
+    const initial = await call.speech();
+    assert.match(initial.text, /SMRT Lost and Found/);
+    assert.equal((await call.state()).outcome, null);
+
+    await call.playback(initial.id, 'started');
+    call.clock.tick(30);
+    const corrected = call.say('Sorry, it was the Down', 'town Line, not the East-West Line.');
+    const current = await call.speech();
+    assert.match(current.text, /SBS Transit Lost & Found/);
+    assert.notEqual(current.id, initial.id);
+    const oldSdp = { type: 'session.input_transcript.delta', event_id: 'late_line', delta: 'It was the East-West Line.', start_ms: 90 };
+    call.relay.emit(oldSdp);
+    call.delegate('original', { suggestedOperator: 'unsupported' });
+    call.delegate('late');
+    call.clock.tick(31);
+    assert.equal((await call.speech()).id, current.id);
+    await call.play(current.id);
+
+    assert.equal((await call.state()).outcome?.route, 'sbs-transit');
+    const dashboard = await operatorSse.until(state => state.outcome?.route === 'sbs-transit');
+    const line = dashboard.details.find(detail => detail.label === 'MRT line');
+    assert.equal(line.value, 'Downtown Line');
+    assert.equal(line.evidence.map(span => span.text).join(''), 'Downtown Line');
+    assert.deepEqual(line.evidence.map(span => span.eventId), corrected.map(span => span.event_id));
+    assert.equal(line.superseded[0].value, 'East-West Line');
+    assert.match(dashboard.nextSteps[0].sources[0].url, /sbstransit/);
+    assert.equal(dashboard.outcome.reportSubmitted, false);
+    const remote = await callerSse.until(state => state.speech?.id === current.id);
+    assert.equal(Object.hasOwn(remote, 'transcript'), false);
+    assert.equal(Object.hasOwn(remote, 'details'), false);
+    assert.equal(call.commands.filter(command => command.delegation_id === 'original' && command.content).length, 1);
+    assert.equal((await call.operator('/reset', {})).status, 200);
+    assert.equal((await call.caller()).status, 404);
+  } finally {
+    await Promise.all([operatorSse.close(), callerSse.close()]);
+  }
+});
+
+test('SPF bank guidance completes once before draft review and correction', async t => {
+  const call = await scenario(t);
+  call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');
+  const bank = await call.speech();
+  assert.equal(bank.id, 'scam-bank-first');
+  assert.match(bank.text, /^Call your bank immediately/);
+  await call.playback(bank.id, 'started');
+  call.say('Okay.');
+  call.delegate('lookup');
+  call.delegate('lookup');
+  call.clock.tick(31);
+  assert.equal((await call.speech()).id, bank.id);
+  await call.playback(bank.id, 'completed');
+  const review = await call.speech();
+  assert.match(review.text, /four hundred and eighty dollars ten minutes ago/);
+  // An early yes while the readback is still playing has no effect.
+  await call.playback(review.id, 'started');
+  call.say('Yes.');
+  assert.notEqual((await call.state()).outcome.status, 'draft-ready');
+  await call.playback(review.id, 'completed');
+  call.say('Correction, it was four hundred and eighty-five dollars.');
+  const corrected = await call.speech();
+  assert.match(corrected.text, /four hundred and eighty-five dollars/);
+  await call.play(corrected.id);
+  await call.media('speech_started');
+  call.fragment('Yes');
+  call.clock.tick(50);
+  assert.notEqual((await call.state()).outcome.status, 'draft-ready');
+  call.fragment(' but the amount is wrong.');
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  assert.notEqual((await call.state()).outcome.status, 'draft-ready');
+  call.say('Yes, that summary is accurate.');
+  const ready = await call.state();
+  assert.equal(ready.outcome.status, 'draft-ready');
+  assert.equal(ready.outcome.reportSubmitted, false);
+  assert.match((await call.speech()).text, /still need to file/);
+  assert.match(ready.nextSteps[0].sources[0].url, /scamshield/);
+  const diagnostics = JSON.stringify(await call.operator('/diagnostics'));
+  assert.doesNotMatch(diagnostics, /four hundred|transferred/);
+  assert.equal((await call.caller('/diagnostics')).status, 403);
+});
+
+test('SPF urgent override retains evidence, takes both browser roles and stops provider events', async t => {
+  const call = await scenario(t);
+  call.say('Could I speak to a human operator?');
+  const ordinary = (await call.state()).handoff;
+  assert.equal(ordinary.priority, 'ordinary');
+  const notice = await call.speech();
+  assert.equal(notice.id, 'handoff-notice');
+
+  const danger = call.say('He is kicking my ', 'door right now!');
+  const urgent = (await call.state()).handoff;
+  assert.equal(urgent.priority, 'urgent');
+  assert.equal(ordinary.transferId, urgent.transferId);
+  assert.deepEqual(urgent.evidenceIds, danger.map(fragment => fragment.event_id));
+  assert.equal(Object.hasOwn((await call.caller()).data.handoff, 'evidenceIds'), false);
+  assert.equal((await call.speech()).id, notice.id);
+
+  const body = { transferId: urgent.transferId };
+  assert.equal((await call.caller('/handoff/answer', body)).status, 403);
+  assert.equal((await call.operator('/handoff/answer', body)).status, 200);
+  assert.equal((await call.operator('/handoff/answer', body)).status, 409);
+  assert.equal((await call.operator('/handoff/signal', { ...body, description: { type: 'offer', sdp: 'v=0\r\n' } })).status, 200);
+  assert.equal((await call.caller('/handoff/signal', { ...body, description: { type: 'answer', sdp: 'v=0\r\n' } })).status, 200);
+  for (const participant of [call.operator, call.caller]) {
+    assert.equal((await participant('/handoff/media', { ...body, state: 'connected' })).status, 200);
+  }
+  assert.equal((await call.state()).handoff.status, 'connecting');
+  assert.equal(call.closed(), 0);
+  await call.play(notice.id);
+  assert.equal((await call.state()).handoff.status, 'connected');
+  assert.equal(call.closed(), 1);
+  const diagnostics = (await call.operator('/diagnostics')).data.events;
+  const audioIndex = diagnostics.findIndex(record => record.event === 'handoff.audio_connected');
+  const closingIndex = diagnostics.findIndex(record => record.event === 'voice.provider_closing');
+  assert.ok(audioIndex >= 0 && closingIndex >= 0);
+  assert.ok(diagnostics[audioIndex].id < diagnostics[closingIndex].id);
+  call.say('Late provider audio cannot resume.');
+  assert.ok(!(await call.state()).transcript.some(fragment => fragment.text.includes('Late provider')));
+});
+
+test('SPF silence waits from playback, distinguishes mute, and gives an urgent fallback', async t => {
+  const silent = await scenario(t);
+  silent.clock.tick(7999);
+  assert.equal(await silent.speech(), undefined);
+  await silent.media('muted');
+  silent.clock.tick(8001);
+  assert.equal(await silent.speech(), undefined);
+  await silent.media('unmuted');
+  silent.clock.tick(8000);
+  const check = await silent.speech();
+  assert.equal(check.id, 'recovery-silence-check');
+  await silent.playback(check.id, 'started');
+  silent.clock.tick(10_001);
+  assert.equal((await silent.state()).state, 'active');
+  await silent.playback(check.id, 'completed');
+  silent.clock.tick(9999);
+  assert.equal((await silent.state()).state, 'active');
+  silent.clock.tick(1);
+  assert.equal((await silent.state()).outcome.label, 'No response · unresolved');
+
+  const urgent = await scenario(t);
+  urgent.say('My neighbour is kicking my door down right now.');
+  await urgent.play('handoff-notice');
+  urgent.clock.tick(120);
+  const fallback = await urgent.speech();
+  assert.equal(fallback.id, 'handoff-emergency-fallback');
+  assert.match((await urgent.caller()).data.handoff.fallback.display, /999/);
+  await urgent.play(fallback.id);
+  assert.equal((await urgent.state()).handoff.status, 'missed');
+  assert.equal((await urgent.state()).state, 'review');
+});
+
+test('SPF recovery hands off an unclear caller after one repetition and hears an explicit joke confirmation', async t => {
+  const unclear = await scenario(t);
+  unclear.say('I’m calling about…');
+  assert.equal((await unclear.speech()).id, 'recovery-repeat-request');
+  await unclear.play('recovery-repeat-request');
+  unclear.say('[unintelligible]');
+  assert.equal((await unclear.state()).handoff.priority, 'ordinary');
+
+  const joke = await scenario(t);
+  joke.say('I was just kidding.');
+  await joke.play('recovery-assistance-check');
+  joke.say('No, I do not need help.');
+  assert.equal((await joke.state()).outcome.label, 'No assistance requested');
+});
