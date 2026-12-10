@@ -21,7 +21,7 @@ const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|passw
 const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
 const amountCue = /(?:\bsgd\s*|s?\$\s*)\d(?:[\d,.]*\d)?|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:singapore )?dollars?\b|\b[\d,.]+ sgd\b/gi;
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
-const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|(?:uh+|um+|hm+|huh|mhm|inaudible|unintelligible))[,?.!\s]*)+$/i;
+const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|huh|mhm|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
 const briefReply = /^(?:y(?:es|eah|ep)|no(?:pe)?|ok(?:ay)?|right|correct|thanks|thank you|that's (?:right|correct)|i confirm)[.!\s]*$/i;
 const scamValues = {
   [SCAM_FIELDS.transferStatus]: ['not_transferred', 'transferred'],
@@ -144,7 +144,7 @@ export function createSpfPolicy(call, {
   let callerStream;
   let firstExcerptActivity;
   let latestExcerptActivity;
-  let pendingJoke;
+  let pendingRecoveryAssessment;
   let projectAfterUtterance = false;
   let urgentRequested = false;
 
@@ -284,7 +284,7 @@ export function createSpfPolicy(call, {
       return;
     }
     latestOffset = last.offsetMs;
-    pendingJoke = undefined;
+    pendingRecoveryAssessment = undefined;
     const assertions = callerAssertions(current.text);
     const text = assertions.trim().replace(/[’‘]/g, "'");
     const evidenceIds = fragments.map(({ eventId }) => eventId);
@@ -302,10 +302,17 @@ export function createSpfPolicy(call, {
     if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return;
     if (jokeCue.test(text)) {
       const assessment = { ...analysis, intent: 'apparent_joke' };
-      if (!recovery.assess(assessment)) pendingJoke = assessment;
+      if (!recovery.assess(assessment)) pendingRecoveryAssessment = assessment;
       return;
     }
-    if ((unclearCue.test(text) || incompleteRequest.test(text)) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return;
+    if (unclearCue.test(text) || incompleteRequest.test(text)) {
+      const assessment = { ...analysis, intent: 'unclear_speech' };
+      if (recovery.assess(assessment)) return;
+      if (recovery.hasActivePlayback()) {
+        pendingRecoveryAssessment = assessment;
+        return;
+      }
+    }
     if (!domain && scamCue.test(text)) domain = 'scam';
     if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
 
@@ -372,7 +379,7 @@ export function createSpfPolicy(call, {
   }
 
   function assessMissingTranscript() {
-    if (!active || pending.size || !expiredTranscriptActivity) return;
+    if (!active || callerStream !== undefined || pending.size || !expiredTranscriptActivity || recovery.hasActivePlayback()) return;
     const speechActivity = expiredTranscriptActivity;
     expiredTranscriptActivity = undefined;
     recovery.assess({ intent: 'unclear_speech', speechActivity });
@@ -422,6 +429,7 @@ export function createSpfPolicy(call, {
       call.deferRoutineSpeech?.(true);
       clock.clearTimeout(transcriptTimer);
       expiredTranscriptActivity = undefined;
+      if (pendingRecoveryAssessment?.intent === 'unclear_speech') pendingRecoveryAssessment = undefined;
     }
     if (event.state === 'speech_ended' && lastActivity !== undefined) {
       callerStream = undefined;
@@ -455,8 +463,11 @@ export function createSpfPolicy(call, {
     if (event.type === 'media') onMedia(event);
     if (event.type === 'playback') {
       onPlayback(event);
-      if (event.state !== 'started' && pendingJoke && !pending.size && callerStream === undefined &&
-          recovery.assess(pendingJoke)) pendingJoke = undefined;
+      if (['completed', 'interrupted', 'stalled'].includes(event.state) &&
+          !pending.size && callerStream === undefined && !recovery.hasActivePlayback()) {
+        if (pendingRecoveryAssessment && recovery.assess(pendingRecoveryAssessment)) pendingRecoveryAssessment = undefined;
+        assessMissingTranscript();
+      }
     }
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {

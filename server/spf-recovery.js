@@ -298,5 +298,5 @@ export function createSpfRecovery({
     }
   }
 
-  return { onEvent, assess, stopSilence, close };
+  return { onEvent, assess, stopSilence, close, hasActivePlayback: () => playing.size > 0 };
 }

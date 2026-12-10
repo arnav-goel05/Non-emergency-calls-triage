@@ -430,6 +430,86 @@ test('a post-prompt unclear reply uses microphone timing and newer provider evid
   }
 });
 
+function afterAcousticRepeat() {
+  const run = fixture();
+  run.advance(1750);
+  run.media('speech_started', 201_750);
+  run.advance(2600);
+  run.media('speech_ended');
+  run.advance(4400);
+  assert.deepEqual(run.state.transcript, []);
+  assert.deepEqual(run.speech.map(({ id }) => id), ['recovery-repeat-request']);
+  run.playback('recovery-repeat-request', 'started');
+  run.advance(6600);
+  run.playback('recovery-repeat-request', 'completed', 206_600);
+  assert.equal(run.state.handoff, undefined);
+  return run;
+}
+
+test('captioned fillers after an acoustic-only repeat prompt request ordinary assistance once', () => {
+  for (const [text, priority] of [
+    ['Uh-um', 'ordinary'],
+    ['Uh‐um', 'ordinary'],
+    ['Uh‑um', 'ordinary'],
+    ['Uh–um', 'ordinary'],
+    ['Uh—um', 'ordinary'],
+    ['Uh… um', 'ordinary'],
+    ['Um, I need help.', undefined],
+    ['Uh—umbrella.', undefined],
+    ['Uh—my neighbour is kicking my door right now.', 'urgent'],
+  ]) {
+    const run = afterAcousticRepeat();
+    run.advance(7100);
+    run.media('speech_started', 207_000);
+    run.advance(7400);
+    run.media('speech_ended');
+    run.advance(7550);
+    const id = run.fragment(text, 1700);
+    run.advance(10_000);
+
+    assert.equal(run.state.handoff?.priority, priority, text);
+    if (priority) assert.deepEqual(run.state.handoff.evidenceIds, [id], text);
+    assert.deepEqual(run.speech.map(({ id }) => id), [
+      'recovery-repeat-request', ...(priority ? ['handoff-notice'] : []),
+    ], text);
+  }
+});
+
+test('unclear retries wait for provider playback and use the newest caller evidence', () => {
+  for (const [caption, replacement, priority] of [
+    ['[unclear]', undefined, 'ordinary'],
+    [undefined, undefined, 'ordinary'],
+    ['[unclear]', 'I can speak clearly now.', undefined],
+    [undefined, 'I can speak clearly now.', undefined],
+    ['[unclear]', 'My neighbour is kicking my door right now.', 'urgent'],
+  ]) {
+    const run = afterAcousticRepeat();
+    run.playback('provider-1', 'started');
+    run.advance(7100);
+    run.media('speech_started', 207_000);
+    run.advance(8050);
+    run.media('speech_ended');
+    const id = caption && run.fragment(caption, 1700);
+    run.advance(10_000);
+    assert.equal(run.state.handoff, undefined);
+
+    if (caption && replacement) run.media('speech_started', 209_900);
+    const replacementId = replacement && run.fragment(replacement, 2200);
+    if (caption && replacement) run.media('speech_ended');
+    run.advance(11_000);
+    run.playback('provider-1', 'completed');
+    run.advance(12_000);
+
+    assert.equal(run.state.handoff?.priority, priority, replacement ?? caption);
+    if (priority) {
+      assert.deepEqual(run.state.handoff.evidenceIds, [replacementId ?? id].filter(Boolean));
+    }
+    assert.deepEqual(run.speech.map(({ id }) => id), [
+      'recovery-repeat-request', ...(priority ? ['handoff-notice'] : []),
+    ]);
+  }
+});
+
 test('reported and hypothetical loss claims leave the scam question open until an independent assertion', () => {
   for (const text of [
     'I think I was scammed. The message says I transferred $500 ten minutes ago.',
