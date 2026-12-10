@@ -122,13 +122,103 @@ test('remote playback survives an ordinary pause and suppresses stale sound duri
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
   await state.flush();
   assert.deepEqual(state.posts.filter(item => item.reason === 'local_interruption').map(item => item.id), ['provider-1']);
-  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1' });
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2000 });
   state.tick(160);
   assert.equal(state.audio.muted, true);
   state.tick(320, { microphone: 0 });
+  assert.equal(state.audio.muted, true);
+  state.tick(280, { provider: 0 });
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2500 });
+  assert.equal(state.audio.muted, true);
+  state.tick(40, { provider: 0.025 });
   assert.equal(state.audio.muted, false);
   await state.flush();
   assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
+});
+
+test('missing output captions lead to a single local recovery while the microphone stays live', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(240, { provider: 0.025 });
+  state.tick(1280, { microphone: 0.04 });
+  state.tick(1200, { microphone: 0, provider: 0 });
+  state.tick(1800, { provider: 0.025 });
+  assert.equal(state.audio.muted, true);
+  await state.flush();
+  const blocked = () => state.posts.filter(item => item.state === 'playback_blocked');
+  assert.deepEqual(blocked().map(item => item.id), ['provider-1']);
+  state.voice.update({ state: 'active', speech: { id: 'recovery:provider-1', text: 'The AI audio did not come through.' } });
+  state.tick(40);
+  assert.equal(state.utterance?.text, 'The AI audio did not come through.');
+  state.utterance.onend();
+  state.tick(400, { provider: 0 });
+  state.tick(2000, { provider: 0.025 });
+  assert.equal(state.audio.muted, true);
+  assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
+  await state.flush();
+  assert.equal(blocked().length, 1);
+  assert.deepEqual(state.posts.filter(item => item.id === 'provider-1' && item.kind === 'playback').map(item => item.state), ['started', 'interrupted']);
+});
+
+test('urgent local speech suppresses a stalled provider tail before and after the prompt', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(240, { provider: 0.025 });
+  state.audio.dispatchEvent(new Event('waiting'));
+  const speech = { id: 'urgent', text: 'Local prompt', priority: 'urgent' };
+  state.voice.update({ state: 'active', speech });
+  state.tick(40);
+  state.audio.dispatchEvent(new Event('playing'));
+  state.tick(800);
+  state.voice.update({ state: 'active', speech, freshProviderSpeech: 'provider-1', freshProviderStart: 400 });
+  state.tick(800);
+  state.utterance.onend();
+  state.tick(40);
+  assert.equal(state.audio.muted, true);
+  await state.flush();
+  assert.deepEqual(state.posts.filter(item => item.id === 'provider-1').map(item => item.state), ['started', 'stalled', 'provider_yield']);
+  assert.equal(state.posts.some(item => item.id === 'provider-2'), false);
+  state.tick(280, { provider: 0 });
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2000 });
+  state.tick(40, { provider: 0.025 });
+  assert.equal(state.audio.muted, false);
+});
+
+test('provider output that begins while the caller already has the floor stays unheard', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(640, { microphone: 0.04 });
+  assert.equal(state.audio.muted, true);
+  state.tick(7800, { provider: 0.025 });
+  assert.equal(state.audio.muted, true);
+  await state.flush();
+  assert.deepEqual(state.posts.filter(item => item.state === 'provider_yield').map(item => item.id), ['provider-gate-1']);
+  assert.equal(state.posts.some(item => item.id === 'provider-1'), false);
+  state.tick(400, { microphone: 0 });
+  assert.equal(state.audio.muted, true);
+  state.tick(280, { provider: 0 });
+  state.voice.update({ state: 'active', freshProviderSpeech: 'provider-gate-1', freshProviderStart: 9000 });
+  state.tick(40, { provider: 0.025 });
+  assert.equal(state.audio.muted, false);
+  assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
+  await state.flush();
+  assert.ok(state.posts.some(item => item.id === 'provider-1' && item.state === 'started'));
+});
+
+test('provider command failure does not begin recovery speech while the caller is still talking', async (t) => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(240, { provider: 0.025 });
+  state.tick(1280, { microphone: 0.04 });
+  state.voice.update({ state: 'active', failedProviderYield: 'provider-1' });
+  state.tick(3000);
+  await state.flush();
+  assert.equal(state.posts.some(item => item.state === 'playback_blocked'), false);
+  state.tick(320, { microphone: 0 });
+  await state.flush();
+  assert.ok(state.posts.some(item => item.id === 'provider-1' && item.state === 'playback_blocked'));
+  assert.equal(state.audio.muted, true);
+  assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
 });
 
 test('a provider waiting event does not block the urgent local fallback', async (t) => {

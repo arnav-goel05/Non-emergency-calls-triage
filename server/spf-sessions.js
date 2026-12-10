@@ -78,6 +78,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let acknowledgeDetach;
     let interruption;
     let latestCallerEndMs = 0;
+    let latestAssistantEndMs = 0;
     let callerSpeaking = false;
     let providerState = 'idle';
     let lease;
@@ -125,7 +126,15 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         source: dashboard.handoff.source,
         fallback: dashboard.handoff.fallback,
       };
-      return { ...base, handoff: callerHandoff, speech: activeSpeech, freshProviderSpeech: !callerSpeaking && interruption?.freshStart !== undefined ? interruption.id : undefined };
+      const freshStart = !callerSpeaking && interruption?.boundary !== undefined &&
+        interruption.outputStart >= Math.max(interruption.boundary, interruption.afterOutput, latestCallerEndMs)
+        ? interruption.outputStart : undefined;
+      return {
+        ...base, handoff: callerHandoff, speech: activeSpeech,
+        freshProviderSpeech: freshStart !== undefined ? interruption.id : undefined,
+        freshProviderStart: freshStart,
+        failedProviderYield: interruption?.failed ? interruption.id : undefined,
+      };
     }
 
     function notify(event) {
@@ -219,6 +228,20 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       playout.set(interrupted, { state: 'interrupted' });
       diagnostic('audio.playback_interrupted', { id: interrupted, reason: cause });
       notify({ type: 'playback', id: interrupted, state: 'interrupted', reason: cause, offsetMs: offset() });
+    }
+
+    function requestProviderYield(id, retry = false) {
+      const command = 'yield-' + id + (retry ? '-retry' : '');
+      const gate = { id, command, afterOutput: latestAssistantEndMs, retry, reported: retry };
+      interruption = gate;
+      const sent = live?.send({
+        type: 'session.instructions.append',
+        event_id: command,
+        delegation_id: null,
+        content: 'Yield now. Stop the previous reply. Give the caller time to finish speaking and let the application deliver its prompts. Then respond only to new caller information without resuming the interrupted reply.',
+      });
+      if (!sent) gate.failed = true;
+      diagnostic(sent ? 'voice.provider_yield_requested' : 'voice.provider_yield_failed', { id, clientEventId: command });
     }
 
     function closeProvider(cause = 'handoff') {
@@ -342,12 +365,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           const speaker = event.type === 'session.input_transcript.delta' ? 'caller' : 'assistant';
           const end = ms(event.end_ms);
           const start = ms(event.start_ms);
-          if (speaker === 'caller' && end !== undefined) {
-            latestCallerEndMs = Math.max(end, latestCallerEndMs);
-            if (interruption?.freshStart < latestCallerEndMs) interruption.freshStart = undefined;
+          if (speaker === 'caller' && end !== undefined) latestCallerEndMs = Math.max(end, latestCallerEndMs);
+          if (speaker === 'assistant' && end !== undefined && start !== undefined && end > start) {
+            latestAssistantEndMs = Math.max(end, latestAssistantEndMs);
+            if (interruption) interruption.outputStart = Math.max(interruption.outputStart ?? 0, start);
           }
-          if (speaker === 'assistant' && interruption?.boundary !== undefined && start !== undefined &&
-              start >= Math.max(interruption.boundary, latestCallerEndMs)) interruption.freshStart = start;
           appendFragment({
             eventId, speaker, text: event.delta, offsetMs: ms(event.start_ms) ?? offset(),
             endMs: ms(event.end_ms), streamId: speaker + ':provider',
@@ -374,10 +396,22 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           diagnostic('voice.provider_' + event.type.split('.')[1], { eventId });
           break;
         case 'session.instructions.appended':
-          if (interruption && event.client_event_id === interruption.command) interruption.boundary = ms(event.end_ms);
+          if (interruption && !interruption.failed && event.client_event_id === interruption.command) {
+            const boundary = ms(event.end_ms);
+            if (boundary !== undefined) {
+              interruption.boundary = Math.max(interruption.boundary ?? 0, boundary);
+              publish();
+            }
+          }
           diagnostic('voice.provider_acknowledged', { eventId, clientEventId: providerId(event.client_event_id) });
           break;
         case 'error':
+          if (interruption && event.error?.client_event_id === interruption.command) {
+            interruption.failed = true;
+            interruption.boundary = undefined;
+            if (interruption.reported && !interruption.retry) requestProviderYield(interruption.id, true);
+            publish();
+          }
           diagnostic('voice.provider_event_error', { eventId, clientEventId: providerId(event.error?.client_event_id) }, 'error');
           break;
         default:
@@ -451,6 +485,29 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         acknowledgeDetach();
         return { ok: true };
       }
+      if (body.kind === 'media' && body.state === 'provider_yield') {
+        const id = speechId(body.id);
+        const stalled = /^provider-[1-9]\d{0,4}$/.test(id) && playout.get(id)?.state === 'stalled';
+        const unheard = /^provider-gate-[1-9]\d{0,4}$/.test(id) && (callerSpeaking || activeSpeech);
+        if (providerState === 'open' && (stalled || unheard) && !segment && !interruption) {
+          requestProviderYield(id);
+          publish();
+        }
+        return { ok: true };
+      }
+      if (body.kind === 'media' && body.state === 'playback_blocked') {
+        if (providerState === 'open' && interruption?.id === body.id && !interruption.reported) {
+          const { id, failed } = interruption;
+          interruption.reported = true;
+          diagnostic('voice.provider_playback_blocked', { id });
+          if (failed) requestProviderYield(id, true);
+          if (!activeSpeech && !queue.length && !dashboard.handoff) {
+            speak({ id: 'recovery:' + id, text: 'The AI audio did not come through. You can continue speaking or ask for the demo operator.' });
+          }
+          publish();
+        }
+        return { ok: true };
+      }
       if (body.kind !== 'media' || !browserMediaStates.has(body.state)) fail(400, 'Unknown media event.');
       const { state: mediaState } = body;
       if (mediaState === 'connected' && state === 'joining') {
@@ -487,21 +544,17 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if ((previous && previous !== 'started') || (!previous && status === 'completed')) fail(409, 'Invalid playback transition.');
       if (remote) {
         if (status === 'started' && segment && segment !== id) fail(409, 'Another provider segment is playing.');
-        if (status === 'started') segment = id;
+        if (status === 'started') {
+          segment = id;
+          interruption = undefined;
+        }
         if (status !== 'started' && segment === id) segment = null;
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
       playout.set(id, { state: status });
       if (remote && previous === 'started' && status === 'interrupted' && cause === 'local_interruption') {
-        const command = 'yield-' + id;
-        interruption = { id, command };
-        const sent = live?.send({
-          type: 'session.instructions.append',
-          event_id: command,
-          delegation_id: null,
-          content: 'Yield to the caller now. Stop the previous reply and listen without speaking until the caller has finished. Then respond only to the new information without resuming the interrupted reply.',
-        });
-        diagnostic(sent ? 'voice.provider_yield_requested' : 'voice.provider_yield_failed', { id, clientEventId: command });
+        requestProviderYield(id);
+        publish();
       }
       if (disclosure && status === 'completed') disclosureDone = true;
       diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });

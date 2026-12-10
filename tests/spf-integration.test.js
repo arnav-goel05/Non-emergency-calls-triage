@@ -356,6 +356,85 @@ test('SPF barge-in waits for provider evidence on the new side of the caller and
   assert.equal((await call.operator()).data.freshProviderSpeech, undefined);
 });
 
+test('SPF evaluates delayed instruction acknowledgements and reordered captions on the provider timeline', async t => {
+  const call = await scenario(t);
+  const attempt = 'a'.repeat(32);
+  const playback = (state, reason) => call.caller('/media', {
+    attempt, kind: 'playback', id: 'provider-1', state, reason,
+  });
+  assert.equal((await playback('started')).status, 200);
+  assert.equal((await playback('interrupted', 'local_interruption')).status, 200);
+  const emit = (speaker, start_ms, end_ms) => call.relay.emit({
+    type: 'session.' + speaker + '_transcript.delta',
+    event_id: speaker + '-' + start_ms, start_ms, end_ms, delta: ' fixture',
+  });
+  const acknowledge = (client_event_id, end_ms) =>
+    call.relay.emit({ type: 'session.instructions.appended', client_event_id, end_ms });
+  const snapshot = async () => (await call.caller()).data;
+
+  emit('output', 1000, 1200);
+  acknowledge('unrelated-command', 400);
+  assert.equal((await snapshot()).freshProviderSpeech, undefined);
+  acknowledge('yield-provider-1', 800);
+  assert.equal((await snapshot()).freshProviderStart, 1000);
+
+  acknowledge('yield-provider-1', 1200);
+  assert.equal((await snapshot()).freshProviderSpeech, undefined);
+  emit('output', 1600, 1690);
+  emit('output', 1300, 1380);
+  emit('input', 1400, 1500);
+  assert.equal((await snapshot()).freshProviderSpeech, 'provider-1');
+  assert.equal((await snapshot()).freshProviderStart, 1600);
+  emit('input', 1530, 1800);
+  assert.equal((await snapshot()).freshProviderSpeech, undefined);
+  assert.equal((await snapshot()).state, 'active');
+});
+
+test('SPF retries a failed yield once and offers application speech without recording unheard output as completed', async t => {
+  const call = await scenario(t);
+  const attempt = 'a'.repeat(32);
+  const id = 'provider-1';
+  const post = (kind, state) => call.caller('/media', { attempt, kind, state, id });
+  const snapshot = async () => (await call.caller()).data;
+  const reject = client_event_id => call.relay.emit({ type: 'error', error: { client_event_id } });
+  assert.equal((await post('playback', 'started')).status, 200);
+  assert.equal((await post('playback', 'stalled')).status, 200);
+  assert.equal((await post('media', 'provider_yield')).status, 200);
+  reject('unrelated-command');
+  assert.equal((await snapshot()).failedProviderYield, undefined);
+  reject('yield-provider-1');
+  assert.equal((await snapshot()).failedProviderYield, id);
+  assert.equal((await post('media', 'playback_blocked')).status, 200);
+  assert.equal((await snapshot()).speech.id, 'recovery:provider-1');
+  assert.equal((await post('media', 'playback_blocked')).status, 200);
+  reject('yield-provider-1-retry');
+  assert.deepEqual(call.commands.filter(item => item.type === 'session.instructions.append').map(item => item.event_id),
+    ['yield-provider-1', 'yield-provider-1-retry']);
+  assert.equal((await post('playback', 'completed')).status, 409);
+  assert.equal((await snapshot()).freshProviderSpeech, undefined);
+  await call.play('recovery:provider-1');
+  assert.equal((await snapshot()).speech, undefined);
+  assert.equal((await snapshot()).state, 'active');
+});
+
+test('SPF can yield an unheard provider burst without creating a provider playback item', async t => {
+  const call = await scenario(t);
+  const id = 'provider-gate-1';
+  const hold = () => call.caller('/media', { attempt: 'a'.repeat(32), kind: 'media', state: 'provider_yield', id });
+  await hold();
+  assert.equal(call.commands.length, 0);
+  await call.media('speech_started');
+  await hold();
+  await hold();
+  assert.deepEqual(call.commands.map(item => item.event_id), ['yield-provider-gate-1']);
+  const interrupted = await call.caller('/media', { attempt: 'a'.repeat(32), kind: 'playback', state: 'started', id });
+  assert.equal(interrupted.status, 409);
+  await call.media('speech_ended');
+  call.relay.emit({ type: 'session.instructions.appended', client_event_id: 'yield-provider-gate-1', end_ms: 300 });
+  call.relay.emit({ type: 'session.output_transcript.delta', event_id: 'new_output', start_ms: 400, end_ms: 520, delta: ' Fixture.' });
+  assert.equal((await call.caller()).data.freshProviderSpeech, id);
+});
+
 test('SPF urgent takeover with no provider finalization keeps human audio unavailable and plays fallback', async t => {
   const call = await scenario(t, { providerConfirmsClose: false });
   call.say('Someone has a knife right now.');
