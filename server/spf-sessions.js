@@ -12,13 +12,17 @@ const providerEvents = new Set([
   'error',
 ]);
 const handoffCodes = new Set([
-  'normal', 'urgent', 'pending', 'requested', 'waiting', 'accepted', 'connecting', 'connected',
-  'failed', 'disconnected', 'no_answer', 'caller_disconnect', 'media_failed', 'operator', 'caller',
-  'operator_disconnected', 'urgent_override', 'human_takeover', 'operator_takeover', 'handoff_complete',
+  'normal', 'ordinary', 'urgent', 'pending', 'requested', 'waiting', 'accepted', 'connecting', 'connected',
+  'failed', 'disconnected', 'missed', 'no_answer', 'caller_disconnect', 'media_failed', 'operator', 'caller',
+  'operator_disconnected', 'caller_disconnected', 'urgent_override', 'human_takeover', 'operator_takeover', 'handoff_complete',
+  'operator_answered', 'operator_no_answer', 'two_way_audio', 'audio_connection_timeout', 'provider_close_failed',
+  'ordinary_handoff', 'urgent_handoff', 'handoff_missed', 'handoff_failed', 'handoff_disconnected',
+  'caller_media_failed', 'operator_media_failed', 'safety_check', 'ambiguous_danger', 'caller_reported_safe',
 ]);
 const playbackReasons = new Set([
   ...browserReasons, 'urgent', 'handoff', 'reset', 'hangup', 'shutdown', 'superseded', 'caller_interrupted',
   'startup_timeout', 'sideband_lost', 'provider_closed', 'provider_failed', 'playback_timeout',
+  'stale_revision', 'duplicate', 'no_response', 'no_assistance_requested',
 ]);
 const maxFragments = 6000;
 const maxCallMs = 20 * 60_000;

@@ -62,7 +62,7 @@ export function installSpfHandoffView({ role, getRole = () => role, request, sub
     if (!label) return;
     if (handoff.reason) detail.append(createNode('p', handoff.reason));
     if (evidence.length) {
-      const excerpt = createNode('button', `“${evidence.map(fragment => fragment.text).join(' ')}”`, 'secondary');
+      const excerpt = createNode('button', `“${evidence.map(fragment => fragment.text).join('')}”`, 'secondary');
       excerpt.type = 'button';
       excerpt.addEventListener('click', () => highlightFragments?.(evidence.map(fragment => fragment.eventId)));
       detail.append(excerpt);

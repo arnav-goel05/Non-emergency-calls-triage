@@ -13,8 +13,10 @@ const loss = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pi
 const lostItem = /\b(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|a|the|an)\s+([a-z -]+?)(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|[,.!?;]|$)/i;
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const scamCue = /\b(?:scam(?:med|mer|mers)?|fraud|phishing)\b/i;
-const neighbourCue = /\b(?:neighbou?rs?|next door)\b/i;
-const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|password|(?:bank |card |account )?number|login)\b/i;
+const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
+const neighbourPrompt = { id: 'neighbour-intake', kind: 'question', text: 'Could you tell me what is happening now?' };
+const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
+const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|password|(?:bank |card |account )number|login)\b/i;
 const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
 const amountCue = /(?:\bsgd\s*|s?\$\s*)[\d,.]+|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:singapore )?dollars?\b|\b[\d,.]+ sgd\b/gi;
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is a prank|made (?:that|it) up)\b/i;
@@ -127,6 +129,7 @@ export function createSpfPolicy(call, {
   let currentSpeech;
   let awaitingJokeAnswer = false;
   let lastActivity;
+  let callerStream;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -186,9 +189,11 @@ export function createSpfPolicy(call, {
       }];
     });
     const nextSteps = [];
+    const ruleVersion = next?.ruleVersion ?? bank.ruleVersion;
+    const officialSources = sources => sources.map(source => ({ ...source, ruleVersion }));
     if (bank.status !== 'not-required') nextSteps.push({
       title: bank.status === 'advice-delivered' ? 'Bank guidance given' : 'Contact your bank first',
-      text: bank.text, sources: bank.sources, evidence: bank.evidence,
+      text: bank.text, sources: officialSources(bank.sources), evidence: bank.evidence,
     });
     if (reportDraft) nextSteps.push({
       title: ({
@@ -196,11 +201,11 @@ export function createSpfPolicy(call, {
         'awaiting-confirmation': 'Draft awaiting confirmation', 'awaiting-review': 'Draft awaiting readback',
       })[reportDraft.status],
       text: reportDraft.status === 'ready' ? `${reportDraft.summary} ${reportDraft.filingInstruction}` : reportDraft.summary,
-      evidence: [...reportDraft.evidence, ...reportDraft.confirmationEvidence], sources: reportDraft.sources,
+      evidence: [...reportDraft.evidence, ...reportDraft.confirmationEvidence], sources: officialSources(reportDraft.sources),
     });
     if (next && !reportDraft && bank.status === 'not-required') nextSteps.push({
       title: next.kind === 'guidance' ? 'Recommended next step' : 'Clarification needed',
-      text: next.text, evidence: next.evidence, sources: next.sources,
+      text: next.text, evidence: next.evidence, sources: officialSources(next.sources),
     });
     const ready = reportDraft?.status === 'ready';
     const completed = spoken.get('scamshield-check')?.completed;
@@ -231,6 +236,7 @@ export function createSpfPolicy(call, {
     const streamId = `caller:excerpt-${++utterance}`;
     for (const fragment of fragments) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
+      recovery.onEvent({ type: 'fragment', ...fragment, streamId });
     }
     const current = excerpt(fragments);
     const last = fragments.at(-1);
@@ -241,7 +247,8 @@ export function createSpfPolicy(call, {
     latestOffset = last.offsetMs;
     const text = current.text.trim().replace(/[’‘]/g, "'");
     const evidenceIds = fragments.map(({ eventId }) => eventId);
-    if (neighbourCue.test(text) && !domain && !call.snapshot().intent) call.update({ intent: 'Neighbour complaint', urgency: 'Routine' });
+    const neighbour = neighbourCue.test(text) && !domain;
+    if (neighbour && !call.snapshot().intent) call.update({ intent: 'Neighbour complaint', urgency: 'Routine' });
     handoff.onEvent({ ...last, text, evidenceIds, completeExcerpt: true });
     if (handoff.ownsConversation()) {
       recovery.stopSilence('handoff');
@@ -251,7 +258,7 @@ export function createSpfPolicy(call, {
     const analysis = { evidenceIds, offsetMs: last.offsetMs };
     if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return respond();
     if (jokeCue.test(text) && recovery.assess({ ...analysis, intent: 'apparent_joke' })) return respond();
-    if (unclearCue.test(text) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return respond();
+    if ((unclearCue.test(text) || incompleteRequest.test(text)) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return respond();
     if (!domain && scamCue.test(text)) domain = 'scam';
     if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
 
@@ -274,6 +281,8 @@ export function createSpfPolicy(call, {
     } else if (domain === 'lost') {
       lostCapture(ledger, current, current.text, lastCompletedQuestion?.route);
       project();
+    } else if (neighbour) {
+      action(neighbourPrompt);
     }
     respond();
   }
@@ -300,10 +309,14 @@ export function createSpfPolicy(call, {
 
   function onMedia(event) {
     if (event.state === 'speech_started') {
+      if (pending.size) flush();
+      callerStream = event.offsetMs;
       lastActivity = event.offsetMs;
       clock.clearTimeout(transcriptTimer);
     }
     if (event.state === 'speech_ended' && lastActivity !== undefined) {
+      callerStream = undefined;
+      if (pending.size) captionTimer = schedule(flush, fragmentQuietMs);
       const started = lastActivity;
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
@@ -311,12 +324,20 @@ export function createSpfPolicy(call, {
         if (active && latestOffset < started && !pending.size) recovery.assess({ intent: 'unclear_speech' });
       }, noCaptionMs);
     }
-    if (['disconnected', 'muted', 'stalled'].includes(event.state)) clock.clearTimeout(transcriptTimer);
+    if (['disconnected', 'muted', 'stalled'].includes(event.state)) {
+      callerStream = undefined;
+      lastActivity = undefined;
+      clock.clearTimeout(transcriptTimer);
+      if (pending.size) {
+        clock.clearTimeout(captionTimer);
+        captionTimer = schedule(flush, fragmentQuietMs);
+      }
+    }
   }
 
   function onEvent(event) {
     if (event.type !== 'fragment') handoff.onEvent(event);
-    recovery.onEvent(event);
+    if (event.type !== 'fragment') recovery.onEvent(event);
     if (event.type === 'call') active = event.state === 'active';
     if (event.type === 'media') onMedia(event);
     if (event.type === 'playback') onPlayback(event);
@@ -324,7 +345,7 @@ export function createSpfPolicy(call, {
     if (event.type === 'fragment' && event.speaker === 'caller') {
       pending.set(event.eventId, event);
       clock.clearTimeout(captionTimer);
-      captionTimer = schedule(flush, fragmentQuietMs);
+      if (callerStream === undefined) captionTimer = schedule(flush, fragmentQuietMs);
     }
     if (event.type === 'delegation') {
       delegates.set(event.requestId, event);
