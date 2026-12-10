@@ -148,6 +148,22 @@ test('pending local guidance waits for settled captions and an audible item surv
   assert.deepEqual(state.posts.filter(({ id, state }) => id !== 'demo-disclosure' && state === 'started').map(({ id }) => id), [corrected.id]);
 });
 
+test('sends first microphone signal time even when speech detection follows synthesis completion', async t => {
+  const state = browser(t);
+  await state.voice.start();
+  const speech = { id: 'scam-report-review-2', text: 'Is that accurate?' };
+  state.voice.update({ state: 'active', speech });
+  state.tick(560);
+  state.tick(80, { microphone: 0.04 });
+  state.utterance.onend();
+  state.tick(80);
+  await state.flush();
+  const endIndex = state.posts.findIndex(item => item.id === speech.id && item.state === 'completed');
+  const speechIndex = state.posts.findIndex(item => item.state === 'speech_started');
+  assert.ok(endIndex >= 0 && speechIndex > endIndex);
+  assert.equal(state.posts[endIndex].browserTimeMs - state.posts[speechIndex].browserTimeMs, 40);
+});
+
 test('remote playback survives an ordinary pause and suppresses stale sound during a sustained interruption', async (t) => {
   const state = browser(t);
   await state.voice.start();

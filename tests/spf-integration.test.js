@@ -98,9 +98,9 @@ async function scenario(t, { providerConfirmsClose = true } = {}) {
   const caller = (route = '', body) => request(base + route, session.callerToken, body);
   const operator = (route = '', body) => request(base + route, session.operatorToken, body);
   const attempt = 'a'.repeat(32);
-  const media = (state) => caller('/media', { attempt, kind: 'media', state });
-  const playback = async (id, state) => {
-    const reply = await caller('/media', { attempt, kind: 'playback', id, state });
+  const media = (state, browserTimeMs) => caller('/media', { attempt, kind: 'media', state, browserTimeMs });
+  const playback = async (id, state, browserTimeMs) => {
+    const reply = await caller('/media', { attempt, kind: 'playback', id, state, browserTimeMs });
     assert.equal(reply.status, 200, JSON.stringify(reply.data));
   };
   const play = async (id) => {
@@ -232,8 +232,11 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   call.say('Correction, it was four hundred and eighty-five dollars.');
   const corrected = await call.speech();
   assert.match(corrected.text, /four hundred and eighty-five dollars/);
-  await call.play(corrected.id);
-  await call.media('speech_started');
+  await call.playback(corrected.id, 'started');
+  call.clock.tick(80);
+  const browserEnd = call.clock.now();
+  await call.playback(corrected.id, 'completed', browserEnd);
+  await call.media('speech_started', browserEnd + 1);
   call.fragment('Yes');
   call.clock.tick(50);
   assert.notEqual((await call.state()).outcome.status, 'draft-ready');
@@ -241,7 +244,10 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   await call.media('speech_ended');
   call.clock.tick(31);
   assert.notEqual((await call.state()).outcome.status, 'draft-ready');
-  call.say('Yes, that summary is accurate.');
+  await call.media('speech_started', call.clock.now());
+  call.fragment('Yes, that summary is accurate.');
+  await call.media('speech_ended');
+  call.clock.tick(31);
   const ready = await call.state();
   assert.equal(ready.outcome.status, 'draft-ready');
   assert.equal(ready.outcome.reportSubmitted, false);
@@ -480,4 +486,60 @@ test('SPF urgent takeover with no provider finalization keeps human audio unavai
   assert.equal((await call.speech()).id, 'handoff-emergency-fallback');
   await call.play('handoff-emergency-fallback');
   assert.equal((await call.state()).state, 'review');
+});
+
+test('SPF uses observed mic onset for draft confirmation and keeps readback order in the operator transcript', async t => {
+  const call = await scenario(t);
+  call.fragment('I was scammed. I transferred $480 today.', 'input', 0);
+  call.clock.tick(31);
+  await call.play((await call.speech()).id);
+
+  call.clock.tick(1000);
+  const original = await call.speech();
+  await call.play(original.id);
+  const correction = call.fragment('Correction, it was $485.', 'input', 150);
+  call.clock.tick(31);
+  const revised = await call.speech();
+  assert.notEqual(revised.id, original.id);
+  await call.playback(revised.id, 'started');
+  call.clock.tick(500);
+  await call.playback(revised.id, 'completed', 8_000);
+  await call.media('speech_started', 7_930);
+  const early = call.fragment('Yes.', 'input', 500);
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  assert.equal((await call.state()).outcome.status, 'guidance-given');
+
+  call.clock.tick(496);
+  await call.media('speech_started', 8_496);
+  const yes = call.fragment('Yes.', 'input', 510);
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  const result = await call.state();
+  assert.equal(result.outcome.status, 'draft-ready');
+  const ids = [original.id, correction.event_id, revised.id, early.event_id, yes.event_id];
+  const relevant = result.transcript.filter(({ eventId }) => ids.includes(eventId));
+  assert.deepEqual(relevant.map(({ eventId }) => eventId), ids);
+  assert.deepEqual(relevant.filter(row => row.speaker === 'caller').map(row => row.offsetMs), [150, 500, 510]);
+  assert.ok(relevant.every((row, i) => !i ||
+    (row.displayOffsetMs ?? row.offsetMs) >= (relevant[i - 1].displayOffsetMs ?? relevant[i - 1].offsetMs)));
+});
+
+test('SPF can accept a fresh joke decline whose captions use the provider clock', async t => {
+  const call = await scenario(t);
+  await call.playback('provider-1', 'started');
+  call.fragment('I am only joking. This is just a prank', 'input', 100);
+  call.clock.tick(1000);
+  assert.equal(await call.speech(), undefined);
+  await call.playback('provider-1', 'completed');
+  const question = await call.speech();
+  assert.equal(question.id, 'recovery-assistance-check');
+  await call.playback(question.id, 'started');
+  call.clock.tick(500);
+  await call.playback(question.id, 'completed', 8_000);
+  await call.media('speech_started', 8_496);
+  call.fragment('No, I do not need help.', 'input', 150);
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  assert.equal((await call.state()).outcome.code, 'no_assistance_requested');
 });

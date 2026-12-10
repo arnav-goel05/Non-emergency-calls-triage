@@ -126,8 +126,8 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     return run.posts;
   }
 
-  function media(run, state, reason) {
-    return queued(run, 'media', { kind: 'media', state, reason }).catch(() => {});
+  function media(run, state, reason, browserTimeMs) {
+    return queued(run, 'media', { kind: 'media', state, reason, browserTimeMs }).catch(() => {});
   }
 
   function playback(run, values) {
@@ -284,7 +284,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         current.micStart ??= now;
         if (!current.speaking && now - current.micStart >= 120) {
           current.speaking = true;
-          void media(current, 'speech_started');
+          void media(current, 'speech_started', undefined, current.micStart);
         }
         if (current.speaking) current.lastCallerSpeech = now;
       } else if (now - current.lastMicSignal >= 270) {
@@ -373,7 +373,8 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     utterance.onend = () => {
       if (run !== current || current.local !== item) return;
       current.local = undefined;
-      void playback(current, { id: item.id, state: 'completed', durationMs: Math.round(performance.now()) - item.startedAt });
+      const browserTimeMs = Math.round(performance.now());
+      void playback(current, { id: item.id, state: 'completed', browserTimeMs, durationMs: browserTimeMs - item.startedAt });
     };
     utterance.onerror = () => {
       if (run !== current || current.local !== item) return;

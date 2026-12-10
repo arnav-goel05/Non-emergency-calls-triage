@@ -46,6 +46,10 @@ function ms(value) {
   return Number.isSafeInteger(value) && value >= 0 && value <= maxCallMs ? value : undefined;
 }
 
+function browserTime(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function fail(status, error) {
   throw Object.assign(new Error(error), { status, spfPublic: true });
 }
@@ -58,7 +62,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     const id = makeToken(12);
     const callerToken = makeToken(32);
     const operatorToken = makeToken(32);
-    const fragments = [];
+    const transcriptBatches = [];
     const eventIds = new Set();
     const delegations = new Map();
     const speechIds = new Set();
@@ -81,6 +85,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let latestAssistantEndMs = 0;
     let callerSpeaking = false;
     let callerSpeechEndedAt = -Infinity;
+    let fragmentCount = 0;
     let providerState = 'idle';
     let lease;
     let muted = false;
@@ -115,7 +120,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         id, state, reason, startedAt, endedAt, muted, serverTime: now(), providerState,
       };
       if (role === 'operator') {
-        return { ...base, ...dashboard, transcript: [...fragments].sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence) };
+        return { ...base, ...dashboard, transcript: transcript() };
       }
       // Only explicit caller display text may cross this role boundary.
       const callerHandoff = dashboard.handoff && {
@@ -161,13 +166,39 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       return true;
     }
 
+    function transcript() {
+      // Application playback and provider captions report time from different
+      // origins. Receipt bounds place a provider batch between playback starts.
+      return transcriptBatches.flatMap(({ entries, firstReceipt, lastReceipt }) => {
+        if (firstReceipt === undefined) return entries;
+        const ordered = [...entries].sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence);
+        const initialOffset = ordered[0].offsetMs;
+        const displayTime = value => Math.min(lastReceipt, firstReceipt + value - initialOffset);
+        return ordered.map(fragment => ({
+          ...fragment, displayOffsetMs: displayTime(fragment.offsetMs),
+          displayEndMs: displayTime(Math.max(fragment.offsetMs, fragment.endMs ?? fragment.offsetMs)),
+        }));
+      });
+    }
+
     function appendFragment({ eventId, speaker, text, offsetMs, endMs, streamId }) {
-      if (fragments.length >= maxFragments) {
+      if (fragmentCount >= maxFragments) {
         finish('playback_timeout');
         return;
       }
-      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, sequence: fragments.length };
-      fragments.push(fragment);
+      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, sequence: fragmentCount++ };
+      if (streamId.endsWith(':provider')) {
+        const receipt = offset();
+        let batch = transcriptBatches.at(-1);
+        if (batch?.firstReceipt === undefined) {
+          batch = { entries: [], firstReceipt: receipt };
+          transcriptBatches.push(batch);
+        }
+        batch.entries.push(fragment);
+        batch.lastReceipt = receipt;
+      } else {
+        transcriptBatches.push({ entries: [fragment] });
+      }
       diagnostic('voice.transcript_fragment', { eventId, speaker, startMs: offsetMs, endMs });
       notify({ type: 'fragment', ...fragment });
       publish();
@@ -337,7 +368,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       sse.broadcast(id, 'reset', { id });
       sse.closeSession(id, cause);
       sessions.delete(id);
-      fragments.length = 0;
+      fragmentCount = 0;
+      transcriptBatches.length = 0;
       eventIds.clear();
       playout.clear();
       delegations.clear();
@@ -558,7 +590,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
       diagnostic(`voice.media_${mediaState}`, { state: mediaState, muted, reason: cause });
-      notify({ type: 'media', state: mediaState, muted, reason: cause, offsetMs: offset() });
+      notify({
+        type: 'media', state: mediaState, muted, reason: cause, offsetMs: offset(),
+        browserTimeMs: mediaState === 'speech_started' ? browserTime(body.browserTimeMs) : undefined,
+      });
       if (mediaState === 'disconnected' && providerState !== 'closed') finish(cause ?? 'sideband_lost');
       advanceSpeech();
       publish();
@@ -600,7 +635,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           : activeSpeech?.text;
         if (text) appendFragment({ eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application' });
       }
-      notify({ type: 'playback', state: status, id, reason: cause, offsetMs: offset() });
+      notify({
+        type: 'playback', state: status, id, reason: cause, offsetMs: offset(),
+        browserTimeMs: !remote && status === 'completed' ? browserTime(body.browserTimeMs) : undefined,
+      });
       if (activeSpeech?.id === id && status !== 'started') settleSpeech(status, cause);
       advanceSpeech();
       return { ok: true };

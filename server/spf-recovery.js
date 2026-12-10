@@ -147,7 +147,10 @@ export function createSpfRecovery({
       lastAudibleEnd = event.offsetMs ?? lastAudibleEnd;
       if (initial && !waitPhase) waitPhase = 'initial';
       if (kind === 'silence') waitPhase = 'check';
-      const replyBoundary = { afterMs: lastAudibleEnd, afterFragment: lastFragment?.eventId, afterActivity: missingTranscript };
+      const replyBoundary = {
+        afterMs: lastAudibleEnd, browserTimeMs: event.browserTimeMs, afterProviderOffset: lastFragment?.offsetMs ?? -1,
+        afterFragment: lastFragment?.eventId, afterActivity: missingTranscript,
+      };
       if (kind === 'repeat') replyToRepeat = replyBoundary;
       if (kind === 'joke') replyToJoke = replyBoundary;
     }
@@ -209,7 +212,7 @@ export function createSpfRecovery({
     startWaiting();
   }
 
-  function assess({ intent, evidenceIds = [], offsetMs } = {}) {
+  function assess({ intent, evidenceIds = [], offsetMs, micOnsetMs } = {}) {
     if (!active || !mediaHealthy || muted || closed || handedOff() || callerSpeech || pendingPrompt || playing.size) return false;
     if (!['unclear_speech', 'apparent_joke', 'no_assistance'].includes(intent) || !Array.isArray(evidenceIds)) return false;
     const evidence = [...new Set(evidenceIds)].map(id => callerFragments.get(id));
@@ -224,10 +227,13 @@ export function createSpfRecovery({
       (latestId ? latestId !== reply.afterFragment : missingTranscript !== reply.afterActivity);
 
     if (intent === 'no_assistance') {
-      if (!afterPrompt(replyToJoke) || missingTranscript) return false;
+      if (!replyToJoke) return false;
+      const browserTiming = replyToJoke.browserTimeMs !== undefined;
+      if (browserTiming ? !(micOnsetMs > replyToJoke.browserTimeMs) : missingTranscript || !afterPrompt(replyToJoke)) return false;
+      const providerBoundary = browserTiming ? replyToJoke.afterProviderOffset : replyToJoke.afterMs;
       const latest = latestCallerStream(callerFragments.values());
       if (!latest || latest.length !== evidence.length ||
-          latest.some(fragment => !evidence.includes(fragment) || fragment.offsetMs < replyToJoke.afterMs ||
+          latest.some(fragment => !evidence.includes(fragment) || fragment.offsetMs < providerBoundary ||
             fragment.eventId === replyToJoke.afterFragment)) return false;
       const confirmation = latest.map(fragment => fragment.text).join('');
       return explicitDecline(confirmation) &&

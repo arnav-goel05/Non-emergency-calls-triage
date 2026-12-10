@@ -1,5 +1,5 @@
 import { createEvidenceLedger } from './spf-evidence.js';
-import { callerAssertions } from './spf-caller-text.js';
+import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
 import {
   applyLostPropertyProposal, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
@@ -20,7 +20,7 @@ const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|b
 const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|password|(?:bank |card |account )number|login)\b/i;
 const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
 const amountCue = /(?:\bsgd\s*|s?\$\s*)\d(?:[\d,.]*\d)?|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:singapore )?dollars?\b|\b[\d,.]+ sgd\b/gi;
-const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is a prank|made (?:that|it) up)\b/i;
+const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|(?:uh+|um+|hm+|huh|mhm|inaudible|unintelligible))[,?.!\s]*)+$/i;
 const briefReply = /^(?:y(?:es|eah|ep)|no(?:pe)?|ok(?:ay)?|right|correct|thanks|thank you|that's (?:right|correct)|i confirm)[.!\s]*$/i;
 const scamValues = {
@@ -63,11 +63,14 @@ function scamCapture(ledger, current, text) {
   const propose = (field, value, found) => ledger.propose({
     field, value, evidence: found, correction: correction.test(text),
   }, validateScamFact);
-  const all = current.evidence();
-  for (const [field, candidates] of Object.entries(scamValues)) {
-    for (const value of candidates) {
-      if (propose(field, value, all).ok) break;
-    }
+  const transferClauses = callerClauses(text).filter(clause => !clause.question && clause.text.trim()).reverse();
+  for (const clause of transferClauses) {
+    const start = clause.start + clause.text.length - clause.text.trimStart().length;
+    const evidence = current.evidence(start, start + clause.text.trim().length);
+    if (scamValues[SCAM_FIELDS.transferStatus].some(value => propose(SCAM_FIELDS.transferStatus, value, evidence).ok)) break;
+  }
+  for (const value of scamValues[SCAM_FIELDS.accountCompromised]) {
+    if (propose(SCAM_FIELDS.accountCompromised, value, current.evidence()).ok) break;
   }
 
   if (ledger.get(SCAM_FIELDS.transferStatus)?.value !== 'transferred') return;
@@ -138,6 +141,8 @@ export function createSpfPolicy(call, {
   let lastActivity;
   let callerStream;
   let excerptStarted;
+  let excerptMicOnsetMs;
+  let pendingJoke;
   let projectAfterUtterance = false;
   let urgentRequested = false;
 
@@ -257,7 +262,9 @@ export function createSpfPolicy(call, {
     const fragments = orderedFragments();
     pending.clear();
     const speechStart = excerptStarted;
+    const micOnsetMs = excerptMicOnsetMs;
     excerptStarted = undefined;
+    excerptMicOnsetMs = undefined;
     if (!fragments.length) return;
     const streamId = `caller:excerpt-${++utterance}`;
     for (const fragment of fragments) {
@@ -271,6 +278,7 @@ export function createSpfPolicy(call, {
       return;
     }
     latestOffset = last.offsetMs;
+    pendingJoke = undefined;
     const assertions = callerAssertions(current.text);
     const text = assertions.trim().replace(/[’‘]/g, "'");
     const evidenceIds = fragments.map(({ eventId }) => eventId);
@@ -284,20 +292,27 @@ export function createSpfPolicy(call, {
       return;
     }
 
-    const analysis = { evidenceIds, offsetMs: last.offsetMs };
+    const analysis = { evidenceIds, offsetMs: last.offsetMs, micOnsetMs };
     if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return;
-    if (jokeCue.test(text) && recovery.assess({ ...analysis, intent: 'apparent_joke' })) return;
+    if (jokeCue.test(text)) {
+      const assessment = { ...analysis, intent: 'apparent_joke' };
+      if (!recovery.assess(assessment)) pendingJoke = assessment;
+      return;
+    }
     if ((unclearCue.test(text) || incompleteRequest.test(text)) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return;
     if (!domain && scamCue.test(text)) domain = 'scam';
     if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
 
     const question = lastCompletedQuestion;
-    // Browser speech-start and application playback share the call clock. The
-    // provider's caption offsets only establish the order of provider speech.
+    // The browser detects a mic turn after sustained signal. Compare its first
+    // signal sample against the actual playback end on the same monotonic clock.
+    const browserTiming = micOnsetMs !== undefined || question?.browserTimeMs !== undefined;
+    const followsBrowserPlayback = micOnsetMs > question?.browserTimeMs;
+    const followsAudibleEnd = browserTiming ? followsBrowserPlayback : speechStart >= question?.offsetMs;
     const afterQuestion = question && Number.isFinite(question.offsetMs) &&
       fragments.every(({ eventId, offsetMs }) => !question.pendingIds.has(eventId) && offsetMs >= question.providerBoundary) &&
-      (speechStart === undefined ? fragments[0].offsetMs >= question.offsetMs
-        : speechStart >= question.offsetMs && speechStart !== question.overlappingSpeechStart);
+      (browserTiming || speechStart !== undefined ? followsAudibleEnd && speechStart !== question.overlappingSpeechStart
+        : fragments[0].offsetMs >= question.offsetMs);
     if (domain === 'scam') {
       const draft = scam.snapshot().reportDraft;
       const response = binaryReply.exec(current.text.trim().replaceAll('’', "'"));
@@ -307,7 +322,7 @@ export function createSpfPolicy(call, {
         ledger.propose({ field, value, evidence: current.evidence() }, () => ({ value }));
         lastCompletedQuestion = undefined;
         project();
-      } else if (afterQuestion && draft && question.id === `scam-report-review-${draft.revision}` &&
+      } else if (afterQuestion && followsBrowserPlayback && draft && question.id === `scam-report-review-${draft.revision}` &&
           scam.confirmDraft({ revision: draft.revision, evidence: current.evidence(), speechStartMs: speechStart })) {
         project();
       } else if (!briefReply.test(text) && !credentialCue.test(text)) {
@@ -362,7 +377,7 @@ export function createSpfPolicy(call, {
     if (event.state === 'completed') {
       next.completed = true;
       if (next.kind === 'question' && next.started) lastCompletedQuestion = {
-        ...next, offsetMs: event.offsetMs, providerBoundary: latestOffset,
+        ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs, providerBoundary: latestOffset,
         pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
       };
       if (next.route && lostPlayback.finish(next.id) && lostPlayback.getOutcome()) recovery.stopSilence();
@@ -379,7 +394,10 @@ export function createSpfPolicy(call, {
       clock.clearTimeout(captionTimer);
       captionTimer = undefined;
       callerStream = event.offsetMs;
-      excerptStarted ??= event.offsetMs;
+      if (excerptStarted === undefined) {
+        excerptStarted = event.offsetMs;
+        excerptMicOnsetMs = event.browserTimeMs;
+      }
       lastActivity = event.offsetMs;
       call.deferRoutineSpeech?.(true);
       clock.clearTimeout(transcriptTimer);
@@ -401,6 +419,7 @@ export function createSpfPolicy(call, {
       if (pending.size || projectAfterUtterance) settleCaption();
       else {
         excerptStarted = undefined;
+        excerptMicOnsetMs = undefined;
         call.deferRoutineSpeech?.(false);
       }
     }
@@ -411,7 +430,11 @@ export function createSpfPolicy(call, {
     if (event.type !== 'fragment') recovery.onEvent(event);
     if (event.type === 'call') active = event.state === 'active';
     if (event.type === 'media') onMedia(event);
-    if (event.type === 'playback') onPlayback(event);
+    if (event.type === 'playback') {
+      onPlayback(event);
+      if (event.state !== 'started' && pendingJoke && !pending.size && callerStream === undefined &&
+          recovery.assess(pendingJoke)) pendingJoke = undefined;
+    }
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {
       pending.set(event.eventId, event);

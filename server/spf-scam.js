@@ -1,5 +1,5 @@
 import { latestCallerStream } from './spf-evidence.js';
-import { callerAssertionEvidence } from './spf-caller-text.js';
+import { callerAssertionEvidence, callerClauses } from './spf-caller-text.js';
 
 export const SCAM_FIELDS = Object.freeze({
   transferStatus: 'transferStatus',
@@ -26,7 +26,7 @@ const bankSources = Object.freeze([SCAM_SOURCES.response, SCAM_SOURCES.bank]);
 const reportSources = Object.freeze([SCAM_SOURCES.report, SCAM_SOURCES.reportDetails]);
 
 const normalise = text => text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
-const transfer = /\b(?:transferred|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money|(?:s?\$|sgd ?)?\d|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
+const transfer = /\b(?:transferred|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money\b|(?:s?\$|sgd ?)\s*\d|\d[\d,.]* (?:singapore )?dollars?\b|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
 const noTransfer = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:actually\s+|yet\s+)?(?:transfer(?:red)?|send|sent|pay|paid|lose|lost|make (?:a |the )?(?:transfer|payment))|no (?:money|payment|transfer)(?: was)? (?:sent|made|lost)|(?:transfer|payment) (?:did(?: not|n't) go through|failed))\b/;
 const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
 const compromised = /\b(?:account (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/;
@@ -37,10 +37,10 @@ const amountNumber = '(?:[1-9]\\d{0,5}|[1-9]\\d{0,2}(?:,\\d{3}){1,2})(?:\\.\\d{1
 const amountExpression = new RegExp(`^(?:(?:sgd ?|s?\\$ ?)(?:${amountNumber})|(?:${amountNumber}) (?:singapore )?dollars?|(?:${amountNumber}) sgd)$`);
 const uncertainWords = /\b(?:might have|may have|could have|maybe|possibly|not sure|unsure|i think|i don't know|i do not know|what if|if i)\b/;
 
-// Preserve abbreviations in time expressions and keep uncertainty within a caller's statement.
-const splitClauses = text => text.split(/[!?;\n]|(?<!\b[ap]\.m)\.(?=\s)/);
-const correctionPhrase = /\b(?:i mean|make that)\b|(?:^|[,.;]\s*)(?:sorry|actually|correction|no(?=,))\b/;
-const negatedDetail = /\b(?:not|rather than|instead of)\s+(?=(?:sgd\b|s?\$|\d|today\b|yesterday\b|last\b))/;
+const splitClauses = text => callerClauses(text).filter(clause => !clause.question).map(clause => normalise(clause.text));
+const sentAmount = new RegExp(`\\bi (?:have |had |just |already )*sent (?:them |the scammer )?(?:${amountNumber}) (?:singapore )?dollars?\\b`);
+const correctionPhrase = /\b(?:i mean|make that)\b|(?:^|[,.;]\s*)(?:sorry|actually|correction|no(?=,))\b/i;
+const negatedDetail = /\b(?:not|rather than|instead of)\s+(?=(?:sgd\b|s?\$|\d|today\b|yesterday\b|last\b))/i;
 
 const includesPhrase = (text, phrase) => new RegExp(`(?:^|[^a-z0-9])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`).test(text);
 
@@ -48,13 +48,13 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
   if (typeof value !== 'string' || typeof text !== 'string' || !text.trim()) return null;
   const { exact, conversation } = callerAssertionEvidence({ text, context, contextRanges });
   const captured = normalise(exact);
-  const utterance = conversation.split('\n').map(normalise).join('\n');
+  const utterance = conversation.replace(/[’‘]/g, "'");
   const candidate = normalise(value);
   const clauses = splitClauses(utterance);
   const flags = clause => ({ uncertain: uncertain || uncertainWords.test(clause) });
   const selectedClause = pattern => clauses.findLast(clause => pattern.test(clause));
   const transferAssertion = clause => !otherTransfer.test(clause) && (
-    noTransfer.test(clause) ? 'not_transferred' : transfer.test(clause) ? 'transferred' : null
+    noTransfer.test(clause) ? 'not_transferred' : (transfer.test(clause) || sentAmount.test(clause)) ? 'transferred' : null
   );
   const transferClause = clauses.findLast(transferAssertion);
   const correctionParts = utterance.split(correctionPhrase);
@@ -69,15 +69,15 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
 
   switch (field) {
     case SCAM_FIELDS.transferStatus:
-      if (transferClause && transferAssertion(transferClause) === candidate && splitClauses(captured).some(clause => transferAssertion(clause) === candidate)) {
+      if (transferClause && transferAssertion(transferClause) === candidate && splitClauses(exact).some(clause => transferAssertion(clause) === candidate)) {
         return { value: candidate, ...flags(transferClause) };
       }
       return null;
     case SCAM_FIELDS.accountCompromised:
-      if (candidate === 'compromised' && compromised.test(captured) && !noCompromise.test(utterance)) {
+      if (candidate === 'compromised' && splitClauses(exact).some(clause => compromised.test(clause)) && !selectedClause(noCompromise)) {
         return { value: candidate, ...flags(selectedClause(compromised)) };
       }
-      if (candidate === 'not_compromised' && noCompromise.test(captured)) {
+      if (candidate === 'not_compromised' && splitClauses(exact).some(clause => noCompromise.test(clause))) {
         return { value: candidate, ...flags(selectedClause(noCompromise)) };
       }
       return null;

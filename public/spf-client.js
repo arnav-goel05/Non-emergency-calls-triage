@@ -241,14 +241,16 @@ function renderTranscript(fragments) {
   const groups = [];
   const previousBySpeaker = new Map();
   for (const fragment of fragments) {
+    if (fragment.streamId === 'assistant:application') previousBySpeaker.clear();
+    const start = fragment.displayOffsetMs ?? fragment.offsetMs;
+    const end = fragment.displayEndMs ?? fragment.endMs ?? start;
     const previous = previousBySpeaker.get(fragment.speaker);
-    if (previous && previous.streamId === fragment.streamId && fragment.offsetMs - previous.end <= 1550) {
+    if (previous && previous.streamId === fragment.streamId && start - previous.end <= 1550) {
       previous.fragments.push(fragment);
-      previous.end = Math.max(previous.end, fragment.endMs ?? fragment.offsetMs);
+      previous.end = Math.max(previous.end, end);
     } else {
       const group = {
-        speaker: fragment.speaker, streamId: fragment.streamId, start: fragment.offsetMs,
-        end: fragment.endMs ?? fragment.offsetMs, fragments: [fragment],
+        speaker: fragment.speaker, streamId: fragment.streamId, start, end, fragments: [fragment],
       };
       previousBySpeaker.set(fragment.speaker, group);
       groups.push(group);

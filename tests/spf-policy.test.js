@@ -55,8 +55,8 @@ function fixture() {
         fragment(text, offsetMs);
       }
     },
-    media: state => policy.onEvent({ type: 'media', state, offsetMs: now }),
-    playback: (id, state) => policy.onEvent({ type: 'playback', id, state, offsetMs: now }),
+    media: (state, browserTimeMs) => policy.onEvent({ type: 'media', state, offsetMs: now, browserTimeMs }),
+    playback: (id, state, browserTimeMs) => policy.onEvent({ type: 'playback', id, state, offsetMs: now, browserTimeMs }),
   };
 }
 
@@ -247,19 +247,23 @@ test('a report readback accepts a fresh browser turn with a different provider c
   assert.match(draft.text, /\$485 today/);
   run.playback(draft.id, 'started');
   run.advance(8_000);
-  run.media('speech_started');
+  run.playback(draft.id, 'completed', 8_000);
   run.advance(8_050);
-  run.playback(draft.id, 'completed');
+  run.media('speech_started', 7_930);
   run.fragment('Yes, that summary is accurate.', 500);
   run.media('speech_ended');
   run.advance(8_900);
   assert.notEqual(run.state.outcome.status, 'draft-ready');
 
-  run.media('speech_started');
+  run.fragment('Yes.', 503);
+  run.advance(9_750);
+  assert.notEqual(run.state.outcome.status, 'draft-ready');
+
+  run.media('speech_started', 8_496);
   run.fragment('Yes, that summary', 505);
   run.fragment(' is accurate.', 510);
   run.media('speech_ended');
-  run.advance(9_750);
+  run.advance(10_600);
   assert.equal(run.state.outcome.status, 'draft-ready');
 });
 
@@ -327,4 +331,71 @@ test('only asserted transfer details become report evidence', () => {
   harmless.advance(850);
   assert.equal(harmless.speech.at(-1).id, 'scam-check-account');
   assert.deepEqual(harmless.state.details.map(({ label, value }) => [label, value]), [['Money transfer', 'No transfer']]);
+});
+
+test('assertions after raw caption boundaries retain precise transfer evidence', () => {
+  for (const [sentence, amount, timing] of [
+    [' I think I have been scammed .I transferred four hundred and eighty dollars by PayNow about ten minutes ago', 'four hundred and eighty dollars', 'ten minutes ago'],
+    ['I think I have been scammed...I transferred $480 ten minutes ago.', '$480', 'ten minutes ago'],
+    ['I think I have been scammed… I transferred $480.25 around 9:30 a.m.', '$480.25', 'around 9:30 a.m'],
+    ['I think I have been scammed. The example said “I transferred $500 yesterday.”I transferred $480 ten minutes ago.', '$480', 'ten minutes ago'],
+    ['I was scammed. I sent them four hundred and eighty dollars ten minutes ago.', 'four hundred and eighty dollars', 'ten minutes ago'],
+  ]) {
+    const run = fixture();
+    const id = run.fragment(sentence);
+    run.advance(850);
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first', sentence);
+    const details = Object.fromEntries(run.state.details.map(detail => [detail.label, detail]));
+    assert.equal(details['Money transfer'].value, 'Transferred', sentence);
+    assert.equal(details['Transfer amount'].value, amount, sentence);
+    assert.equal(details['Transfer timing'].value, timing, sentence);
+    for (const span of details['Money transfer'].evidence) assert.match(span.text, /^I (?:sent|transferred) /);
+    for (const detail of Object.values(details)) {
+      assert.equal(detail.evidence[0].eventId, id);
+      for (const { start, end, text } of detail.evidence) assert.equal(sentence.slice(start, end), text);
+    }
+  }
+});
+
+test('an embedded transfer question or sending without money leaves the transfer unconfirmed', () => {
+  for (const text of [
+    'The scammer asked whether I transferred $480 ten minutes ago.',
+    'I was scammed. I sent them four hundred photos ten minutes ago.',
+    'I was scammed. I sent them 480 messages ten minutes ago.',
+    'I was scammed. I transferred $480 ten minutes ago?',
+  ]) {
+    const run = fixture();
+    run.fragment(text);
+    run.advance(850);
+    assert.equal(run.speech.at(-1)?.id, 'scam-check-transfer', text);
+    assert.deepEqual(run.state.details, [], text);
+  }
+});
+
+test('a danger clause can follow a joke comma, but quoted or fictional dangers stay excluded', () => {
+  for (const [text, priority] of [
+    ['I was just kidding, my neighbour is kicking my door right now.', 'urgent'],
+    ['I was just kidding, “my neighbour is kicking my door right now.”', undefined],
+    ['I was just kidding, my neighbour is kicking my door right now in a film.', undefined],
+    ['I am reading a script. I was just kidding, my neighbour is kicking my door right now.', undefined],
+  ]) {
+    const run = fixture();
+    run.fragment(text);
+    run.advance(850);
+    assert.equal(run.state.handoff?.priority, priority, text);
+  }
+});
+
+test('a settled joke waits for provider audio and is replaced by later danger', () => {
+  for (const danger of [false, true]) {
+    const run = fixture();
+    run.playback('provider-1', 'started');
+    run.fragment('I am only joking. This is just a prank');
+    run.advance(850);
+    assert.deepEqual(run.speech, []);
+    if (danger) run.fragment('My neighbour is kicking my door right now.');
+    run.playback('provider-1', 'completed');
+    run.advance(1700);
+    assert.deepEqual(run.speech.map(({ id }) => id), [danger ? 'handoff-notice' : 'recovery-assistance-check']);
+  }
 });

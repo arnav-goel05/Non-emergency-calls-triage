@@ -19,8 +19,8 @@ const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|stra
 const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
 const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
-const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|just kidding|just joking)\b/i;
-const retraction = /^(?:(?:i(?:'m| was| am) )?(?:just kidding|just joking)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical))\b/i;
+const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|(?:just|only) (?:kidding|joking))\b/i;
+const retraction = /^(?:(?:i(?:'m| was| am) )?(?:just|only) (?:kidding|joking)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical))\b/i;
 const reportedSpeech = /\b(?:quoted|quoting|pretend(?:ing)?|rehears(?:e|ing))\b/i;
 const fictionalFrame = /\b(?:(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor)|hypothetically|imagine if|suppose)\b/i;
 const returnToPresent = /^\s*(?:wait\b|in real life\b|i(?:'m| am) serious\b|this is real\b)/i;
@@ -41,10 +41,12 @@ function dangerAssertion(value) {
   const clauses = [];
   let start = 0;
   let transition = false;
-  for (const boundary of value.matchAll(/\b(?:but|however|actually)\b|[.!?;\n…]+/gi)) {
+  for (const boundary of value.matchAll(/\b(?:but|however|actually)\b|[.!?;\n…]+|,(?=\s*(?:my|our|the|he|she|they|someone|somebody|i|we)\b)/gi)) {
     const after = boundary.index + boundary[0].length;
     const end = /^[.!?;]/.test(boundary[0]) ? after : boundary.index;
-    clauses.push({ start, end, transition });
+    const clause = { start, end, transition };
+    if (boundary[0] === ',' && !retraction.test(normalise(value.slice(start, end)))) continue;
+    clauses.push(clause);
     start = after;
     transition = /^[a-z]/i.test(boundary[0]);
   }
