@@ -367,7 +367,7 @@ export function createSpfPolicy(call, {
         projectAfterUtterance = false;
         project();
       }
-      assessMissingTranscript();
+      drainRecovery();
       call.deferRoutineSpeech?.(false);
     }
     respond();
@@ -383,6 +383,12 @@ export function createSpfPolicy(call, {
     const speechActivity = expiredTranscriptActivity;
     expiredTranscriptActivity = undefined;
     recovery.assess({ intent: 'unclear_speech', speechActivity });
+  }
+
+  function drainRecovery() {
+    if (!active || callerStream !== undefined || pending.size || recovery.hasActivePlayback()) return;
+    if (pendingRecoveryAssessment && recovery.assess(pendingRecoveryAssessment)) pendingRecoveryAssessment = undefined;
+    assessMissingTranscript();
   }
 
   function onPlayback(event) {
@@ -463,11 +469,7 @@ export function createSpfPolicy(call, {
     if (event.type === 'media') onMedia(event);
     if (event.type === 'playback') {
       onPlayback(event);
-      if (['completed', 'interrupted', 'stalled'].includes(event.state) &&
-          !pending.size && callerStream === undefined && !recovery.hasActivePlayback()) {
-        if (pendingRecoveryAssessment && recovery.assess(pendingRecoveryAssessment)) pendingRecoveryAssessment = undefined;
-        assessMissingTranscript();
-      }
+      if (['completed', 'interrupted', 'stalled'].includes(event.state)) drainRecovery();
     }
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {

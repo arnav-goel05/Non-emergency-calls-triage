@@ -510,6 +510,27 @@ test('unclear retries wait for provider playback and use the newest caller evide
   }
 });
 
+test('a late older caption cannot strand unclear recovery after provider playback', () => {
+  const run = afterAcousticRepeat();
+  run.playback('provider-1', 'started');
+  run.advance(7100);
+  run.media('speech_started', 207_000);
+  run.advance(8050);
+  run.media('speech_ended');
+  const unclearId = run.fragment('[unclear]', 1700);
+  run.advance(10_000);
+  assert.equal(run.state.handoff, undefined);
+
+  run.fragment('I can speak clearly now.', 1000);
+  run.playback('provider-1', 'completed');
+  assert.equal(run.state.handoff, undefined);
+  run.advance(11_000);
+
+  assert.equal(run.state.handoff?.priority, 'ordinary');
+  assert.deepEqual(run.state.handoff.evidenceIds, [unclearId]);
+  assert.deepEqual(run.speech.map(({ id }) => id), ['recovery-repeat-request', 'handoff-notice']);
+});
+
 test('reported and hypothetical loss claims leave the scam question open until an independent assertion', () => {
   for (const text of [
     'I think I was scammed. The message says I transferred $500 ten minutes ago.',
