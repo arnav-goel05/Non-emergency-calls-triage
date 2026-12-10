@@ -1,0 +1,38 @@
+.spf .studio-tools {
+  grid-column: 3;
+  justify-self: end;
+  display: flex;
+  gap: 8px;
+}
+.spf .studio-tools .studio-tool { font-size: 13px; }
+.spf-scenario-dialog { width: min(520px, calc(100% - 32px)); }
+.spf-scenario-dialog h2, .spf-presenter-page h2 { line-height: 1.2; }
+.spf-scenario-dialog > p { margin-top: 8px; color: var(--ink-muted); }
+.spf-scenario-dialog form { margin-top: 16px; }
+.spf-scenario-options { display: grid; gap: 8px; margin-top: 14px; }
+.spf-scenario-options button { min-height: 44px; text-align: start; white-space: normal; }
+.spf-cues { line-height: 1.45; }
+.spf-cues > p { margin-top: 8px; color: var(--ink-muted); }
+.spf-cues ol { display: grid; gap: 9px; padding-inline-start: 22px; }
+.spf-cue-card {
+  width: min(100%, 390px);
+  overflow-y: auto;
+  padding: 12px 16px;
+}
+.spf-cue-card summary { cursor: pointer; font-weight: 650; }
+.spf-cue-card .spf-cues { margin-top: 9px; }
+.spf .caller-workspace:has(.spf-cue-card:not([hidden])) { gap: 12px; overflow-y: auto; }
+.spf .caller-workspace:has(.spf-cue-card:not([hidden])) .spf-cue-card { min-height: 45px; }
+html:has(.spf-presenter), .spf-presenter { height: auto; overflow: visible; }
+.spf-presenter-page {
+  width: min(640px, calc(100% - 32px));
+  margin: clamp(16px, 5vh, 48px) auto;
+  padding: clamp(16px, 4vw, 32px);
+}
+.spf-presenter-page label { display: block; margin-top: 10px; }
+.spf-presenter-page select { max-width: 100%; min-height: 44px; margin-bottom: 16px; font: inherit; }
+
+@media (max-width: 599px) {
+  .spf .studio-tools { grid-column: 2; grid-row: 1; gap: 4px; }
+  .spf .studio-tools .studio-tool { padding-inline: 9px; }
+}

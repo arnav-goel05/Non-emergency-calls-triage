@@ -8,6 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2028%2028'%20fill='none'%3E%3Crect%20width='28'%20height='28'%20rx='6'%20fill='%23fcfdff'/%3E%3Cpath%20d='M4%2025%2013%203h3l8%2022M9%2016h10M21%206h4'%20stroke='%232149d4'%20stroke-width='2.6'%20stroke-linejoin='round'%20stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/spf.css">
+  <link rel="stylesheet" href="/spf-scenarios.css">
   <script type="module" src="/spf-client.js"></script>
 </head>
 <body class="spf">
@@ -18,7 +19,7 @@
       <button type="button" id="caller-view">Caller</button>
     </nav>
     <div class="studio-tools" id="studio-tools">
-      <div class="scenario-launcher" id="scenario-launcher" hidden></div>
+      <button class="secondary studio-tool" id="scenario-launcher" type="button" aria-haspopup="dialog" hidden>Scenarios</button>
       <button class="secondary studio-tool" id="copy" type="button" hidden>Copy caller link</button>
     </div>
   </header>
@@ -37,6 +38,7 @@
           <span class="case-number" id="case-number"></span>
         </div>
         <div class="case-actions spf-case-actions">
+          <button class="secondary" id="scenario-cues" type="button" aria-haspopup="dialog" hidden>Presenter cues</button>
           <button class="secondary" id="reset" type="button">Reset session</button>
         </div>
       </header>
@@ -89,9 +91,23 @@
         <audio id="disclosure-audio" src="/assets/spf-disclosure.mp3" preload="auto" playsinline hidden></audio>
         <audio id="operator-audio" autoplay playsinline hidden></audio>
       </section>
-      <aside class="panel cue-card" id="caller-cue-card" aria-labelledby="cue-card-title" hidden></aside>
+      <details class="panel spf-cue-card" id="caller-cue-card" hidden>
+        <summary>Presenter cues</summary>
+        <div class="spf-cues" id="caller-cue-content"></div>
+      </details>
     </article>
 
+    <dialog class="spf-scenario-dialog" id="scenario-menu" aria-labelledby="scenario-menu-title">
+      <h2 id="scenario-menu-title">Scenarios</h2>
+      <p>Choose a fictional call to start a fresh session.</p>
+      <div class="spf-scenario-options" id="scenario-options"></div>
+      <form method="dialog"><button class="secondary" type="submit">Close</button></form>
+    </dialog>
+    <dialog class="spf-scenario-dialog" id="scenario-cue-dialog" aria-label="Presenter cues">
+      <div class="spf-cues" id="scenario-cue-content"></div>
+      <p><a id="scenario-presenter-link" target="_blank" rel="noopener">Open cues in a separate tab</a></p>
+      <form method="dialog"><button class="secondary" type="submit">Done</button></form>
+    </dialog>
     <dialog id="link-dialog" aria-labelledby="link-title">
       <h2 id="link-title">Caller link</h2>
       <input id="caller-link" type="url" aria-label="Caller link" readonly>
