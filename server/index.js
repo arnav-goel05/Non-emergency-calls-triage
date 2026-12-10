@@ -140,7 +140,14 @@ export function createAtlasServer(options = {}) {
     sse,
     observability,
     provider: options.spfProvider ?? createGptLiveProvider({ apiKey: options.openaiApiKey ?? config.openaiApiKey }),
-    createPolicy: options.spfPolicy ?? createSpfPolicy,
+    createPolicy: options.spfPolicy ?? (call => createSpfPolicy(call, {
+      ...options.spfPolicySettings,
+      recovery: {
+        firstWaitMs: config.spfSilenceFirstMs,
+        secondWaitMs: config.spfSilenceSecondMs,
+        ...options.spfPolicySettings?.recovery,
+      },
+    })),
     now: options.spfNow,
   });
   const sessions = createSessionService({

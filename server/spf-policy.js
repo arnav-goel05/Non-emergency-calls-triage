@@ -1,4 +1,351 @@
-// The call transport stays independent of the intake rules.
-export function createSpfPolicy() {
-  return {};
+import { createEvidenceLedger } from './spf-evidence.js';
+import { createSpfHandoff } from './spf-handoff.js';
+import {
+  applyLostPropertyProposal, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
+} from './spf-lost-property.js';
+import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
+import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
+import { createScamIntake, SCAM_FIELDS, validateScamFact } from './spf-scam.js';
+
+const quietClock = { setTimeout, clearTimeout };
+const lostRail = /\b(?:mrt|train|rail|station|platform|line)\b/i;
+const loss = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pickpocket(?:ed)?)\b/i;
+const lostItem = /\b(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|a|the|an)\s+([a-z -]+?)(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|[,.!?;]|$)/i;
+const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
+const scamCue = /\b(?:scam(?:med|mer|mers)?|fraud|phishing)\b/i;
+const neighbourCue = /\b(?:neighbou?rs?|next door)\b/i;
+const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|password|(?:bank |card |account )?number|login)\b/i;
+const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
+const amountCue = /(?:\bsgd\s*|s?\$\s*)[\d,.]+|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:singapore )?dollars?\b|\b[\d,.]+ sgd\b/gi;
+const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is a prank|made (?:that|it) up)\b/i;
+const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|(?:uh+|um+|hm+|huh|mhm|inaudible|unintelligible))[,?.!\s]*)+$/i;
+const briefReply = /^(?:y(?:es|eah|ep)|no(?:pe)?|ok(?:ay)?|right|correct|thanks|thank you|that's (?:right|correct)|i confirm)[.!\s]*$/i;
+const scamValues = {
+  [SCAM_FIELDS.transferStatus]: ['not_transferred', 'transferred'],
+  [SCAM_FIELDS.accountCompromised]: ['not_compromised', 'compromised'],
+};
+const scamLabels = {
+  [SCAM_FIELDS.transferStatus]: ['Money transfer', { transferred: 'Transferred', not_transferred: 'No transfer' }],
+  [SCAM_FIELDS.transferTiming]: ['Transfer timing'],
+  [SCAM_FIELDS.accountCompromised]: ['Banking access', { compromised: 'Reported compromise', not_compromised: 'No reported compromise' }],
+  [SCAM_FIELDS.transferAmount]: ['Transfer amount'],
+};
+
+// Translate a span of concatenated provider text to exact, contiguous caller fragments.
+function excerpt(fragments) {
+  let text = '';
+  const spans = fragments.map(fragment => {
+    const start = text.length;
+    text += fragment.text;
+    return { fragment, start, end: text.length };
+  });
+  return {
+    text,
+    evidence(start = 0, end = text.length) {
+      return spans.filter(span => span.start < end && span.end > start).map(span => ({
+        eventId: span.fragment.eventId,
+        start: Math.max(start - span.start, 0),
+        end: Math.min(end, span.end) - span.start,
+      }));
+    },
+  };
+}
+
+function scamCapture(ledger, current, text) {
+  const propose = (field, value, found) => ledger.propose({
+    field, value, evidence: found, correction: correction.test(text),
+  }, validateScamFact);
+  const all = current.evidence();
+  for (const [field, candidates] of Object.entries(scamValues)) {
+    for (const value of candidates) {
+      if (propose(field, value, all).ok) break;
+    }
+  }
+
+  if (ledger.get(SCAM_FIELDS.transferStatus)?.value !== 'transferred') return;
+  for (const [field, pattern] of [[SCAM_FIELDS.transferTiming, timingCue], [SCAM_FIELDS.transferAmount, amountCue]]) {
+    for (const match of [...text.matchAll(pattern)].reverse()) {
+      const words = match[0].split(' ');
+      while (words.length) {
+        const value = words.join(' ');
+        const start = match.index + match[0].lastIndexOf(value);
+        if (propose(field, value, current.evidence(start, start + value.length)).ok) break;
+        words.shift();
+      }
+      if (words.length) break;
+    }
+  }
+}
+
+function lostCapture(ledger, current, text, questionRoute) {
+  const options = { questionRoute };
+  const propose = (field, value, evidence = current.evidence()) => applyLostPropertyProposal(ledger, {
+    field, value, evidence, correction: correction.test(text),
+  }, options);
+  if (lostRail.test(text) && loss.test(text)) propose('intent', 'MRT lost property');
+  for (const [field, discover] of [['mrtLine', findMrtLines], ['mrtOperator', findMrtOperators]]) {
+    for (const mention of discover(text).reverse()) {
+      if (propose(field, mention.id, current.evidence(mention.start, mention.end)).ok) break;
+    }
+  }
+  for (const value of ['no', 'yes', 'unknown']) {
+    if (propose('theftConcern', value).ok) break;
+  }
+  const itemMatch = lostItem.exec(text);
+  const item = itemMatch?.[1]?.trim();
+  if (item) {
+    const start = text.indexOf(item, itemMatch.index);
+    propose('lostItem', item, current.evidence(start, start + item.length));
+  }
+}
+
+export function createSpfPolicy(call, {
+  clock = quietClock,
+  fragmentQuietMs = 320,
+  noCaptionMs = 1800,
+  recovery: recoverySettings,
+  handoff: handoffSettings,
+} = {}) {
+  const ledger = createEvidenceLedger();
+  const handoff = createSpfHandoff(call, handoffSettings);
+  const recovery = createSpfRecovery({ call, handoff, clock, ...recoverySettings });
+  const lostPlayback = createLostPropertyPlayback(ledger, (event, { guidanceId, revision, reason }) =>
+    call.diagnostic(`policy.${event}`, { id: guidanceId, revision, reason }));
+  const scam = createScamIntake(ledger);
+  const pending = new Map();
+  const delegates = new Map();
+  const lastQuestions = new Set();
+  const spoken = new Map();
+  let captionTimer;
+  let transcriptTimer;
+  let domain;
+  let active = false;
+  let fragmentSequence = 0;
+  let utterance = 0;
+  let latestOffset = -1;
+  let lastCompletedQuestion;
+  let currentSpeech;
+  let awaitingJokeAnswer = false;
+  let lastActivity;
+
+  function schedule(callback, wait) {
+    const timer = clock.setTimeout(callback, wait);
+    timer?.unref?.();
+    return timer;
+  }
+
+  function action(next) {
+    if (handoff.ownsConversation()) return;
+    if (currentSpeech && currentSpeech.id !== next?.id) {
+      const stillCurrent = currentSpeech.text === next?.text;
+      if (stillCurrent) return;
+      // Bank guidance always finishes unless an urgent conversation takes over
+      // or the caller retracts the premise of the bank advice.
+      if (currentSpeech.id === 'scam-bank-first' && scam.snapshot().bank.status === 'advice-pending') return;
+      call.cancelSpeech('superseded');
+      currentSpeech = undefined;
+    }
+    if (!next || spoken.has(next.id) || next.kind === 'question' && lastQuestions.has(next.text)) return;
+    if (domain === 'lost' && !lostPlayback.claim(next)) return;
+    spoken.set(next.id, next);
+    if (next.kind === 'question') lastQuestions.add(next.text);
+    currentSpeech = next;
+    call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
+    call.speak(next);
+  }
+
+  function project() {
+    if (handoff.ownsConversation()) return;
+    if (domain === 'lost') {
+      const next = evaluateLostProperty(ledger);
+      if (!next) return;
+      const outcome = lostPlayback.getOutcome();
+      call.update({
+        ...projectLostProperty(ledger, next),
+        intent: 'MRT lost property', urgency: 'Routine',
+        outcome: outcome && { ...outcome, label: 'Guidance given' },
+      });
+      action(next);
+      return;
+    }
+    if (domain !== 'scam') return;
+    const next = scam.decision();
+    const { bank, reportDraft } = scam.snapshot();
+    const { fields, changes } = ledger.snapshot();
+    const details = Object.entries(scamLabels).flatMap(([field, [label, labels]]) => {
+      const fact = fields[field];
+      if (!fact) return [];
+      const display = entry => ({
+        value: labels?.[entry.value] ?? entry.value,
+        uncertain: entry.status === 'uncertain',
+        evidence: entry.evidence,
+      });
+      return [{
+        label, ...display(fact), superseded: changes.filter(change => change.field === field && change.previous)
+          .map(change => display(change.previous)),
+      }];
+    });
+    const nextSteps = [];
+    if (bank.status !== 'not-required') nextSteps.push({
+      title: bank.status === 'advice-delivered' ? 'Bank guidance given' : 'Contact your bank first',
+      text: bank.text, sources: bank.sources, evidence: bank.evidence,
+    });
+    if (reportDraft) nextSteps.push({
+      title: ({
+        ready: 'Draft ready', 'needs-correction': 'Draft needs correction',
+        'awaiting-confirmation': 'Draft awaiting confirmation', 'awaiting-review': 'Draft awaiting readback',
+      })[reportDraft.status],
+      text: reportDraft.status === 'ready' ? `${reportDraft.summary} ${reportDraft.filingInstruction}` : reportDraft.summary,
+      evidence: [...reportDraft.evidence, ...reportDraft.confirmationEvidence], sources: reportDraft.sources,
+    });
+    if (next && !reportDraft && bank.status === 'not-required') nextSteps.push({
+      title: next.kind === 'guidance' ? 'Recommended next step' : 'Clarification needed',
+      text: next.text, evidence: next.evidence, sources: next.sources,
+    });
+    const ready = reportDraft?.status === 'ready';
+    const completed = spoken.get('scamshield-check')?.completed;
+    call.update({
+      intent: 'Suspected scam', urgency: 'Routine', details, nextSteps,
+      outcome: ready ? { status: 'draft-ready', label: 'Draft ready', reportSubmitted: false }
+        : bank.status === 'advice-delivered' || completed
+          ? { status: 'guidance-given', label: 'Guidance given', reportSubmitted: false }
+          : null,
+    });
+    if (ready || completed) recovery.stopSilence();
+    action(next);
+  }
+
+  function respond() {
+    for (const event of delegates.values()) {
+      if (!event.signal?.aborted) event.respond('Atlas is handling the intake. Continue listening. Do not repeat or provide guidance.');
+    }
+    delegates.clear();
+  }
+
+  function flush() {
+    clock.clearTimeout(captionTimer);
+    captionTimer = undefined;
+    const fragments = [...pending.values()].sort((first, second) => first.offsetMs - second.offsetMs || first.sequence - second.sequence);
+    pending.clear();
+    if (!active || !fragments.length) return respond();
+    const streamId = `caller:excerpt-${++utterance}`;
+    for (const fragment of fragments) {
+      ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
+    }
+    const current = excerpt(fragments);
+    const last = fragments.at(-1);
+    if (last.offsetMs < latestOffset) {
+      call.diagnostic('policy.stale_excerpt', { eventId: last.eventId });
+      return respond();
+    }
+    latestOffset = last.offsetMs;
+    const text = current.text.trim().replace(/[’‘]/g, "'");
+    const evidenceIds = fragments.map(({ eventId }) => eventId);
+    if (neighbourCue.test(text) && !domain && !call.snapshot().intent) call.update({ intent: 'Neighbour complaint', urgency: 'Routine' });
+    handoff.onEvent({ ...last, text, evidenceIds, completeExcerpt: true });
+    if (handoff.ownsConversation()) {
+      recovery.stopSilence('handoff');
+      return respond();
+    }
+
+    const analysis = { evidenceIds, offsetMs: last.offsetMs };
+    if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return respond();
+    if (jokeCue.test(text) && recovery.assess({ ...analysis, intent: 'apparent_joke' })) return respond();
+    if (unclearCue.test(text) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return respond();
+    if (!domain && scamCue.test(text)) domain = 'scam';
+    if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
+
+    if (domain === 'scam') {
+      const draft = scam.snapshot().reportDraft;
+      // Short approval belongs only to a caller-reviewed, already-audible draft.
+      if (draft && scam.confirmDraft({ revision: draft.revision, evidence: current.evidence() })) {
+        project();
+      } else if (!briefReply.test(text) && !credentialCue.test(text)) {
+        scamCapture(ledger, current, current.text);
+        project();
+      } else if (credentialCue.test(text)) {
+        // A credential disclosure can establish compromise. Only the validated
+        // status goes into the report and the browser never repeats the secret.
+        for (const value of scamValues[SCAM_FIELDS.accountCompromised]) {
+          if (ledger.propose({ field: SCAM_FIELDS.accountCompromised, value, evidence: current.evidence() }, validateScamFact).ok) break;
+        }
+        project();
+      }
+    } else if (domain === 'lost') {
+      lostCapture(ledger, current, current.text, lastCompletedQuestion?.route);
+      project();
+    }
+    respond();
+  }
+
+  function onPlayback(event) {
+    if (event.id === SPF_RECOVERY_PROMPTS.joke && event.state === 'completed') awaitingJokeAnswer = true;
+    const next = spoken.get(event.id);
+    if (!next) return;
+    if (event.state === 'started') {
+      if (next.route) lostPlayback.start(next.id);
+      return;
+    }
+    if (currentSpeech?.id === event.id) currentSpeech = undefined;
+    if (event.state === 'completed') {
+      next.completed = true;
+      if (next.kind === 'question') lastCompletedQuestion = next;
+      if (next.route && lostPlayback.finish(next.id) && lostPlayback.getOutcome()) recovery.stopSilence();
+      scam.playback(event);
+      if (!handoff.ownsConversation()) project();
+    } else if (next.route) {
+      lostPlayback.interrupt(next.id, event.reason ?? event.state);
+    }
+  }
+
+  function onMedia(event) {
+    if (event.state === 'speech_started') {
+      lastActivity = event.offsetMs;
+      clock.clearTimeout(transcriptTimer);
+    }
+    if (event.state === 'speech_ended' && lastActivity !== undefined) {
+      const started = lastActivity;
+      lastActivity = undefined;
+      clock.clearTimeout(transcriptTimer);
+      transcriptTimer = schedule(() => {
+        if (active && latestOffset < started && !pending.size) recovery.assess({ intent: 'unclear_speech' });
+      }, noCaptionMs);
+    }
+    if (['disconnected', 'muted', 'stalled'].includes(event.state)) clock.clearTimeout(transcriptTimer);
+  }
+
+  function onEvent(event) {
+    if (event.type !== 'fragment') handoff.onEvent(event);
+    recovery.onEvent(event);
+    if (event.type === 'call') active = event.state === 'active';
+    if (event.type === 'media') onMedia(event);
+    if (event.type === 'playback') onPlayback(event);
+    if (!active) return;
+    if (event.type === 'fragment' && event.speaker === 'caller') {
+      pending.set(event.eventId, event);
+      clock.clearTimeout(captionTimer);
+      captionTimer = schedule(flush, fragmentQuietMs);
+    }
+    if (event.type === 'delegation') {
+      delegates.set(event.requestId, event);
+      if (!pending.size) {
+        clock.clearTimeout(captionTimer);
+        captionTimer = schedule(flush, fragmentQuietMs);
+      }
+    }
+  }
+
+  return {
+    onEvent,
+    onRequest: handoff.onRequest,
+    close() {
+      active = false;
+      clock.clearTimeout(captionTimer);
+      clock.clearTimeout(transcriptTimer);
+      pending.clear();
+      delegates.clear();
+      recovery.close();
+      handoff.close();
+    },
+  };
 }

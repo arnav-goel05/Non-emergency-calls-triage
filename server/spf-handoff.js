@@ -188,14 +188,16 @@ export function createSpfHandoff(call, {
     const text = normalise(fragment.text);
     const prior = lastFragment;
     if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
-    const nearby = prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
+    const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
     const joined = nearby ? normalise(prior.text + ' ' + fragment.text) : text;
     const ownDanger = dangerLevel(text);
     const joinedDanger = !ownDanger && nearby && !dangerLevel(normalise(prior.text)) ? dangerLevel(joined) : null;
-    const ids = joinedDanger ? [prior.eventId, fragment.eventId] : [fragment.eventId];
+    const currentIds = fragment.evidenceIds ?? [fragment.eventId];
+    const joinedIds = [...(prior?.evidenceIds ?? [prior?.eventId]), ...currentIds];
+    const ids = joinedDanger ? joinedIds : currentIds;
     if (ownDanger === 'urgent' || joinedDanger === 'urgent') return escalate(ids);
     if (pendingSafety) {
-      const evidence = [...pendingSafety.ids, fragment.eventId];
+      const evidence = [...pendingSafety.ids, ...currentIds];
       if (yesAnswer.test(text) || ownDanger === 'unclear' || joinedDanger === 'unclear' || uncertainty.test(text) && !safeAnswer.test(text)) {
         return escalate(evidence, 'Caller confirmed danger or it remains plausible');
       }
@@ -211,7 +213,7 @@ export function createSpfHandoff(call, {
     if ((ownDanger === 'unclear' || joinedDanger === 'unclear') && !transfer) return checkSafety(ids);
     if (ownDanger === 'unclear' || joinedDanger === 'unclear') return escalate(ids, 'Plausible immediate danger disclosed during handoff');
     if (ordinaryRequest.test(joined)) {
-      request({ priority: 'ordinary', reason: 'Caller asked to speak with a person', evidenceIds: nearby && !ordinaryRequest.test(text) ? [prior.eventId, fragment.eventId] : ids });
+      request({ priority: 'ordinary', reason: 'Caller asked to speak with a person', evidenceIds: nearby && !ordinaryRequest.test(text) ? joinedIds : ids });
     }
   }
 

@@ -23,6 +23,10 @@ export function parseEnvContent(content) {
   return result;
 }
 
+function duration(value) {
+  return /^\d+$/.test(value ?? '') ? Number(value) : undefined;
+}
+
 export function loadEnv({
   cwd = process.cwd(),
   files = ['.env.local', '.env'],
@@ -68,6 +72,8 @@ export function loadEnv({
     dbPath: effective.ATLAS_DB_PATH
       ? (effective.ATLAS_DB_PATH === ':memory:' ? ':memory:' : path.resolve(cwd, effective.ATLAS_DB_PATH))
       : path.resolve(cwd, 'atlas.db'),
+    spfSilenceFirstMs: duration(effective.ATLAS_SPF_SILENCE_FIRST_MS),
+    spfSilenceSecondMs: duration(effective.ATLAS_SPF_SILENCE_SECOND_MS),
     openaiApiKey: effective.OPENAI_API_KEY || '',
     geminiApiKey: effective.GEMINI_API_KEY || '',
     hasGeminiApiKey: Boolean(effective.GEMINI_API_KEY),

@@ -1,5 +1,6 @@
 import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
+import { installSpfHandoffView } from './spf-handoff-view.js';
 
 const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
@@ -147,7 +148,6 @@ function renderOverview(data) {
     return row;
   }));
   element('case-number').textContent = 'Demo session ' + data.id.slice(0, 8).toUpperCase();
-  element('handoff-status').textContent = label(data.handoff?.label ?? data.handoff?.status, 'No handoff requested.');
 }
 
 function renderResults(id, emptyId, records) {
@@ -161,11 +161,16 @@ function renderResults(id, emptyId, records) {
     const text = record.text ?? record.value;
     if (text) row.append(textNode('p', String(text)));
     if (record.uncertain) row.append(textNode('p', 'Uncertain'));
-    if (record.superseded) row.append(textNode('p', 'Superseded'));
     if (record.evidence?.length || record.anchors?.length) {
       const button = textNode('button', 'Show caller excerpt', 'secondary');
       button.type = 'button';
       button.addEventListener('click', () => highlightFragments(record.evidence ?? record.anchors));
+      row.append(button);
+    }
+    for (const prior of record.superseded ?? []) {
+      const button = textNode('button', `Superseded · ${prior.value}`, 'secondary');
+      button.type = 'button';
+      button.addEventListener('click', () => highlightFragments(prior.evidence));
       row.append(button);
     }
     for (const source of record.sources ?? []) {
@@ -425,6 +430,10 @@ element('start-voice').addEventListener('click', () => void callerVoice.start())
 element('end-voice').addEventListener('click', () => callerVoice.hangup());
 addEventListener('pagehide', () => callerVoice.hangup(true));
 setInterval(renderTimer, 250);
+
+for (const role of ['operator', 'caller']) {
+  installSpfHandoffView({ role, getRole, request, subscribe, callerVoice, highlightFragments });
+}
 
 if (sharedCaller) {
   const match = location.hash.slice(1).match(credentialPattern);
