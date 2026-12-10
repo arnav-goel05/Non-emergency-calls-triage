@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { omitQuotedSpeech } from './spf-caller-text.js';
 
 export const SPF_EMERGENCY_SOURCE = Object.freeze({
   name: 'Singapore Police Force emergency contact numbers',
@@ -14,10 +15,15 @@ const EMERGENCY_GUIDANCE = Object.freeze({
 const HANDOFF_NOTICE = 'I am requesting a human operator. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
-const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|cannot breathe|unconscious)\b/i;
-const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell)\b/i;
+const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
+const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
 const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
+const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|just kidding|just joking)\b/i;
+const reportedSpeech = /\b(?:quoted|quoting|pretend(?:ing)?|rehears(?:e|ing))\b/i;
+const conditional = /\b(?:if|whether)\b/i;
+const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
+const independentDanger = /^(?:has|got|cannot|can't)\b/i;
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
 const yesAnswer = /^(?:yes|yeah|yep|i am|we are)(?:[.!?,]|$|\s)/i;
 const terminalStates = new Set(['missed', 'failed', 'disconnected']);
@@ -29,8 +35,10 @@ function normalise(value) {
 
 function dangerLevel(value) {
   // Delimit clauses so a correction or a second disclosure can change the assessment.
-  const clauses = value.split(/\s+(?:but|however|actually|now)\s+|[.!?;]+/).map(text => text.trim()).filter(Boolean);
+  if (nonLiteral.test(value)) return null;
+  const clauses = value.split(/\s+(?:but|however|actually)\s+|[.!?;]+/).map(text => text.trim()).filter(Boolean);
   for (const text of clauses.reverse()) {
+    if (reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text)) continue;
     const cue = dangerNow.exec(text);
     const beforeCue = cue ? text.slice(0, cue.index) : '';
     const negated = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i.test(beforeCue);
@@ -38,6 +46,24 @@ function dangerLevel(value) {
       return uncertainty.test(text) ? 'unclear' : 'urgent';
     }
     if (!historic.test(text) && !safeAnswer.test(text) && qualifiedDanger.test(text)) return 'unclear';
+  }
+  return null;
+}
+
+export function findImmediateDangerClause(value) {
+  const outsideQuotes = omitQuotedSpeech(value);
+  const surrounding = normalise(outsideQuotes);
+  if (nonLiteral.test(surrounding)) return null;
+  // Live captions are deltas. A sentence boundary is needed before an
+  // irreversible handoff, even when the caller continues the same turn.
+  for (const match of outsideQuotes.matchAll(/[^.!?;…]+(?:[!;]|\.(?!\.))/g)) {
+    const sentence = normalise(match[0]);
+    const cue = dangerNow.exec(sentence);
+    if (cue && (presentLink.test(sentence.slice(0, cue.index)) || independentDanger.test(cue[0])) &&
+        dangerLevel(sentence) === 'urgent') {
+      const start = match.index + match[0].length - match[0].trimStart().length;
+      return { start, end: match.index + match[0].length };
+    }
   }
   return null;
 }
@@ -170,7 +196,7 @@ export function createSpfHandoff(call, {
   }
 
   function escalate(ids, reason = 'Caller disclosed credible immediate danger') {
-    request({ priority: 'urgent', reason, evidenceIds: ids });
+    return request({ priority: 'urgent', reason, evidenceIds: ids });
   }
 
   function checkSafety(ids) {
@@ -186,13 +212,14 @@ export function createSpfHandoff(call, {
 
   function onFragment(fragment) {
     if (!callActive || fragment.speaker !== 'caller' || !fragment.text?.trim() || transfer?.priority === 'urgent' || terminalStates.has(transfer?.status) || transfer?.status === 'connected') return;
-    const text = normalise(fragment.text);
+    const text = normalise(omitQuotedSpeech(fragment.text));
     const prior = lastFragment;
     if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
-    const joined = nearby ? normalise(prior.text + ' ' + fragment.text) : text;
+    const priorText = nearby ? normalise(omitQuotedSpeech(prior.text)) : '';
+    const joined = nearby ? normalise(omitQuotedSpeech(prior.text + ' ' + fragment.text)) : text;
     const ownDanger = dangerLevel(text);
-    const joinedDanger = !ownDanger && nearby && !dangerLevel(normalise(prior.text)) ? dangerLevel(joined) : null;
+    const joinedDanger = !ownDanger && nearby && !dangerLevel(priorText) ? dangerLevel(joined) : null;
     const currentIds = fragment.evidenceIds ?? [fragment.eventId];
     const joinedIds = [...(prior?.evidenceIds ?? [prior?.eventId]), ...currentIds];
     const ids = joinedDanger ? joinedIds : currentIds;
@@ -314,6 +341,7 @@ export function createSpfHandoff(call, {
     onEvent,
     onRequest,
     request,
+    requestImmediateDanger: escalate,
     ownsConversation: () => Boolean(transfer || pendingSafety),
     hasUrgency: () => transfer?.priority === 'urgent' || Boolean(pendingSafety),
     close() {

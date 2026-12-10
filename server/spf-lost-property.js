@@ -2,6 +2,7 @@ import {
   findMrtLines, findMrtOperators, getMrtLine, getMrtOperator,
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
 } from './spf-mrt-directory.js';
+import { omitQuotedSpeech } from './spf-caller-text.js';
 
 export const LOST_PROPERTY_RULE_VERSION = 'spf-mrt-lost-property-v1';
 export const LOST_PROPERTY_FIELDS = Object.freeze({
@@ -17,8 +18,10 @@ const LOSS = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pi
 const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait)\b/i;
 const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|wasn't|am not)\s+sure|(?:don't|do not)\s+(?:know|remember)|can't\s+remember|possibly|probably|either)\b/i;
 const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
-const THEFT_DENIED = /\b(?:(?:no\s+(?:reason|sign|evidence)\s+(?:to\s+(?:think|suspect|believe)|of)\s+)?no\s+(?:suspected )?theft|(?:don't|do not|didn't|did not|no reason to|(?:don't|do not|didn't|did not) have (?:any )?reason to)\s+(?:think|suspect|believe)[^.?!]{0,55}\b(?:stol(?:e|en)|theft|took|taken|pickpocket(?:ed)?)|(?:wasn't|was not|not|never)\s+(?:stolen|theft|taken|pickpocketed)|did(?:n't| not)\s+(?:get\s+)?(?:stolen|taken|pickpocketed)|nobody\s+(?:took|stole|snatched)\b|(?:just|only|simply)\s+(?:left|lost|forgot|misplaced)|no\s+(?:reason|sign|evidence)\s+(?:of|to\s+(?:think|suspect|believe))[^.?!]{0,40}\b(?:stolen|theft|took|taken))\b/i;
-const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|suggest|mean|tell)|(?:asked|wondered)\s+(?:me\s+)?(?:if|whether))\b/i;
+const THEFT_DENIED = /\b(?:no (?:suspected )?theft|(?:i|we) (?:didn't|did not|don't|do not) (?:have (?:any )?reason to )?(?:think|suspect|believe)|no (?:reason|sign|evidence) (?:of|to (?:think|suspect|believe))|(?:wasn't|was not|not|never|didn't get|did not get) (?:stolen|theft|taken|pickpocketed)|(?:nobody|no one) (?:took|stole|snatched))\b/i;
+const SIMPLY_MISPLACED = /\b(?:i|we) (?:have )?(?:just|only|simply) (?:left|lost|forgot|misplaced) (?:it|the |my |our )\b/i;
+const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|suggest|mean|tell)|(?:asked|wondered)\s+(?:me\s+)?(?:if|whether)|(?:if|hypothetically|for example|in the story|in a movie|quoted|quoting))\b/i;
+const SCOPED_THEFT = /\b(?:(?:stole|snatched|took) (?:it|this|my|our|the)\b|(?:it|this|my|our|the) [^.!?;]*\b(?:stolen|snatched|pickpocketed|taken)\b|(?:i|we) (?:was|were|got) pickpocketed|(?:i|we) (?:think|suspect|believe)[^.!?;]*\btheft)\b/i;
 const OTHER_TRAVELLER = /\b(?:(?:my|your|his|her|their)\s+(?:friend|family|partner|colleague|brother|sister|wife|husband|parent|mother|father|son|daughter|child|neighbou?r|coworker)|he|she|they|someone|somebody|another passenger)\s+(?:was|were|took|got|rode|used|said|thought)\b/i;
 const NEITHER_ANSWER = /\b(?:no idea|can't tell|can't say|cannot tell|cannot say|hard to say|not sure|don't know|do not know)\b/i;
 
@@ -66,15 +69,24 @@ function validateDirectoryFact({ text, context, value }, discover) {
 }
 
 function latestTheftAssertion(text) {
-  const assertions = pattern => [...text.matchAll(new RegExp(pattern.source, 'gi'))]
-    .filter(match => !META_THEFT.test(text.slice(0, match.index).split(/[.;!?\n]|\bbut\b/i).at(-1)));
-  const positives = assertions(THEFT);
-  const negatives = assertions(THEFT_DENIED);
-  const lastNegative = negatives.at(-1);
-  const lastPositive = positives.at(-1);
-  if (!lastPositive || (lastNegative && lastNegative.index + lastNegative[0].length >
-      lastPositive.index)) return lastNegative ? 'no' : null;
-  return 'yes';
+  const sentences = omitQuotedSpeech(text).match(/[^.!?;\n]+[.!?;\n]?/g) ?? [];
+  const clauses = sentences.filter(sentence => !sentence.endsWith('?')).flatMap(sentence =>
+    sentence.split(/\b(?:but|however|actually|instead)\b/i));
+  for (const clause of clauses.reverse()) {
+    const statement = normalized(clause);
+    if (NEITHER_ANSWER.test(statement)) return { value: 'unknown', uncertain: true };
+    if (META_THEFT.test(statement)) continue;
+    if (THEFT.test(statement)) {
+      if (THEFT_DENIED.test(statement)) return { value: 'no' };
+      if (SCOPED_THEFT.test(statement)) {
+        const directConcern = /\b(?:think|suspect|believe|saw|seen)\b/i.test(statement);
+        return { value: 'yes', uncertain: UNCERTAIN.test(statement) && !directConcern };
+      }
+    } else if (SIMPLY_MISPLACED.test(statement)) {
+      return { value: 'no' };
+    }
+  }
+  return null;
 }
 
 function validateProposal({ field, value, text, context }, questionRoute) {
@@ -98,23 +110,11 @@ function validateProposal({ field, value, text, context }, questionRoute) {
     case LOST_PROPERTY_FIELDS.theft: {
       // A short reply only has meaning when the application asked this question.
       if (questionRoute === 'clarify-theft' && (
-        (clean === 'no' && /^(?:no|nope|i don't think so)[.!\s]*$/i.test(conversation)) ||
+        (clean === 'no' && /^(?:no|nope|i (?:don't|do not) think so)[.!\s]*$/i.test(conversation)) ||
         (clean === 'yes' && /^(?:yes|yeah|i think so)[.!\s]*$/i.test(conversation))
       )) return { value: clean };
-      if (clean === 'unknown' && NEITHER_ANSWER.test(exact)) return { value: 'unknown', uncertain: true };
       const asserted = latestTheftAssertion(conversation);
-      if (clean === 'no' && asserted === 'no' && THEFT_DENIED.test(exact) &&
-          !NEITHER_ANSWER.test(conversation)) {
-        return { value: 'no' };
-      }
-      const directConcern = /\b(?:think|suspect|believe|saw|seen)\b/i.test(conversation);
-      if (clean === 'yes' && asserted === 'yes' && THEFT.test(exact) && !THEFT_DENIED.test(exact)) {
-        return {
-          value: 'yes',
-          uncertain: NEITHER_ANSWER.test(conversation) || (UNCERTAIN.test(conversation) && !directConcern),
-        };
-      }
-      return null;
+      return asserted?.value === clean && latestTheftAssertion(exact)?.value === clean ? asserted : null;
     }
     default:
       return null;

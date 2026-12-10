@@ -1,5 +1,5 @@
 import { createEvidenceLedger } from './spf-evidence.js';
-import { createSpfHandoff } from './spf-handoff.js';
+import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
 import {
   applyLostPropertyProposal, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
 } from './spf-lost-property.js';
@@ -103,7 +103,8 @@ function lostCapture(ledger, current, text, questionRoute) {
 
 export function createSpfPolicy(call, {
   clock = quietClock,
-  fragmentQuietMs = 320,
+  // Sideband captions can arrive a word at a time after the microphone quiets.
+  fragmentQuietMs = 850,
   noCaptionMs = 1800,
   recovery: recoverySettings,
   handoff: handoffSettings,
@@ -130,6 +131,8 @@ export function createSpfPolicy(call, {
   let awaitingJokeAnswer = false;
   let lastActivity;
   let callerStream;
+  let projectAfterUtterance = false;
+  let urgentRequested = false;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -227,12 +230,26 @@ export function createSpfPolicy(call, {
     delegates.clear();
   }
 
-  function flush() {
-    clock.clearTimeout(captionTimer);
-    captionTimer = undefined;
-    const fragments = [...pending.values()].sort((first, second) => first.offsetMs - second.offsetMs || first.sequence - second.sequence);
+  function orderedFragments() {
+    return [...pending.values()].sort((first, second) => first.offsetMs - second.offsetMs || first.sequence - second.sequence);
+  }
+
+  function checkImmediateDanger() {
+    if (urgentRequested) return;
+    const fragments = orderedFragments();
+    if (fragments.at(-1).offsetMs < latestOffset) return;
+    const current = excerpt(fragments);
+    const clause = findImmediateDangerClause(current.text);
+    if (!clause) return;
+    const evidenceIds = current.evidence(clause.start, clause.end).map(({ eventId }) => eventId);
+    urgentRequested = handoff.requestImmediateDanger(evidenceIds);
+    if (urgentRequested) recovery.stopSilence('handoff');
+  }
+
+  function processExcerpt() {
+    const fragments = orderedFragments();
     pending.clear();
-    if (!active || !fragments.length) return respond();
+    if (!fragments.length) return;
     const streamId = `caller:excerpt-${++utterance}`;
     for (const fragment of fragments) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
@@ -242,23 +259,25 @@ export function createSpfPolicy(call, {
     const last = fragments.at(-1);
     if (last.offsetMs < latestOffset) {
       call.diagnostic('policy.stale_excerpt', { eventId: last.eventId });
-      return respond();
+      return;
     }
     latestOffset = last.offsetMs;
     const text = current.text.trim().replace(/[’‘]/g, "'");
     const evidenceIds = fragments.map(({ eventId }) => eventId);
     const neighbour = neighbourCue.test(text) && !domain;
-    if (neighbour && !call.snapshot().intent) call.update({ intent: 'Neighbour complaint', urgency: 'Routine' });
-    handoff.onEvent({ ...last, text, evidenceIds, completeExcerpt: true });
+    if (neighbour && !call.snapshot().intent) call.update({
+      intent: 'Neighbour complaint', ...(handoff.hasUrgency() ? {} : { urgency: 'Routine' }),
+    });
+    handoff.onEvent({ ...last, text: current.text, evidenceIds, completeExcerpt: true });
     if (handoff.ownsConversation()) {
       recovery.stopSilence('handoff');
-      return respond();
+      return;
     }
 
     const analysis = { evidenceIds, offsetMs: last.offsetMs };
-    if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return respond();
-    if (jokeCue.test(text) && recovery.assess({ ...analysis, intent: 'apparent_joke' })) return respond();
-    if ((unclearCue.test(text) || incompleteRequest.test(text)) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return respond();
+    if (awaitingJokeAnswer && recovery.assess({ ...analysis, intent: 'no_assistance' })) return;
+    if (jokeCue.test(text) && recovery.assess({ ...analysis, intent: 'apparent_joke' })) return;
+    if ((unclearCue.test(text) || incompleteRequest.test(text)) && recovery.assess({ ...analysis, intent: 'unclear_speech' })) return;
     if (!domain && scamCue.test(text)) domain = 'scam';
     if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
 
@@ -284,7 +303,23 @@ export function createSpfPolicy(call, {
     } else if (neighbour) {
       action(neighbourPrompt);
     }
+  }
+
+  function flush() {
+    captionTimer = undefined;
+    if (active && callerStream === undefined) {
+      processExcerpt();
+      if (projectAfterUtterance) {
+        projectAfterUtterance = false;
+        project();
+      }
+    }
     respond();
+  }
+
+  function settleCaption() {
+    clock.clearTimeout(captionTimer);
+    captionTimer = schedule(flush, fragmentQuietMs);
   }
 
   function onPlayback(event) {
@@ -301,7 +336,8 @@ export function createSpfPolicy(call, {
       if (next.kind === 'question') lastCompletedQuestion = next;
       if (next.route && lostPlayback.finish(next.id) && lostPlayback.getOutcome()) recovery.stopSilence();
       scam.playback(event);
-      if (!handoff.ownsConversation()) project();
+      if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
+      else project();
     } else if (next.route) {
       lostPlayback.interrupt(next.id, event.reason ?? event.state);
     }
@@ -309,14 +345,15 @@ export function createSpfPolicy(call, {
 
   function onMedia(event) {
     if (event.state === 'speech_started') {
-      if (pending.size) flush();
+      clock.clearTimeout(captionTimer);
+      captionTimer = undefined;
       callerStream = event.offsetMs;
       lastActivity = event.offsetMs;
       clock.clearTimeout(transcriptTimer);
     }
     if (event.state === 'speech_ended' && lastActivity !== undefined) {
       callerStream = undefined;
-      if (pending.size) captionTimer = schedule(flush, fragmentQuietMs);
+      settleCaption();
       const started = lastActivity;
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
@@ -328,10 +365,7 @@ export function createSpfPolicy(call, {
       callerStream = undefined;
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
-      if (pending.size) {
-        clock.clearTimeout(captionTimer);
-        captionTimer = schedule(flush, fragmentQuietMs);
-      }
+      if (pending.size || projectAfterUtterance) settleCaption();
     }
   }
 
@@ -344,15 +378,12 @@ export function createSpfPolicy(call, {
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {
       pending.set(event.eventId, event);
-      clock.clearTimeout(captionTimer);
-      if (callerStream === undefined) captionTimer = schedule(flush, fragmentQuietMs);
+      checkImmediateDanger();
+      if (callerStream === undefined) settleCaption();
     }
     if (event.type === 'delegation') {
       delegates.set(event.requestId, event);
-      if (!pending.size) {
-        clock.clearTimeout(captionTimer);
-        captionTimer = schedule(flush, fragmentQuietMs);
-      }
+      if (!pending.size && callerStream === undefined) settleCaption();
     }
   }
 

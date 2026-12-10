@@ -1,6 +1,5 @@
 const SPEAKERS = new Set(['caller', 'assistant', 'operator', 'session']);
 const FIELD_NAME = /^[a-z][a-zA-Z0-9_-]{0,63}$/;
-const MAX_REFS = 16;
 
 function compareFragments(first, second) {
   if (first.streamId === second.streamId &&
@@ -63,7 +62,7 @@ export function createEvidenceLedger() {
   }
 
   function resolveEvidence(references) {
-    if (!Array.isArray(references) || !references.length || references.length > MAX_REFS) {
+    if (!Array.isArray(references) || !references.length || references.length > fragments.size) {
       return null;
     }
     const offsets = new Map();

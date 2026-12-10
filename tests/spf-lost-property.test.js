@@ -210,6 +210,21 @@ test('a negated attribution is not a theft assertion and a direct denial is acce
   assert.equal(decide(ledger).route, 'clarify-operator');
 });
 
+test('quoted, hypothetical and unrelated theft do not establish suspicion of theft', () => {
+  const ledger = setupLost();
+  const statements = [
+    'The announcement said, “Someone stole the backpack.”',
+    'If someone stole it, who do I talk to?',
+    'Someone stole his bag in the other carriage.',
+    'There was a theft at the station last year.',
+  ];
+  for (const [index, statement] of statements.entries()) {
+    caller(ledger, `mention-${index}`, statement, 100 + index);
+    assert.equal(apply(ledger, { field: 'theftConcern', value: 'yes', quote: statement }).ok, false);
+    assert.equal(decide(ledger).route, 'clarify-theft');
+  }
+});
+
 test('a caller can identify the line they travelled on with a friend', () => {
   const ledger = setupLost();
   noTheft(ledger);
