@@ -264,7 +264,8 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
 
       if (current.local && !current.local.startedAt) {
         const urgent = current.local.priority === 'urgent';
-        if (urgent || (!current.tracker.playing() && current.micStart === undefined &&
+        const held = current.local.deferDuringCallerTurn && current.routineSpeechHeld;
+        if (urgent || (!held && !current.tracker.playing() && current.micStart === undefined &&
             (current.providerClosed || current.providerClosing || current.interruption || now - current.lastRemoteSignal > 400))) {
           playLocal(current, current.local);
         }
@@ -274,6 +275,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
 
   function playLocal(current, item) {
     if (!('speechSynthesis' in globalThis)) {
+      current.speechIds.add(item.id);
       current.local = undefined;
       void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
       return;
@@ -283,6 +285,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     }
     const voice = speechSynthesis.getVoices().find((candidate) => candidate.localService && /^en[-_]/i.test(candidate.lang));
     if (!voice) {
+      current.speechIds.add(item.id);
       current.local = undefined;
       void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
       onError('The browser has no local English voice for approved guidance.');
@@ -296,7 +299,9 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     item.utterance = utterance;
     remoteAudio.muted = true;
     utterance.onstart = () => {
-      if (run === current && current.local === item) void playback(current, { id: item.id, state: 'started' });
+      if (run !== current || current.local !== item) return;
+      current.speechIds.add(item.id);
+      void playback(current, { id: item.id, state: 'started' });
     };
     utterance.onend = () => {
       if (run !== current || current.local !== item) return;
@@ -305,6 +310,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     };
     utterance.onerror = () => {
       if (run !== current || current.local !== item) return;
+      current.speechIds.add(item.id);
       current.local = undefined;
       void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
     };
@@ -335,6 +341,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
       return;
     }
     const current = {
+      speechIds: new Set(),
       attempt: token(), posts: Promise.resolve(), abort: new AbortController(), muted: false,
       lastMicSignal: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0,
     };
@@ -485,11 +492,12 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         }
       }
       const speech = snapshot.speech;
-      if (run.local?.id === speech?.id) return;
+      run.routineSpeechHeld = snapshot.routineSpeechHeld;
+      const holdingUnheard = run.routineSpeechHeld && run.local?.deferDuringCallerTurn &&
+        run.local.startedAt && !run.speechIds.has(run.local.id);
+      if (run.local?.id === speech?.id && !holdingUnheard) return;
       if (run.local) stopLocal(run);
-      if (speech?.id && !run.speechIds?.has(speech.id)) {
-        run.speechIds ??= new Set();
-        run.speechIds.add(speech.id);
+      if (speech?.id && !run.speechIds.has(speech.id)) {
         run.local = { ...speech };
       }
     },

@@ -84,6 +84,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let lease;
     let muted = false;
     let activeSpeech;
+    let routineSpeechHeld = false;
     let segment;
     let policy;
     let speechTimer;
@@ -131,6 +132,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         ? interruption.outputStart : undefined;
       return {
         ...base, handoff: callerHandoff, speech: activeSpeech,
+        routineSpeechHeld,
         freshProviderSpeech: freshStart !== undefined ? interruption.id : undefined,
         freshProviderStart: freshStart,
         failedProviderYield: interruption?.failed ? interruption.id : undefined,
@@ -170,11 +172,27 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       publish();
     }
 
-    function advanceSpeech() {
-      if (state !== 'active' || activeSpeech || !disclosureDone || queue.length === 0) return;
-      activeSpeech = queue.shift();
+    function resetSpeechTimer() {
+      clearTimeout(speechTimer);
+      if (activeSpeech.deferDuringCallerTurn && routineSpeechHeld && !playout.has(activeSpeech.id)) return;
       speechTimer = setTimeout(() => settleSpeech('stalled', 'playback_timeout'), Math.max(18_000, activeSpeech.text.length * 105));
       speechTimer.unref?.();
+    }
+
+    function deferRoutineSpeech(held) {
+      if (routineSpeechHeld === held) return;
+      routineSpeechHeld = held;
+      if (activeSpeech?.deferDuringCallerTurn && !playout.has(activeSpeech.id)) resetSpeechTimer();
+      publish();
+    }
+
+    function advanceSpeech() {
+      if (state !== 'active' || activeSpeech || !disclosureDone || queue.length === 0) return;
+      const next = routineSpeechHeld ? queue.findIndex(item => !item.deferDuringCallerTurn) : 0;
+      // Keep a pending routine item visible with the hold flag so it can resume
+      // without the browser interpreting it as a new speech item.
+      [activeSpeech] = queue.splice(Math.max(next, 0), 1);
+      resetSpeechTimer();
       publish();
     }
 
@@ -193,7 +211,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       publish();
     }
 
-    function speak({ id: itemId, text, priority = 'normal' }) {
+    function speak({ id: itemId, text, priority = 'normal', deferDuringCallerTurn = false }) {
       if (!isActive() || !speechId(itemId) || typeof text !== 'string' || !text.trim() || text.length > 1500) return false;
       if (speechIds.has(itemId)) {
         diagnostic('audio.speech_duplicate', { id: itemId, duplicate: true });
@@ -201,7 +219,12 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       speechIds.add(itemId);
       if (priority === 'urgent') cancelSpeech('urgent');
-      queue.push({ id: itemId, text, priority: priority === 'urgent' ? 'urgent' : 'normal' });
+      if (!deferDuringCallerTurn && routineSpeechHeld && activeSpeech?.deferDuringCallerTurn && !playout.has(activeSpeech.id)) {
+        queue.unshift(activeSpeech);
+        activeSpeech = undefined;
+        clearTimeout(speechTimer);
+      }
+      queue.push({ id: itemId, text, priority: priority === 'urgent' ? 'urgent' : 'normal', deferDuringCallerTurn });
       diagnostic('audio.speech_queued', { id: itemId });
       advanceSpeech();
       return true;
@@ -559,6 +582,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (disclosure && status === 'completed') disclosureDone = true;
       diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });
       if (!remote && status === 'started') {
+        if (!disclosure && activeSpeech.deferDuringCallerTurn && routineSpeechHeld) resetSpeechTimer();
         const text = disclosure
           ? 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?'
           : activeSpeech?.text;
@@ -571,7 +595,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     const scoped = {
-      id, snapshot, update, speak, cancelSpeech, closeProvider, end: finish, diagnostic,
+      id, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, closeProvider, end: finish, diagnostic,
       broadcast(name, role, payload) {
         if (!/^[a-z][a-z-]{0,49}$/.test(name) || !['operator', 'caller'].includes(role) || state === 'reset') return;
         sse.broadcast(id, name, (recipient) => recipient === role ? payload : null);

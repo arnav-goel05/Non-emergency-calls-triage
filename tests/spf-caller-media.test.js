@@ -103,6 +103,27 @@ function browser(t) {
   };
 }
 
+test('pending local guidance waits for settled captions and an audible item survives a short acknowledgement', async t => {
+  const state = browser(t);
+  await state.voice.start();
+  const speech = { id: 'lost-property:3:clarify-operator', text: 'Which MRT line were you on?', deferDuringCallerTurn: true };
+  state.voice.update({ state: 'active', speech, routineSpeechHeld: true });
+  state.tick(600, { microphone: 0.04 });
+  state.tick(680, { microphone: 0 });
+  await state.flush();
+  assert.equal(state.utterance, undefined);
+  assert.ok(state.posts.some(({ state }) => state === 'speech_ended'));
+  const corrected = { ...speech, id: 'lost-property:4:sbs-transit', text: 'You can use SBS Transit Lost & Found.' };
+  state.voice.update({ state: 'active', speech: corrected, routineSpeechHeld: false });
+  state.tick(40);
+  assert.equal(state.utterance.text, corrected.text);
+  state.voice.update({ state: 'active', speech: corrected, routineSpeechHeld: true });
+  state.tick(300, { microphone: 0.04 });
+  assert.equal(state.utterance.text, corrected.text);
+  await state.flush();
+  assert.deepEqual(state.posts.filter(({ id, state }) => id !== 'demo-disclosure' && state === 'started').map(({ id }) => id), [corrected.id]);
+});
+
 test('remote playback survives an ordinary pause and suppresses stale sound during a sustained interruption', async (t) => {
   const state = browser(t);
   await state.voice.start();

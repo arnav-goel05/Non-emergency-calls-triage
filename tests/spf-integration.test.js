@@ -187,6 +187,28 @@ test('SPF HTTP and SSE show an evidenced MRT correction, suppress stale routing 
   }
 });
 
+test('SPF keeps an unstarted routing question on hold until a caller correction settles', async t => {
+  const call = await scenario(t);
+  call.say('I lost my bag on an MRT train. I don’t think someone stole it.');
+  const question = await call.speech();
+  assert.match(question.text, /Which MRT line/);
+  assert.equal(question.deferDuringCallerTurn, true);
+  await call.media('speech_started');
+  call.fragment('Actually, it was the Downtown');
+  await call.media('speech_ended');
+  call.clock.tick(10);
+  call.fragment(' Line.');
+  assert.equal((await call.caller()).data.routineSpeechHeld, true);
+  assert.equal((await call.speech()).id, question.id);
+  call.clock.tick(31);
+  const snapshot = (await call.caller()).data;
+  assert.equal(snapshot.routineSpeechHeld, false);
+  assert.match(snapshot.speech.text, /SBS Transit Lost & Found/);
+  assert.equal((await call.state()).transcript.some(({ eventId }) => eventId === question.id), false);
+  await call.play(snapshot.speech.id);
+  assert.equal((await call.state()).outcome.route, 'sbs-transit');
+});
+
 test('SPF bank guidance completes once before draft review and correction', async t => {
   const call = await scenario(t);
   call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');

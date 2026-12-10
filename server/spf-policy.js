@@ -164,7 +164,7 @@ export function createSpfPolicy(call, {
     if (next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
-    call.speak(next);
+    call.speak({ ...next, deferDuringCallerTurn: true });
   }
 
   function project() {
@@ -337,6 +337,7 @@ export function createSpfPolicy(call, {
         projectAfterUtterance = false;
         project();
       }
+      call.deferRoutineSpeech?.(false);
     }
     respond();
   }
@@ -380,6 +381,7 @@ export function createSpfPolicy(call, {
       callerStream = event.offsetMs;
       excerptStarted ??= event.offsetMs;
       lastActivity = event.offsetMs;
+      call.deferRoutineSpeech?.(true);
       clock.clearTimeout(transcriptTimer);
     }
     if (event.state === 'speech_ended' && lastActivity !== undefined) {
@@ -397,6 +399,10 @@ export function createSpfPolicy(call, {
       lastActivity = undefined;
       clock.clearTimeout(transcriptTimer);
       if (pending.size || projectAfterUtterance) settleCaption();
+      else {
+        excerptStarted = undefined;
+        call.deferRoutineSpeech?.(false);
+      }
     }
   }
 
