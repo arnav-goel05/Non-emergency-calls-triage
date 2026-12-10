@@ -10,5 +10,6 @@
 - [ ] An explicit request for a person without a danger cue creates an ordinary request. An urgent update supersedes ordinary priority and preempts routine conversation or pending guidance.
 - [ ] **Answer call** appears with the reason, supporting caller excerpt and available details. The Caller view shows waiting until two-way browser audio is established. Both participants can speak without redialling.
 - [ ] After takeover, GPT-Live is disconnected from the audio and pre-handoff evidence remains on screen. Repeated answers, late media events and call reset cannot revive the AI or create a second handoff.
+- [ ] The caller hears one handoff notification and one playback source at a time. Existing diagnostics record any intentional cutoff and reason, browser audio connection, and GPT-Live closure in order. Stale AI audio cannot resume over the operator.
 - [ ] No-answer, media failure or caller disconnect produces the correct terminal state. An unanswered or failed urgent handoff delivers verified emergency guidance immediately if the caller is reachable.
 - [ ] Verify both priorities, urgent override, failed connection and actual two-way takeover in paired browsers. Check that no OpenAI audio processing continues after the operator connects.

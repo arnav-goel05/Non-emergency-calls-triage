@@ -7,6 +7,7 @@
 **Status:** ready-for-agent
 
 - [ ] Over healthy audio, wait 8 seconds after the initial prompt playback, speak one check, then wait 10 seconds after that check finishes. The waits are configurable and measured from playback. Caller speech cancels or restarts the timer.
+- [ ] A brief pause, delayed caption or in-progress prompt cannot start an extra check or cut off the current audio. Record timer start, cancellation and expiry in the existing session diagnostics without logging speech.
 - [ ] Check media health. A muted mic, transport loss, and missing transcript events remain distinct from confirmed silence. Continued silence with no danger cue ends as **No response · unresolved**.
 - [ ] When speech is unintelligible, ask once for a repeat. If the person is still trying to communicate and Atlas still cannot understand, request ordinary human assistance.
 - [ ] When the caller appears to be joking, ask whether help is needed. Close as **No assistance requested** only on explicit confirmation. Tone is insufficient to close or assign urgency.
