@@ -6,6 +6,7 @@
 
 **Status:** ready-for-agent
 
+- [ ] **Do this first:** Before implementing the Atlas UI or routing, run a minimal real gpt-live-1.1 browser WebRTC session with the intended OpenAI project and server sideband. Confirm session startup, one spoken caller input and audible assistant reply, both transcript event streams, and clean closure. Record the result with redacted diagnostics. Fix any access or connection failure before continuing.
 - [ ] Caller and AI + Dashboard retain the existing Atlas typography, palette and layout. The phone view supports call, mute, timer and hang-up. The dashboard uses the existing transcript panel.
 - [ ] Calling opens a full-duplex gpt-live-1.1 session over browser WebRTC, with credentials kept server-side. An audible disclosure identifies the AI, demo and provider processing.
 - [ ] Caller and AI speech show separately with approximate timestamps. Original fragments remain addressable and duplicate and delayed events are handled. Overlapping speech does not merge speakers.
