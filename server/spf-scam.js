@@ -26,7 +26,7 @@ const bankSources = Object.freeze([SCAM_SOURCES.response, SCAM_SOURCES.bank]);
 const reportSources = Object.freeze([SCAM_SOURCES.report, SCAM_SOURCES.reportDetails]);
 
 const normalise = text => text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
-const transfer = /\b(?:transferred|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money\b|(?:s?\$|sgd ?)\s*\d|\d[\d,.]* (?:singapore )?dollars?\b|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
+const transfer = /\b(?:transferred|i did transfer\b|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money\b|(?:s?\$|sgd ?)\s*\d|\d[\d,.]* (?:singapore )?dollars?\b|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
 const noTransfer = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:actually\s+|yet\s+)?(?:transfer(?:red)?|send|sent|pay|paid|lose|lost|make (?:a |the )?(?:transfer|payment))|no (?:money|payment|transfer)(?: was)? (?:sent|made|lost)|(?:transfer|payment) (?:did(?: not|n't) go through|failed))\b/;
 const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
 const compromised = /\b(?:account (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/;

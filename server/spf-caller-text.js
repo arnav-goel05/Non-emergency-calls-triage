@@ -1,8 +1,13 @@
 // Leave string offsets intact so validated text can still point to provider fragments.
-export function omitQuotedSpeech(text, { preserveSentenceBoundary = false } = {}) {
+const closingQuote = { '"': '"', '“': '”', "'": "'", '‘': '’' };
+
+export function omitQuotedSpeech(text, { preserveSentenceBoundary = false, speechIntroduction } = {}) {
   return text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)|(?<!\w)'[^\n]*?(?:'(?!\w)|$)|‘[^\n]*?(?:’(?!\w)|$)/g,
-    quote => {
-      const boundary = preserveSentenceBoundary && /([.!?…])["'”’]$/.exec(quote)?.[1];
+    (quote, start) => {
+      const closed = quote.length > 1 && quote.at(-1) === closingQuote[quote[0]];
+      if (!closed) return ' '.repeat(quote.length);
+      const punctuation = preserveSentenceBoundary ? /[.!?…]$/.exec(quote.slice(0, -1))?.[0] : undefined;
+      const boundary = punctuation ?? (speechIntroduction?.test(text.slice(0, start)) ? '.' : undefined);
       return boundary ? ' '.repeat(quote.length - 1) + boundary : ' '.repeat(quote.length);
     });
 }
@@ -11,7 +16,7 @@ const reportedExample = /\b(?:(?:the|a|this|that) (?:training (?:video|scenario|
 
 const reportedClaim = /\b(?:(?:the|a|this|that|my) (?:message|text(?: message)?|e-?mail|notification|letter|scammer|caller|sender) (?:says?|said|claims?|claimed|reads?|read|told (?:me|us))|(?:tell (?:them|him|her)|say) that)\b/i;
 const hypothetical = /^\s*(?:what )?if\b/i;
-const independentAssertion = /\b(?:but|however|actually)\s+(?=i\b|my\b)/i;
+const quotedClaimIntroduction = /\b(?:says?|said|claims?|claimed|reads?|read|shows?|showed|told (?:me|us))[: ,]*$/i;
 
 const reportedQuestion = /\b(?:ask(?:s|ed|ing)?|wonder(?:s|ed|ing)?)\s+(?:(?:me|us|him|her|them)\s+)?(?:if|whether)\b/i;
 
@@ -34,17 +39,18 @@ export function callerClauses(text) {
 }
 
 export function callerAssertions(text, { omitReportedClaims = false } = {}) {
-  const outsideQuotes = omitQuotedSpeech(text, { preserveSentenceBoundary: true });
+  const outsideQuotes = omitQuotedSpeech(text, {
+    preserveSentenceBoundary: true,
+    speechIntroduction: omitReportedClaims ? quotedClaimIntroduction : undefined,
+  });
   let start = 0;
   let visible = '';
   for (const clause of callerClauses(outsideQuotes)) {
     const at = reportedExample.test(clause.text) || omitReportedClaims && hypothetical.test(clause.text)
       ? 0 : omitReportedClaims ? clause.text.search(reportedClaim) : -1;
     if (at < 0) continue;
-    const tail = clause.text.slice(at);
-    const independent = omitReportedClaims && independentAssertion.exec(tail);
     const maskedStart = clause.start + at;
-    const maskedEnd = independent ? maskedStart + independent.index : clause.end;
+    const maskedEnd = clause.end;
     visible += outsideQuotes.slice(start, maskedStart) + ' '.repeat(maskedEnd - maskedStart);
     start = maskedEnd;
   }

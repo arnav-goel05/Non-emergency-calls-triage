@@ -21,8 +21,8 @@ const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
 const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|(?:just|only) (?:kidding|joking))\b/i;
 const retraction = /^(?:(?:i(?:'m| was| am) )?(?:just|only) (?:kidding|joking)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical))\b/i;
-const fictionalRetraction = /^(?:sorry[, ]+)?i(?:'m| am) (?:just |only )?(?:quoting|(?:reading|reciting) (?:from )?(?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))\b/i;
-const fictionalAttribution = /\b(?:the|a|this|that) (?:actor|character|movie|film|script|training video) (?:says?|said|reads?|read)\b/i;
+const fictionalRetraction = /^(?:sorry[, ]+)?(?:i(?:'m| am) (?:just |only )?(?:quoting|(?:reading|reciting) (?:from )?(?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))|(?:this|that|it) (?:is|was) (?:just |only )?from (?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))\b/i;
+const fictionalQuoteIntroduction = /\b(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor) (?:says?|said|reads?|read|shows?|showed)[: ,]*$/i;
 const reportedSpeech = /\b(?:quoted|quoting|pretend(?:ing)?|rehears(?:e|ing))\b/i;
 const fictionalFrame = /\b(?:(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor)|hypothetically|imagine if|suppose)\b/i;
 const returnToPresent = /^\s*(?:wait\b|in real life\b|i(?:'m| am) serious\b|this is real\b)/i;
@@ -40,14 +40,15 @@ function normalise(value) {
 
 function dangerAssertion(value) {
   // Keep corrections local and prefer the most recent grounded assertion.
+  const visible = omitQuotedSpeech(value, { preserveSentenceBoundary: true, speechIntroduction: fictionalQuoteIntroduction });
   const clauses = [];
   let start = 0;
   let transition = false;
-  for (const boundary of value.matchAll(/\b(?:but|however|actually)\b|[.!?;\n…]+|,(?=\s*(?:my|our|the|he|she|they|someone|somebody|i|we)\b)/gi)) {
+  for (const boundary of visible.matchAll(/\b(?:but|however|actually)\b|[.!?;\n…]+|,(?=\s*(?:my|our|the|he|she|they|someone|somebody|i|we)\b)/gi)) {
     const after = boundary.index + boundary[0].length;
     const end = /^[.!?;]/.test(boundary[0]) ? after : boundary.index;
     const clause = { start, end, transition };
-    if (boundary[0] === ',' && !retraction.test(normalise(value.slice(start, end)))) continue;
+    if (boundary[0] === ',' && !retraction.test(normalise(visible.slice(start, end)))) continue;
     clauses.push(clause);
     start = after;
     transition = /^[a-z]/i.test(boundary[0]);
@@ -56,7 +57,7 @@ function dangerAssertion(value) {
   let fictional = false;
   let assertion = null;
   for (const clause of clauses) {
-    const original = value.slice(clause.start, clause.end);
+    const original = visible.slice(clause.start, clause.end);
     const text = normalise(original);
     if (clause.transition || returnToPresent.test(text)) fictional = false;
     if (retraction.test(text)) {
@@ -68,9 +69,12 @@ function dangerAssertion(value) {
       fictional = true;
       continue;
     }
-    if (fictionalAttribution.test(text)) continue;
     if (fictionalFrame.test(text)) {
-      fictional = true;
+      // A boundary inserted at the closing quotation mark limits this attribution.
+      const boundary = /[.!?…]+$/.exec(original)?.[0];
+      const quoted = boundary && !value.endsWith(boundary, clause.end) &&
+        fictionalQuoteIntroduction.test(original.slice(0, -boundary.length));
+      if (!quoted) fictional = true;
       continue;
     }
     if (fictional || nonLiteral.test(text) || reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text) || text.endsWith('?')) continue;
@@ -98,7 +102,7 @@ function dangerAssertion(value) {
 export function findImmediateDangerClause(value) {
   // Live captions are deltas. A sentence boundary is needed before an
   // irreversible handoff, even when the caller continues the same turn.
-  const assertion = dangerAssertion(omitQuotedSpeech(value, { preserveSentenceBoundary: true }));
+  const assertion = dangerAssertion(value);
   return assertion?.level === 'urgent' && assertion.bounded && assertion.explicit
     ? { start: assertion.start, end: assertion.end }
     : null;
@@ -253,11 +257,10 @@ export function createSpfHandoff(call, {
     const prior = lastFragment;
     if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
-    const priorText = nearby ? omitQuotedSpeech(prior.text) : '';
-    const combined = nearby ? omitQuotedSpeech(prior.text + ' ' + fragment.text, { preserveSentenceBoundary: true }) : outsideQuotes;
-    const joined = normalise(combined);
-    const ownDanger = dangerAssertion(nearby && !dangerAssertion(priorText) ? combined : outsideQuotes)?.level;
-    const joinedDanger = ownDanger && nearby && !dangerAssertion(outsideQuotes) ? ownDanger : null;
+    const combined = nearby ? prior.text + ' ' + fragment.text : fragment.text;
+    const joined = nearby ? normalise(omitQuotedSpeech(combined, { preserveSentenceBoundary: true })) : text;
+    const ownDanger = dangerAssertion(nearby && !dangerAssertion(prior.text) ? combined : fragment.text)?.level;
+    const joinedDanger = ownDanger && nearby && !dangerAssertion(fragment.text) ? ownDanger : null;
     const currentIds = fragment.evidenceIds ?? [fragment.eventId];
     const joinedIds = [...(prior?.evidenceIds ?? [prior?.eventId]), ...currentIds];
     const ids = joinedDanger ? joinedIds : currentIds;

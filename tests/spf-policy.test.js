@@ -282,11 +282,15 @@ test('already-captioned retractions and fictional narration do not trigger a dan
     'He has a knife. Just kidding.',
     'He is attacking me. Actually, he isn’t attacking me.',
     'I am watching a movie. He is kicking my door right now.',
+    'The training video says this is a fictional exercise. My neighbour is attacking me.',
+    'The training video says my neighbour has a gun. He is attacking me.',
+    'My neighbour is attacking me. That was from a movie script.',
   ]) {
     const run = fixture();
     run.fragment(text);
+    assert.equal(run.state.handoff, undefined, text);
     run.advance(850);
-    assert.equal(run.state.handoff, undefined);
+    assert.equal(run.state.handoff, undefined, text);
   }
 });
 
@@ -339,6 +343,7 @@ test('assertions after raw caption boundaries retain precise transfer evidence',
     ['I think I have been scammed...I transferred $480 ten minutes ago.', '$480', 'ten minutes ago'],
     ['I think I have been scammed… I transferred $480.25 around 9:30 a.m.', '$480.25', 'around 9:30 a.m'],
     ['I think I have been scammed. The example said “I transferred $500 yesterday.”I transferred $480 ten minutes ago.', '$480', 'ten minutes ago'],
+    ['I think I was scammed. The example said “I transferred $500 yesterday” but I did transfer $480 ten minutes ago.', '$480', 'ten minutes ago'],
     ['I was scammed. I sent them four hundred and eighty dollars ten minutes ago.', 'four hundred and eighty dollars', 'ten minutes ago'],
   ]) {
     const run = fixture();
@@ -349,7 +354,7 @@ test('assertions after raw caption boundaries retain precise transfer evidence',
     assert.equal(details['Money transfer'].value, 'Transferred', sentence);
     assert.equal(details['Transfer amount'].value, amount, sentence);
     assert.equal(details['Transfer timing'].value, timing, sentence);
-    for (const span of details['Money transfer'].evidence) assert.match(span.text, /^I (?:sent|transferred) /);
+    for (const span of details['Money transfer'].evidence) assert.match(span.text, /^(?:but )?I (?:sent|transferred|did transfer) /);
     for (const detail of Object.values(details)) {
       assert.equal(detail.evidence[0].eventId, id);
       for (const { start, end, text } of detail.evidence) assert.equal(sentence.slice(start, end), text);
@@ -428,6 +433,7 @@ test('reported and hypothetical loss claims leave the scam question open until a
   for (const text of [
     'I think I was scammed. The message says I transferred $500 ten minutes ago.',
     'I think I was scammed. If the scammer asks, say I transferred $500 ten minutes ago.',
+    'The scammer says that I doubted him but I transferred $500 ten minutes ago according to him.',
   ]) {
     const run = fixture();
     run.fragment(text);
@@ -445,7 +451,13 @@ test('reported and hypothetical loss claims leave the scam question open until a
 });
 
 test('a gun pointed at the caller triggers urgent handoff while a same-caption script correction clears danger', () => {
-  for (const prefix of ['', 'Just kidding. ', 'The actor said, “My neighbour has a gun.” ']) {
+  for (const prefix of [
+    '',
+    'Just kidding. ',
+    'The actor said, “My neighbour has a gun.” ',
+    'The training video says “My neighbour has a gun”. ',
+    'The training video says “My neighbour has a gun” ',
+  ]) {
     const run = fixture();
     run.media('speech_started');
     const eventId = run.fragment(prefix + 'My neighbour is pointing a gun at me.');
