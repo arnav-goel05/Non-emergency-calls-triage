@@ -6,7 +6,7 @@ Run `npm ci`, set `OPENAI_API_KEY` in the ignored `.env.local` with access to `g
 
 WebRTC carries audio between the caller and OpenAI. The server connects to GPT-Live for transcript events with session storage disabled. The app keeps call transcripts in memory. Its SQLite diagnostics record identifiers, statuses and timings; the session's operator token is required to read them at `/api/spf/sessions/<sessionId>/diagnostics`. The initial disclosure is a bundled synthetic audio clip, and approved application prompts use the browser's local English voice.
 
-Run `node --test tests/spf-live.test.js` for scripted provider, playback, reset and role checks.
+Use the [SPF rehearsal guide](docs/spf-rehearsal.md) to launch a fictional scenario, set up the paired views and record live outcomes. Run `node --test tests/spf-*.test.js` for scripted provider and application checks.
 
 ## Gemini emergency intake demo
 
