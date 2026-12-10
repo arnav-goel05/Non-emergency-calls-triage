@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { findImmediateDangerClause } from '../server/spf-handoff.js';
 import { createSpfPolicy } from '../server/spf-policy.js';
 
 function fixture() {
@@ -451,16 +452,21 @@ test('reported and hypothetical loss claims leave the scam question open until a
 });
 
 test('a gun pointed at the caller triggers urgent handoff while a same-caption script correction clears danger', () => {
+  const threat = 'My neighbour is pointing a gun at me.';
   for (const prefix of [
     '',
     'Just kidding. ',
     'The actor said, “My neighbour has a gun.” ',
     'The training video says “My neighbour has a gun”. ',
     'The training video says “My neighbour has a gun” ',
+    'The training video says that “My neighbour has a gun.” ',
+    'The training video says, quote, “My neighbour has a gun.” ',
   ]) {
     const run = fixture();
     run.media('speech_started');
-    const eventId = run.fragment(prefix + 'My neighbour is pointing a gun at me.');
+    const text = prefix + threat;
+    assert.deepEqual(findImmediateDangerClause(text), { start: prefix.length, end: text.length }, text);
+    const eventId = run.fragment(text);
     assert.equal(run.state.handoff?.priority, 'urgent');
     assert.deepEqual(run.state.handoff.evidenceIds, [eventId]);
     assert.deepEqual(run.speech.map(({ id }) => id), ['handoff-notice']);
