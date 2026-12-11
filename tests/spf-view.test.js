@@ -41,6 +41,7 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     sessionStorage: { getItem: () => JSON.stringify({ id, operatorToken: 'b'.repeat(64), callerToken: 'c'.repeat(64) }) },
     addEventListener: browser.addEventListener.bind(browser),
     EventSource: Stream,
+    ResizeObserver: class { observe() {} },
   };
   for (const [name, value] of Object.entries(bindings)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -52,6 +53,7 @@ test('built-in view controls preserve live handoff audio and allow switching bef
   }
   t.mock.method(globalThis, 'setInterval', () => {});
   t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/basemap')) return { ok: true, json: async () => ({ key: 'test-browser-basemap-key' }) };
     if (url.endsWith('/handoff/answer')) {
       answerRequested = true;
       return new Promise((resolve, reject) => { rejectAnswer = reject; });

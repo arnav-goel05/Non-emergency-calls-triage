@@ -74,6 +74,7 @@ export function loadEnv({
       : path.resolve(cwd, 'atlas.db'),
     spfSilenceFirstMs: duration(effective.ATLAS_SPF_SILENCE_FIRST_MS),
     spfSilenceSecondMs: duration(effective.ATLAS_SPF_SILENCE_SECOND_MS),
+    cartoBasemapKey: effective.CARTO_BASEMAP_KEY || '',
     openaiApiKey: effective.OPENAI_API_KEY || '',
     geminiApiKey: effective.GEMINI_API_KEY || '',
     hasGeminiApiKey: Boolean(effective.GEMINI_API_KEY),

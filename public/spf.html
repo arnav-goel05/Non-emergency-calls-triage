@@ -13,9 +13,12 @@
 </head>
 <body class="spf">
   <header class="studio">
-    <div class="brand"><svg aria-hidden="true" width="24" height="26" viewBox="0 0 24 26" fill="none"><path d="M2 24 11 2h3l8 22M7 15h10M19 5h4" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>Atlas</div>
+    <div class="brand spf-brand">
+      <span>Non-Emergency Handling</span>
+      <time class="spf-header-timer" id="header-timer" aria-label="Elapsed call time" datetime="PT0S">00:00</time>
+    </div>
     <nav class="views" id="views" aria-label="View" hidden>
-      <button type="button" id="operator-view">AI + Dashboard</button>
+      <button type="button" id="operator-view">Operator</button>
       <button type="button" id="caller-view">Caller</button>
     </nav>
     <div class="studio-tools" id="studio-tools">
@@ -31,23 +34,34 @@
       <p>Open a simulated SPF non-emergency call using fictional details.</p>
       <button class="primary" id="start" type="button">Start demo session</button>
     </section>
-    <article class="operator" id="operator" aria-labelledby="case-heading" hidden>
-      <header class="case-title">
-        <div>
-          <div class="case-title-line"><h1 id="case-heading">SPF non-emergency intake</h1><span class="case-elapsed"><time id="case-timer" aria-label="Elapsed call time" datetime="PT0S">00:00</time></span></div>
-          <span class="case-number" id="case-number"></span>
-        </div>
-        <div class="case-actions spf-case-actions">
-          <button class="secondary" id="scenario-cues" type="button" aria-haspopup="dialog" hidden>Presenter cues</button>
-          <button class="secondary" id="reset" type="button">Reset session</button>
-        </div>
-      </header>
+    <article class="operator" id="operator" aria-label="SPF non-emergency intake" hidden>
       <div class="case-grid spf-grid">
-        <section class="panel spf-overview" aria-labelledby="overview-heading">
-          <header class="panel-heading"><h2 id="overview-heading">Call overview</h2></header>
-          <dl class="report-fields" id="overview"></dl>
+        <section class="panel spf-map" aria-label="Singapore map">
+          <div class="spf-map-tiles" id="spf-map-tiles" role="group" tabindex="0"
+            aria-label="Map. Use arrow keys to pan and plus or minus to zoom."></div>
+          <p class="spf-map-status" id="spf-map-status" role="status">Loading basemap…</p>
+          <div class="spf-map-zoom" id="spf-map-zoom" role="group" aria-label="Map zoom" hidden>
+            <button type="button" class="secondary" id="spf-map-in" aria-label="Zoom in">+</button>
+            <button type="button" class="secondary" id="spf-map-out" aria-label="Zoom out">−</button>
+          </div>
+          <p class="spf-map-credit" id="spf-map-carto-credit" hidden>
+            © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors,
+            © <a href="https://carto.com/attribution/" target="_blank" rel="noopener noreferrer">CARTO</a>
+          </p>
+          <p class="spf-map-credit" id="spf-map-onemap-credit" hidden>
+            <img width="16" height="16" alt="">
+            <a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener noreferrer">OneMap</a> © contributors |
+            <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener noreferrer">Singapore Land Authority</a>
+          </p>
         </section>
         <aside class="incident-column" aria-label="Intake details">
+          <section class="panel spf-overview" aria-labelledby="overview-heading">
+            <header class="spf-overview-heading">
+              <h2 id="overview-heading">Call overview</h2>
+              <button class="secondary" id="scenario-cues" type="button" aria-haspopup="dialog" hidden>Presenter cues</button>
+            </header>
+            <dl class="report-fields" id="overview"></dl>
+          </section>
           <section class="panel" aria-labelledby="handoff-heading">
             <h2 id="handoff-heading">Human handoff</h2>
             <p id="handoff-status">No handoff requested.</p>
@@ -76,7 +90,7 @@
       <section class="panel phone-card" aria-labelledby="call-title">
         <div class="phone-contact">
           <div class="phone-duration"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 3h3l1.4 4.6-2.1 1.8a14 14 0 0 0 5.1 5.1l1.8-2.1L21 13.8v3a3 3 0 0 1-3.4 3C10.5 19 5 13.5 4.2 6.4A3 3 0 0 1 7.2 3Z"/></svg><time id="caller-timer" aria-label="Elapsed call time" datetime="PT0S">00:00</time></div>
-          <h1 id="call-title" tabindex="-1">SPF non-emergency</h1>
+          <h1 id="call-title" tabindex="-1">SPF</h1>
           <p id="call-status" role="status"></p>
           <p id="caller-dispatch" class="caller-dispatch" role="status" hidden></p>
         </div>
@@ -98,10 +112,12 @@
     </article>
 
     <dialog class="spf-scenario-dialog" id="scenario-menu" aria-labelledby="scenario-menu-title">
-      <h2 id="scenario-menu-title">Scenarios</h2>
+      <header class="spf-scenario-dialog-heading">
+        <h2 id="scenario-menu-title">Scenarios</h2>
+        <form method="dialog"><button class="secondary spf-scenario-close" type="submit" aria-label="Close scenarios">×</button></form>
+      </header>
       <p>Choose a fictional call to start a fresh session.</p>
       <div class="spf-scenario-options" id="scenario-options"></div>
-      <form method="dialog"><button class="secondary" type="submit">Close</button></form>
     </dialog>
     <dialog class="spf-scenario-dialog" id="scenario-cue-dialog" aria-label="Presenter cues">
       <div class="spf-cues" id="scenario-cue-content"></div>

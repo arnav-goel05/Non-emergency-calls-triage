@@ -9,6 +9,9 @@
 .spf-scenario-dialog h2, .spf-presenter-page h2 { line-height: 1.2; }
 .spf-scenario-dialog > p { margin-top: 8px; color: var(--ink-muted); }
 .spf-scenario-dialog form { margin-top: 16px; }
+.spf-scenario-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.spf-scenario-dialog-heading form { margin: 0; }
+.spf-scenario-close { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; font-size: 26px; line-height: 1; }
 .spf-scenario-options { display: grid; gap: 8px; margin-top: 14px; }
 .spf-scenario-options button { min-height: 44px; text-align: start; white-space: normal; }
 .spf-cues { line-height: 1.45; }

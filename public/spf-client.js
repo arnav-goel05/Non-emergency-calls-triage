@@ -2,6 +2,7 @@ import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
 import { createSpfScenarios } from './spf-scenarios.js';
+import { createSpfMap } from './spf-map.js';
 
 const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
@@ -22,6 +23,9 @@ let retainedDashboard;
 let localStatus = '';
 let sessionChanging = false;
 let operatorAnswering = false;
+const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'), {
+  headers: { Authorization: 'Bearer ' + credentials.operatorToken },
+}));
 const scenarios = sharedCaller ? null : createSpfScenarios({
   launch: (scenario) => changeSession(async () => {
     if (credentials) await resetSession();
@@ -133,9 +137,11 @@ function renderTimer() {
   const offset = snapshot?.startedAt === null || !snapshot?.startedAt
     ? 0
     : Math.max(0, (snapshot.endedAt ?? clock.now() ?? snapshot.startedAt) - snapshot.startedAt);
-  for (const id of ['case-timer', 'caller-timer']) {
-    element(id).textContent = formatTime(offset);
-    element(id).dateTime = `PT${Math.floor(offset / 1000)}S`;
+  const display = formatTime(offset);
+  for (const id of ['header-timer', 'caller-timer']) {
+    const timer = element(id);
+    timer.textContent = display;
+    timer.dateTime = `PT${Math.floor(offset / 1000)}S`;
   }
 }
 
@@ -158,7 +164,6 @@ function renderOverview(data) {
     row.append(textNode('dt', name), textNode('dd', value));
     return row;
   }));
-  element('case-number').textContent = 'Demo session ' + data.id.slice(0, 8).toUpperCase();
 }
 
 function renderResults(id, emptyId, records) {
@@ -294,7 +299,8 @@ function render() {
   element('operator').hidden = !operatorView || !hasSession;
   element('caller').hidden = operatorView;
   element('views').hidden = sharedCaller || !hasSession;
-  for (const id of ['start', 'reset', 'copy']) {
+  element('header-timer').hidden = !operatorView;
+  for (const id of ['start', 'copy']) {
     element(id).disabled = sessionChanging;
   }
   element('operator-view').disabled = sessionChanging || !operatorView && handoffLocksView();
@@ -303,6 +309,7 @@ function render() {
   element('copy').hidden = sharedCaller || !hasSession;
   element('operator-view').setAttribute('aria-pressed', String(operatorView));
   element('caller-view').setAttribute('aria-pressed', String(!operatorView));
+  if (operatorView && hasSession) map?.show();
   renderStatus();
   renderTimer();
 }
@@ -447,9 +454,6 @@ async function resetSession() {
 
 element('start').addEventListener('click', () => {
   void changeSession(startSession).catch((error) => errorText(error.message));
-});
-element('reset').addEventListener('click', () => {
-  void changeSession(resetSession).catch((error) => errorText(error.message));
 });
 element('copy').addEventListener('click', async () => {
   if (!credentials) return;

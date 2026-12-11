@@ -75,6 +75,7 @@ test('SPF provider events, playback lifecycle, role-scoped views, cancellation, 
   const observations = [];
   const app = createAtlasServer({
     dbPath: join(temp, 'atlas.db'),
+    cartoBasemapKey: 'test-browser-basemap-key',
     spfProvider: provider,
     spfPolicy(call) {
       return {
@@ -95,7 +96,7 @@ test('SPF provider events, playback lifecycle, role-scoped views, cancellation, 
   let callerEvents;
   try {
     const { url } = await app.listen(0);
-    assert.match(await (await fetch(url)).text(), /AI \+ Dashboard/);
+    assert.match(await (await fetch(url)).text(), /id="operator-view">Operator<\/button>/);
     assert.match(await (await fetch(url + '/spf/caller')).text(), /SPF non-emergency/);
     assert.match(await (await fetch(url + '/gemini')).text(), /Police dispatch/);
     const created = await api(url + '/api/spf/sessions', null, {});
@@ -106,6 +107,10 @@ test('SPF provider events, playback lifecycle, role-scoped views, cancellation, 
     assert.equal((await api(base, other.data.operatorToken)).status, 401);
     assert.equal((await api(base + '/offer', operatorToken, initialOffer)).status, 403);
     assert.equal((await api(base + '/diagnostics', callerToken)).status, 403);
+    assert.equal((await api(base + '/basemap', callerToken)).status, 403);
+    assert.deepEqual(await api(base + '/basemap', operatorToken), {
+      status: 200, data: { key: 'test-browser-basemap-key' },
+    });
     assert.equal((await api(base + '/reset', callerToken, {})).status, 403);
 
     [operatorEvents, callerEvents] = await Promise.all([

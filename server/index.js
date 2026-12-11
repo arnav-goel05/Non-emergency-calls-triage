@@ -38,7 +38,7 @@ const CSP_HEADER = [
   "worker-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
-  "img-src 'self' data: blob: https://www.onemap.gov.sg",
+  "img-src 'self' data: blob: https://www.onemap.gov.sg https://basemaps.cartocdn.com",
   "connect-src 'self' ws: wss:",
   "media-src 'self' blob:",
   "base-uri 'self'",
@@ -241,8 +241,12 @@ export function createAtlasServer(options = {}) {
           sse.subscribe({ sessionId: id, role, req, res, initialSnapshot: session.snapshot(role) });
           return;
         }
-        if ((route === 'reset' || route === 'diagnostics') && role !== 'operator') {
+        if (['reset', 'diagnostics', 'basemap'].includes(route) && role !== 'operator') {
           sendJson(res, 403, { error: 'Operator authorization required.' });
+          return;
+        }
+        if (route === 'basemap' && method === 'GET') {
+          sendJson(res, 200, { key: (options.cartoBasemapKey ?? config.cartoBasemapKey) || null });
           return;
         }
         if (route === 'diagnostics' && method === 'GET') {

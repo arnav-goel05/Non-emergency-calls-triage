@@ -5,7 +5,7 @@ Use fictional details throughout. All calls, handoffs and actions in this walkth
 ## Set up two Chrome views
 
 1. From the repository root, run `npm ci` with Node.js 22.13 or later. Set `OPENAI_API_KEY` in the ignored `.env.local` using a project with access to `gpt-live-1.1`. Run `npm run dev`.
-2. Open [AI + Dashboard](http://127.0.0.1:8787/) in Chrome. In **Scenarios**, choose the rehearsal. Each choice resets the previous session and prepares a fresh one.
+2. Open [Operator](http://127.0.0.1:8787/) in Chrome. In **Scenarios**, choose the rehearsal. Each choice resets the previous session and prepares a fresh one.
 3. Select **Copy caller link** and open the new link in a second Chrome window. Keep both views visible. For a narrow layout check, give the Caller window a portrait viewport around 360 × 780 CSS pixels. On that view, verify that the phone header, call status, mute and end-call controls are visible or reachable by scrolling.
 4. Open **Presenter cues** in the dashboard or use the [separate cue page](http://127.0.0.1:8787/spf-presenter.html) for the caller actor. The dashboard can open the selected script in a separate tab. The in-app **Caller** view also has cues when opened in the dashboard's own tab. A copied Caller link has only access to the call. The cues are browser content and Atlas learns the details through spoken input.
 5. The caller uses **Start call**, grants microphone access, and waits for the audible disclosure before speaking. A second person stays at the dashboard and grants microphone access when answering. Use headphones or separate rooms where possible so the other view's audio does not feed back into either microphone. Both live views must be able to reach the same origin in a secure context such as localhost.
@@ -27,7 +27,7 @@ In at least one routine call, leave a short thinking pause and make a brief ackn
 
 ## Record outcomes and timing
 
-Use the operator diagnostics before resetting the session. From Chrome DevTools in the AI + Dashboard tab, the following fetch displays only the diagnostic events.
+Use the operator diagnostics before resetting the session. From Chrome DevTools in the Operator tab, the following fetch displays only the diagnostic events.
 
 ```js
 const { id, operatorToken } = JSON.parse(sessionStorage.getItem('atlas-spf-session'));

@@ -2,11 +2,13 @@
 
 ## SPF non-emergency intake on GPT-Live
 
-Run `npm ci`, set `OPENAI_API_KEY` in the ignored `.env.local` with access to `gpt-live-1.1`, and start the server with `npm run dev`. Open [Atlas](http://127.0.0.1:8787/) in Chrome, start a demo session, and open **Caller** or copy its link to a second window. Click **Start call**, grant microphone access, and use fictional details after the spoken disclosure. The **AI + Dashboard** view displays speaker-separated excerpts during the call and keeps them available for review until reset or restart.
+Run `npm ci`, set `OPENAI_API_KEY` in the ignored `.env.local` with access to `gpt-live-1.1`, and start the server with `npm run dev`. Open [Atlas](http://127.0.0.1:8787/) in Chrome, start a demo session, and open **Caller** or copy its link to a second window. Click **Start call**, grant microphone access, and use fictional details after the spoken disclosure. The **Operator** view displays speaker-separated excerpts during the call and keeps them available for review until reset or restart.
 
 WebRTC carries audio between the caller and OpenAI. The server connects to GPT-Live for transcript events with session storage disabled. The app keeps call transcripts in memory. Its SQLite diagnostics record identifiers, statuses and timings; the session's operator token is required to read them at `/api/spf/sessions/<sessionId>/diagnostics`. The initial disclosure is a bundled synthetic audio clip, and approved application prompts use the browser's local English voice.
 
 Use the [SPF rehearsal guide](docs/spf-rehearsal.md) to launch a fictional scenario, set up the paired views and record live outcomes. Run `node --test tests/spf-*.test.js` for scripted provider and application checks.
+
+The dashboard shows a Singapore basemap for orientation. Set `CARTO_BASEMAP_KEY` in `.env.local` and restart Atlas to use labeled Voyager. Use a [CARTO Basemaps key](https://carto.com/basemaps/apikey) restricted to the dashboard's host because the operator's browser sends it directly to CARTO. Atlas shows OneMap GreyLite when the key is absent.
 
 ## Gemini emergency intake demo
 
