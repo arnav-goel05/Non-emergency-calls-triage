@@ -141,10 +141,12 @@ export const scenarioScripts = {
     ],
   },
   'mrt-line-interruption': {
+    preload: [clip('mrt-line-interruption', 'correct-line')],
     steps: [
       { expect: 'the opening disclosure', run: caller('mrt-line-interruption', 'open') },
       {
         expect: 'Atlas to start an audible reply about the MRT line',
+        live: true,
         until: ({ output }) => output.some(item => mrtReply.test(item.id) && item.state === 'playing'),
         run: caller('mrt-line-interruption', 'correct-line'),
       },

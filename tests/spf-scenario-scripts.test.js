@@ -80,8 +80,10 @@ test('unclear speech requires the spoken repeat and the ordinary handoff from th
   }), true);
 });
 
-test('MRT correction requires an in-progress relevant reply and waits for the current SBS Transit delivery', () => {
-  const [, interrupt, guidance] = scenarioScripts['mrt-line-interruption'].steps;
+test('MRT correction requires an in-progress relevant reply and waits for the current SBS Transit delivery', async () => {
+  const { steps: [, interrupt, guidance], preload } = scenarioScripts['mrt-line-interruption'];
+  assert.equal(interrupt.live, true);
+  await interrupt.run({ speak: async url => assert.deepEqual(preload, [url]) });
   const initial = 'lost-property:3:smrt';
   const corrected = 'lost-property:4:sbs-transit';
   const nextStep = speechId => ({
