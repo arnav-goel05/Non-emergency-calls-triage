@@ -113,7 +113,7 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
   const adjunct = [...raw.slice(0, mention.index).matchAll(credentialAdjunct)].find(match =>
     credentialObjectLead.test(raw.slice(match.index + match[0].length, mention.index).trimStart()));
   const safeEnd = Math.min(coordination?.index ?? Infinity, adjunct?.index ?? Infinity);
-  const safeBefore = Number.isFinite(safeEnd) ? [{ text: text.slice(0, safeEnd), start, sharedSubject }] : [];
+  const safeClauses = Number.isFinite(safeEnd) ? [{ text: text.slice(0, safeEnd), start, sharedSubject }] : [];
   const disclosure = disclosedCredential.exec(text);
   const subjectContinues = sharedSubject || disclosure &&
     payer.test(text.slice(0, disclosure.index).trimStart().toLowerCase().replace(/\s+/g, ' '));
@@ -121,12 +121,16 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
   for (const separator of text.slice(suffixStart).matchAll(/\b(?:and|then|so|but)\s+/gi)) {
     const after = suffixStart + separator.index + separator[0].length;
     const tail = text.slice(after);
-    if (explicitCaller.test(tail)) return [...safeBefore, ...credentialFreeClauses(tail, raw.slice(after), start + after)];
+    if (explicitCaller.test(tail)) return [...safeClauses, ...credentialFreeClauses(tail, raw.slice(after), start + after)];
     if (subjectContinues && transfer.exec(normalise(tail))?.index === 0) {
-      return [...safeBefore, ...credentialFreeClauses(tail, raw.slice(after), start + after, true)];
+      return [...safeClauses, ...credentialFreeClauses(tail, raw.slice(after), start + after, true)];
     }
+    // Recover only the complete report, leaving the surrounding credential
+    // disclosure and unrelated mentions outside its evidence scope.
+    const report = postCredentialContactReport.exec(tail);
+    if (report) safeClauses.push({ text: report[0], start: start + after, sharedSubject: false });
   }
-  return safeBefore;
+  return safeClauses;
 }
 
 // Keep the evidence for a transfer inside its own assertion. A coordinated
@@ -181,6 +185,11 @@ const methodCue = /\b(?:(?:by|using|via|through|with|in)(?: (?:my|a|the))? (payn
 const currencyCue = /\b(?:sgd|singapore dollars?|usd|(?:us|american) dollars?|aud|australian dollars?)\b|(?:us|s|a)\$(?=\s*\d)/gi;
 const contactCue = /\b(whatsapp|telegram|sms|text message|email|phone call|instagram|facebook|messenger|wechat)\b/gi;
 const identityCue = /\b(?:(?:claimed|pretended|said) to be|(?:claimed|said) (?:they|he|she) (?:was|were)) (?:from )?(my bank|the bank|a bank|bank staff|bank officer|dbs|posb|ocbc|uob|the police|police|spf|singapore police force|the government|a government official|a delivery company|singpost|a friend|a family member)\b/gi;
+const directContact = String.raw`(?:contacted|messaged|called|reached) (?:me|us)\b(?: (?:on|via|by|through) ${contactCue.source})?`;
+const postCredentialContactReport = new RegExp(
+  String.raw`^(?:someone|they|he|she|the (?:scammer|person))\s+(?:on ${contactCue.source}\s+)?` +
+    String.raw`(?:${identityCue.source}|${directContact})(?=\s*$|,?\s+(?:and|then|so|but)\s+)`, 'i',
+);
 const recordsCue = /\b(?:i (?:still )?have|i (?:kept|saved|took)|i(?:'ve| have) (?:saved|kept|got)) (?:the |a |my |some )?(?:transaction |payment |chat |bank )?(screenshot(?:s)?|messages|records|receipt(?:s)?|chat log(?:s)?)\b/gi;
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const exposureConflict = /\bor\b|\b(?:unsure|not sure|don['’]t know|cannot remember)\b/i;

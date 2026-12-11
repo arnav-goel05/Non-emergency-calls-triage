@@ -177,6 +177,58 @@ test('credential usage leaves the independently reported transfer in the draft',
   }
 });
 
+test('a coordinated contact report after a credential keeps its own exact evidence', () => {
+  const { ledger, scam, receive } = scenario();
+  const text = 'I transferred S$480 through PayNow ten minutes ago using my OTP 987654, and Someone on WhatsApp claimed to be from my bank, and I still have the transaction screenshot.';
+  receive(text, 100);
+
+  for (const [field, expected] of [
+    [SCAM_FIELDS.transferAmount, 'S$480'],
+    [SCAM_FIELDS.transferMethod, 'PayNow'],
+    [SCAM_FIELDS.transferTiming, 'ten minutes ago'],
+    [SCAM_FIELDS.contactChannel, 'WhatsApp'],
+    [SCAM_FIELDS.claimedIdentity, 'my bank'],
+    [SCAM_FIELDS.records, 'screenshot'],
+  ]) {
+    const [span] = ledger.get(field)?.evidence ?? [];
+    assert.equal(span?.text, expected);
+    assert.equal(text.slice(span.start, span.end), expected);
+  }
+
+  const bank = scam.decision();
+  assert.ok(scam.playback({ id: bank.id, state: 'completed', offsetMs: 200 }));
+  receive('Can you help me prepare a police report summary?', 300);
+  const review = scam.decision();
+  assert.match(review.text, /S\$480 ten minutes ago via PayNow/);
+  assert.match(review.text, /contacted you via WhatsApp.*claimed identity was your bank.*supporting records/);
+  assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, bank, review, scam.snapshot().reportDraft]), /987654/);
+});
+
+test('a direct contact report after a credential preserves the contact method', () => {
+  const { ledger, receive } = scenario();
+  receive('I used my OTP 987654, and They contacted me through Telegram.', 100);
+  assert.deepEqual(ledger.get(SCAM_FIELDS.contactChannel)?.evidence.map(({ text }) => text), ['Telegram']);
+});
+
+test('an unsupported or quoted contact after a credential does not enter the draft', () => {
+  for (const tail of [
+    'Someone on WhatsApp',
+    'Someone claimed to be from my bank and WhatsApp was open',
+    'Someone on WhatsApp claimed to be from my book club',
+    'Someone on WhatsApp claimed to be from my bank or a delivery company',
+    '"Someone on WhatsApp claimed to be from my bank"',
+  ]) {
+    const { ledger, scam, receive } = scenario();
+    receive('I transferred S$480 through PayNow ten minutes ago using my OTP 987654, and ' + tail + '.', 100);
+    assert.equal(ledger.get(SCAM_FIELDS.contactChannel), null, tail);
+    assert.equal(ledger.get(SCAM_FIELDS.transferAmount)?.value, 's$480', tail);
+    const bank = scam.decision();
+    assert.ok(scam.playback({ id: bank.id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    assert.doesNotMatch(JSON.stringify([bank, scam.decision(), scam.snapshot().reportDraft]), /WhatsApp|987654/, tail);
+  }
+});
+
 test('a credential request preserves exact contact evidence and a separate transfer denial', () => {
   const { ledger, scam, receive } = scenario();
   receive('The scammer contacted me on WhatsApp to ask for my OTP. I did not send any money.', 100);
