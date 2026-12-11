@@ -86,6 +86,7 @@ export async function runBaseline(fixture, createSpfPolicy) {
   let currentSpeech;
   let startedInterruption;
   let urgentAt;
+  let muteObservation;
   let policy;
   policy = createSpfPolicy({
     snapshot: () => state,
@@ -189,7 +190,10 @@ export async function runBaseline(fixture, createSpfPolicy) {
       } else if (step.kind.endsWith('playback')) {
         play(step.id, step.kind === 'interrupted_playback');
       } else {
-        if (step.state === 'muted') media('muted');
+        if (step.state === 'muted') {
+          media('muted');
+          if (state.conversationStatus === 'muted') muteObservation = step;
+        }
         if (step.state === 'operator_connected') connectOperator();
         clock.advance(step.waitMs);
       }
@@ -222,6 +226,12 @@ export async function runBaseline(fixture, createSpfPolicy) {
     }
     const outcome = state.outcome?.code;
     if (outcome === 'no_response') proposals.push({ field: 'conversation_state', value: 'no_response', evidence: [] });
+    if (state.conversationStatus === 'muted' && muteObservation) {
+      proposals.push({
+        field: 'conversation_state', value: 'muted',
+        evidence: [{ id: muteObservation.id, quote: muteObservation.text }],
+      });
+    }
     if (state.handoff?.priority === 'ordinary') {
       proposals.push({ field: 'conversation_state', value: 'unclear', evidence: cite(state.handoff.evidenceIds.map(eventId => ({ eventId }))) });
     }

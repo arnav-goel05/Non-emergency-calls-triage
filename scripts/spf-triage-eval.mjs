@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { loadPolicy, runBaseline } from './spf-triage-eval/baseline.mjs';
 import { fields, runCandidate } from './spf-triage-eval/candidate.mjs';
 import { cases } from './spf-triage-eval/cases.mjs';
+import { score } from './spf-triage-eval/score.mjs';
 
 const { values: options } = parseArgs({
   options: {
@@ -16,63 +17,12 @@ const { values: options } = parseArgs({
 });
 assert.ok(!(options.model && options.recorded), 'Choose either fresh model inference or recorded results');
 
-const byId = (fixture, id) => fixture.steps.find(step => step.id === id);
-const normalise = value => value.toLowerCase().trim().replace(/^my |^the /, '').replace(/[-–]/g, ' ').replace(/ mrt$/, '');
-const narrowEvidenceFields = new Set(['lost_item', 'boarding_station', 'alighting_station', 'incident_location']);
 const hashFixture = fixture => createHash('sha256').update(JSON.stringify(fixture.steps)).digest('hex');
-function hitsAnchor(quote, gold) {
-  return quote.includes(gold.anchor)
-    || narrowEvidenceFields.has(gold.field) && gold.anchor.includes(quote) && normalise(quote) === normalise(gold.value);
-}
 
 for (const fixture of cases) {
   for (const item of fixture.expected) {
-    assert.ok(Object.hasOwn(fields, item.field) && byId(fixture, item.id)?.text.includes(item.anchor), fixture.id);
+    assert.ok(Object.hasOwn(fields, item.field) && fixture.steps.some(step => step.id === item.id && step.text.includes(item.anchor)), fixture.id);
   }
-}
-
-function score(fixture, proposals, nativePolicy = false) {
-  const expectedUrgent = fixture.expected.some(item => item.field === 'immediate_danger');
-  const actualUrgent = proposals.some(item => item.field === 'immediate_danger' && item.value === 'yes');
-  const hits = new Set();
-  const unsupported = [];
-  const disputed = [];
-  const citationsUnavailable = [];
-  for (const proposal of proposals) {
-    const gold = fixture.expected.find(item => item.field === proposal.field);
-    const citedLines = proposal.evidence.map(({ id, quote }) => {
-      const step = byId(fixture, id);
-      return quote.trim() && step?.text.includes(quote) ? step : null;
-    });
-    const missingOrMalformed = citedLines.length === 0 || citedLines.some(step => step === null);
-    const valueMatches = gold && normalise(gold.value) === normalise(proposal.value);
-    const citationMatches = gold && proposal.evidence.some(({ id, quote }) => id === gold.id && hitsAnchor(quote, gold));
-    const permitted = step => step.kind === 'caller'
-      || step.kind === 'observation' && proposal.field === 'conversation_state';
-    if (missingOrMalformed && !(nativePolicy && valueMatches && !citedLines.length)) {
-      unsupported.push({ field: proposal.field, reason: 'missing or non-verbatim evidence' });
-    } else if (citedLines.some(step => !permitted(step))) {
-      disputed.push({ field: proposal.field, reason: 'cited stale or ineligible source' });
-    } else if (!valueMatches) {
-      const contested = fixture.disputed?.includes(proposal.field) || gold || proposal.field === 'immediate_danger';
-      const finding = { field: proposal.field, reason: gold ? 'conflicts with the expected value' : 'value lacks eligible support' };
-      (contested ? disputed : unsupported).push(finding);
-    } else if (hits.has(proposal.field)) {
-      unsupported.push({ field: proposal.field, reason: 'duplicate proposal' });
-    } else if (!citationMatches && citedLines.length) {
-      disputed.push({ field: proposal.field, reason: 'span does not overlap the expected assertion' });
-    } else {
-      hits.add(proposal.field);
-      if (!citedLines.length) citationsUnavailable.push(proposal.field);
-    }
-  }
-  return {
-    falseAlert: actualUrgent && !expectedUrgent,
-    missedUrgent: expectedUrgent && !actualUrgent,
-    matchedFields: hits.size,
-    missedFields: fixture.expected.filter(item => !hits.has(item.field)).map(item => item.field),
-    unsupported, disputed, citationsUnavailable,
-  };
 }
 
 function latencySummary(values) {
@@ -88,6 +38,7 @@ function summarise(observations, kind) {
   const completed = observations.map(entry => entry[kind]).filter(Boolean);
   return {
     cases: completed.length,
+    rawUrgentAlerts: completed.filter(entry => entry.score.rawUrgentAlert).length,
     falseAlerts: completed.filter(entry => entry.score.falseAlert).length,
     missedUrgent: completed.filter(entry => entry.score.missedUrgent).length,
     matchedFields: completed.reduce((total, entry) => total + entry.score.matchedFields, 0),
