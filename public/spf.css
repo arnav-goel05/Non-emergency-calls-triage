@@ -357,6 +357,7 @@ li.spf-transcript-request {
   gap: clamp(4px, .8cqi, 11px);
 }
 .spf .turn:has(> .spf-transcript-request) .spf-turn-bubble {
+  justify-self: stretch;
   padding-inline: clamp(11px, 2.7cqi, 35px);
 }
 @container (min-width: 960px) {
