@@ -184,7 +184,12 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       // Application playback and provider captions report time from different
       // origins. Receipt bounds place a provider batch between playback starts.
       return transcriptBatches.flatMap(({ entries, firstReceipt, lastReceipt }) => {
-        if (firstReceipt === undefined) return entries.map(({ receiptMs, ...fragment }) => fragment);
+        if (firstReceipt === undefined) return entries.map(({ receiptMs, ...fragment }) => {
+          const playbackState = fragment.streamId === 'assistant:application'
+            ? playout.get(fragment.eventId)?.state : undefined;
+          return playbackState === 'interrupted' || playbackState === 'stalled'
+            ? { ...fragment, playbackState } : fragment;
+        });
         const ordered = [...entries].sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence);
         const initialOffset = ordered[0].offsetMs;
         const displayTime = value => Math.min(lastReceipt, firstReceipt + value - initialOffset);

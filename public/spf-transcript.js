@@ -190,6 +190,9 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     }
     const meta = textNode('div', '', 'spf-turn-meta');
     meta.append(group.speaker === 'caller' ? 'Caller · ' : 'Atlas AI · ', elapsedTime(start ?? group.start));
+    if (group.fragments.some(fragment => fragment.playbackState === 'interrupted' || fragment.playbackState === 'stalled')) {
+      meta.append(' · Playback cut short');
+    }
     if (group.fragments.some(fragment => fragment.unrecorded || unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
     row.append(meta);
     return row;

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createAtlasServer } from '../server/index.js';
 import { createSpfReplay, maxReplayBytes } from '../server/spf-replay.js';
 import { createSpfSpeechAudio } from '../server/spf-speech-audio.js';
+import { SPF_SCENARIOS } from '../public/spf-scenarios.js';
 
 function fixtureClock() {
   const timers = new Map();
@@ -330,6 +331,175 @@ test('SPF keeps an unstarted routing question on hold until a caller correction 
   assert.equal((await call.state()).transcript.some(({ eventId }) => eventId === question.id), false);
   await call.play(snapshot.speech.id);
   assert.equal((await call.state()).outcome.route, 'sbs-transit');
+});
+
+const mrtRehearsal = SPF_SCENARIOS.find(({ id }) => id === 'mrt-line-interruption');
+
+test('the picker offers the interruption rehearsal alongside the six original SPF scenarios', () => {
+  assert.deepEqual(SPF_SCENARIOS.map(({ id }) => id), [
+    'mrt-lost-item', 'recent-scam-transfer', 'neighbour-turns-urgent', 'silent-call',
+    'urgent-no-answer', 'unclear-call', 'mrt-line-interruption',
+  ]);
+  assert.equal(mrtRehearsal.title, 'MRT line correction during interruption');
+});
+
+for (const timing of ['queued', 'playing', 'just finished']) {
+  test(`SPF uses the MRT rehearsal correction while the route question is ${timing}`, async t => {
+    const call = await scenario(t);
+    const operatorSse = await call.operatorEvents();
+    const callerSse = await call.callerEvents();
+    t.after(() => Promise.all([operatorSse.close(), callerSse.close()]));
+    const [original] = call.say(mrtRehearsal.cues[0][1]);
+    const question = await call.speech();
+    assert.match(question.text, /^Which MRT line/);
+    if (timing !== 'queued') await call.playback(question.id, 'started');
+    if (timing === 'just finished') {
+      call.clock.tick(4000);
+      await call.playback(question.id, 'completed', call.clock.now());
+      call.clock.tick(15);
+    }
+
+    await call.media('speech_started', call.clock.now());
+    const [correction] = call.say(mrtRehearsal.cues[1][1]);
+    if (timing === 'playing') {
+      call.clock.tick(1200);
+      assert.equal((await call.caller('/media', {
+        attempt: call.attempt, kind: 'playback', id: question.id, state: 'interrupted', reason: 'local_interruption',
+      })).status, 200);
+    }
+    await call.media('speech_ended');
+    call.clock.tick(31);
+    const callerSnapshot = await callerSse.until(state => state.speech?.text.includes('SBS Transit'));
+    const guidance = callerSnapshot.speech;
+    assert.equal(Object.hasOwn(callerSnapshot, 'transcript'), false);
+    assert.equal((await call.caller('/media', {
+      attempt: call.attempt, kind: 'playback', id: question.id, state: 'completed',
+    })).status, 409);
+    await call.play(guidance.id);
+
+    const operator = await operatorSse.until(state => state.outcome?.route === 'sbs-transit');
+    const line = operator.details.find(({ label }) => label === 'MRT line');
+    assert.equal(line.value, 'Downtown Line');
+    assert.equal(line.evidence[0].eventId, correction.event_id);
+    assert.equal(line.superseded[0].value, 'North-South Line');
+    assert.equal(line.superseded[0].evidence[0].eventId, original.event_id);
+    assert.match(operator.nextSteps[0].sources[0].url, /sbstransit/);
+    assert.ok(operator.transcript.some(({ eventId }) => eventId === guidance.id));
+    assert.equal(operator.transcript.filter(({ text }) => /^Which MRT line/.test(text)).length, timing === 'queued' ? 0 : 1);
+    assert.equal(operator.transcript.find(({ eventId }) => eventId === question.id)?.playbackState,
+      timing === 'playing' ? 'interrupted' : undefined);
+    assert.equal(await call.speech(), undefined);
+
+    if (timing === 'playing') {
+      const replay = replayBody({
+        durationMs: 6000, offerOffsetMs: 0, waveform: Array(140).fill(20),
+        caller: [], provider: [], rawProvider: [],
+        application: [[300, 1490], [2100, 5800]],
+        local: [[question.id, 300, 1500], [guidance.id, 2100, 5800]], captions: [],
+      });
+      await call.hangup();
+      assert.equal((await call.uploadReplay(replay.body)).status, 201);
+      assert.deepEqual((await call.state()).replay.intervals, [
+        { eventId: question.id, startMs: 300, endMs: 1490 },
+        { eventId: guidance.id, startMs: 2100, endMs: 5800 },
+      ]);
+    }
+  });
+}
+
+test('SPF asks once about conflicting lines, keeps both excerpts and gives general rail guidance', async t => {
+  const call = await scenario(t);
+  const events = await call.operatorEvents();
+  t.after(() => events.close());
+  const [alternatives] = call.say(mrtRehearsal.cues[3][1]);
+  const question = await call.speech();
+  assert.match(question.text, /^Which MRT line/);
+  const journey = state => state.details.find(({ displayLabel }) => displayLabel === 'Journey');
+  const preliminary = await events.until(state => journey(state)?.rows.some(({ label }) => label === 'MRT route'));
+  const route = journey(preliminary).rows.find(({ label }) => label === 'MRT route');
+  assert.equal(route.value, 'North-South Line or Downtown Line');
+  assert.equal(route.uncertain, true);
+  assert.equal(route.evidence[0].eventId, alternatives.event_id);
+  assert.ok(!preliminary.details.some(({ label }) => label === 'MRT line'));
+  await call.play(question.id);
+  const [reply] = call.say(mrtRehearsal.cues[4][1]);
+  const guidance = await call.speech();
+  assert.match(guidance.text, /^Ask staff at an MRT station/);
+  assert.doesNotMatch(guidance.text, /SMRT|SBS Transit/);
+  await call.play(guidance.id);
+  const reviewed = await events.until(state => state.outcome?.route === 'rail-lost-property');
+  assert.equal(journey(reviewed).rows.find(({ label }) => label === 'MRT route').evidence[0].eventId, alternatives.event_id);
+  const unable = journey(reviewed).rows.find(({ label }) => label === 'Line or operator');
+  assert.equal(unable.value, 'Unsure');
+  assert.equal(unable.evidence[0].eventId, reply.event_id);
+  assert.ok(reviewed.nextSteps[0].evidence.some(({ eventId }) => eventId === reply.event_id));
+  assert.ok(reviewed.nextSteps[0].sources.some(({ id }) => id === 'lta-rail-network'));
+  assert.equal(reviewed.transcript.filter(({ text }) => /^Which MRT line/.test(text)).length, 1);
+  call.say('Okay.');
+  assert.equal(await call.speech(), undefined);
+
+  call.say('I checked my journey. It was definitely the Downtown Line.');
+  const correctedGuidance = await call.speech();
+  assert.match(correctedGuidance.text, /SBS Transit Lost & Found/);
+  const corrected = await events.until(state => journey(state)?.value === 'Downtown Line');
+  assert.ok(!journey(corrected).rows.some(({ label }) => label === 'MRT route' || label === 'Line or operator'));
+});
+
+test('SPF retries an unheard relevant MRT question once and binds only a fresh reply after fallback playback', async t => {
+  const call = await scenario(t);
+  call.say('I lost my bag on the Downtown Line train.');
+  const original = await call.speech();
+  assert.match(original.text, /reason to think someone stole/);
+  await call.media('speech_started', 1000);
+  const stale = call.fragment('Yes.');
+  assert.equal((await call.caller('/media', {
+    attempt: call.attempt, kind: 'playback', id: original.id, state: 'stalled', reason: 'audio_unavailable',
+  })).status, 200);
+  assert.equal(await call.speech(), undefined);
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  const fallback = await call.speech();
+  assert.equal(fallback.id, `${original.id}:fallback`);
+  assert.equal(fallback.text, original.text);
+  await call.playback(fallback.id, 'started');
+  call.clock.tick(80);
+  await call.playback(fallback.id, 'completed', 2000);
+  await call.media('speech_started', 1950);
+  call.fragment('Yes.');
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  assert.equal(await call.speech(), undefined);
+  assert.equal((await call.state()).details.find(({ label }) => label === 'Reason to suspect theft')?.value, undefined);
+
+  await call.media('speech_started', 2100);
+  const fresh = call.fragment('No.');
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  const guidance = await call.speech();
+  assert.match(guidance.text, /SBS Transit Lost & Found/);
+  assert.ok(!guidance.text.includes('Lodge Police Report'));
+  const operator = await call.state();
+  assert.ok(operator.transcript.some(({ eventId }) => eventId === stale.event_id));
+  assert.ok(!operator.transcript.some(({ eventId }) => eventId === original.id));
+  assert.equal(operator.details.find(({ label }) => label === 'Reason to suspect theft').evidence[0].eventId, fresh.event_id);
+  await call.play(guidance.id);
+  assert.equal(await call.speech(), undefined);
+});
+
+test('SPF does not loop after the approved MRT fallback also goes unheard', async t => {
+  const call = await scenario(t);
+  call.say('I lost my bag on the MRT.');
+  for (const suffix of ['', ':fallback']) {
+    const question = await call.speech();
+    assert.match(question.id, new RegExp(`clarify-theft${suffix}$`));
+    assert.equal((await call.caller('/media', {
+      attempt: call.attempt, kind: 'playback', id: question.id, state: 'stalled', reason: 'audio_unavailable',
+    })).status, 200);
+    call.clock.tick(31);
+  }
+  call.say('No.');
+  assert.equal(await call.speech(), undefined);
+  assert.equal((await call.state()).details.find(({ label }) => label === 'Reason to suspect theft')?.value, undefined);
 });
 
 test('SPF bank guidance completes once before draft review and correction', async t => {
