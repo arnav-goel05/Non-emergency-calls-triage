@@ -373,7 +373,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       const remoteSignal = remoteLevel > 0.003;
       if (remoteSignal) current.lastRemoteSignal = now;
       const echoLevel = current.providerMuted ? 0 : outputLevel * 0.65;
-      const micSignal = !current.muted && (current.micMeter?.measure() ?? 0) > Math.max(0.015, echoLevel);
+      // A scripted clip is one known caller turn, even across gaps within it.
+      const micSignal = !current.muted && (current.synthetic
+        ? Boolean(current.scenarioClip)
+        : (current.micMeter?.measure() ?? 0) > Math.max(0.015, echoLevel));
       if (micSignal) {
         current.lastMicSignal = now;
         current.micStart ??= now;
@@ -404,7 +407,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
       if (!current.providerClosed && !current.providerClosing && !current.providerLost) {
         const newProviderSegment = !current.tracker.playing();
-        const callerHasFloor = newProviderSegment && (current.speaking ||
+        const callerHasFloor = newProviderSegment && (current.synthetic ? micSignal : current.speaking ||
           (!current.interruption && now - current.lastCallerSpeech < callerFloorMs));
         const callerMightStart = newProviderSegment && micSignal;
         const applicationHasFloor = current.local?.startedAt || current.local?.priority === 'urgent';

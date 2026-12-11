@@ -25,7 +25,7 @@ export const mrtScenario = {
     {
       expect: 'Atlas to finish the closing reply',
       until: ({ output }) => output.some(({ channel, state, text }) => channel === 'native' &&
-        state === 'ended' && /\b(?:welcome|hope|good\s?bye|take care|happy to help|glad|anything else|good luck|good day|thanks|thank you)\b/i.test(text)),
+        state === 'ended' && /\b(?:welcome|hope|(?:good\s?)?bye|take care|happy to help|glad|anything else|good luck|good day|thanks|thank you)\b/i.test(text)),
     },
   ],
 };
