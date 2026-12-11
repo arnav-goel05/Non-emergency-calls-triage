@@ -9,8 +9,8 @@ export const SPF_EMERGENCY_SOURCE = Object.freeze({
 });
 
 const EMERGENCY_GUIDANCE = Object.freeze({
-  text: 'For immediate police assistance in Singapore, call nine nine nine now. If it is unsafe to talk, text seven zero nine nine nine.',
-  display: 'Call 999 for immediate police assistance in Singapore. If it is unsafe to talk, text 70999.',
+  text: 'For immediate police assistance in Singapore, call nine nine nine now. If it is unsafe to talk or you cannot speak, text seven zero nine nine nine with what is happening and where, if you know.',
+  display: 'Call 999 for immediate police assistance in Singapore. If it is unsafe to talk or you cannot speak, text 70999 with what is happening and where, if you know.',
 });
 const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
@@ -30,9 +30,14 @@ const conditional = /\b(?:if|whether)\b/i;
 const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
 const independentDanger = /^(?:has|got|cannot|can't)\b/i;
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
-const yesAnswer = /^(?:yes|yeah|yep|i am|we are)(?:[.!?,]|$|\s)/i;
+const yesAnswer = /^(?:yes|yeah|yep|i am|we are)[.!?,\s]*$/i;
 const terminalStates = new Set(['missed', 'failed', 'disconnected']);
 const callerUnavailable = new Set(['disconnected', 'ended', 'lost', 'closed', 'failed']);
+const terminalLabels = { missed: 'Operator did not answer', failed: 'Operator audio connection failed', disconnected: 'Handoff disconnected' };
+
+function transcriptBoundary(snapshot) {
+  return (snapshot.transcript ?? []).reduce((latest, fragment) => Math.max(latest, fragment.sequence ?? -1), -1);
+}
 
 function normalise(value) {
   return value.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
@@ -167,6 +172,24 @@ export function createSpfHandoff(call, {
     call.broadcast('spf-handoff', 'caller', publicTransfer(transfer));
   }
 
+  function fallbackAction(status) {
+    return {
+      title: 'Get emergency assistance',
+      text: EMERGENCY_GUIDANCE.display,
+      sources: [SPF_EMERGENCY_SOURCE],
+      evidence: transfer.evidence?.length ? transfer.evidence : transfer.evidenceIds.map(eventId => ({ eventId })),
+      speechId: fallbackId,
+      playbackStatus: status,
+      tone: 'red',
+    };
+  }
+
+  function setFallbackPlayback(status) {
+    if (!transfer?.fallback || transfer.fallback.playbackStatus === status) return;
+    transfer = { ...transfer, fallback: { ...transfer.fallback, playbackStatus: status } };
+    call.update({ handoff: { ...transfer }, nextSteps: [fallbackAction(status)] });
+  }
+
   function finishCall(reason) {
     stopTimer();
     call.end(reason);
@@ -175,21 +198,33 @@ export function createSpfHandoff(call, {
   function fail(status, reason, { callerReachable = reachable } = {}) {
     if (!transfer || terminating || terminalStates.has(transfer.status)) return;
     terminating = true;
-    const fallbackScheduled = transfer.priority === 'urgent' && callerReachable;
-    const label = { missed: 'Operator did not answer', failed: 'Operator audio connection failed', disconnected: 'Handoff disconnected' }[status];
+    const urgent = transfer.priority === 'urgent';
+    const fallbackScheduled = urgent && callerReachable;
+    const fallbackStatus = fallbackScheduled ? 'pending' : 'unavailable';
     stopTimer();
     call.cancelSpeech('handoff_' + status);
-    publish(status, reason, { outcome: { status: 'unresolved', label, code: 'handoff_' + status } }, {
+    const snapshot = call.snapshot();
+    publish(status, reason, {
+      outcome: { status: 'unresolved', label: terminalLabels[status], code: 'handoff_' + status },
+      nextSteps: urgent ? [fallbackAction(fallbackStatus)] : [],
+    }, {
       terminalReason: reason,
+      failure: { label: terminalLabels[status], afterSequence: transcriptBoundary(snapshot) },
       cutoffPending: undefined,
       activationPending: undefined,
-      fallback: fallbackScheduled ? EMERGENCY_GUIDANCE : null,
+      fallback: fallbackScheduled ? { ...EMERGENCY_GUIDANCE, playbackStatus: fallbackStatus } : null,
     });
     if (!fallbackScheduled) return finishCall('handoff_' + status);
     call.diagnostic('handoff.emergency_guidance', { transferId: transfer.transferId, reason });
     const started = call.speak({ id: fallbackId, text: EMERGENCY_GUIDANCE.text, priority: 'urgent' });
-    if (started === false) return finishCall('handoff_' + status);
-    schedule(fallbackMs, () => finishCall('handoff_' + status));
+    if (started === false) {
+      setFallbackPlayback('unavailable');
+      return finishCall('handoff_' + status);
+    }
+    schedule(fallbackMs, () => {
+      setFallbackPlayback('unavailable');
+      finishCall('handoff_' + status);
+    });
   }
 
   function waitForAnswer() {
@@ -245,26 +280,43 @@ export function createSpfHandoff(call, {
       call.cancelSpeech(priority === 'urgent' ? 'urgent_handoff' : 'ordinary_handoff');
     }
     pendingSafety = null;
-    const fragments = call.snapshot().transcript ?? [];
+    const snapshot = call.snapshot();
+    const fragments = snapshot.transcript ?? [];
     const supportedIds = [...new Set(evidenceIds)].filter(id => fragments.some(fragment => fragment.eventId === id && fragment.speaker === 'caller'));
     const supportedEvidence = evidence.filter(({ eventId }) => supportedIds.includes(eventId));
-    const requestedAfterSequence = fragments.reduce((latest, fragment) => Math.max(latest, fragment.sequence ?? -1), -1);
+    const requestedAfterSequence = transfer.requestedAfterSequence ?? transcriptBoundary(snapshot);
     publish(transfer.status ?? 'waiting', upgrading ? 'urgent_override' : 'requested', {
       urgency: priority === 'urgent' ? 'urgent' : 'routine',
       nextSteps: [],
       outcome: { status: 'handoff', label: priority === 'urgent' ? 'Urgent human handoff requested' : 'Human assistance requested', code: 'handoff_requested' },
     }, {
+      noticePlayback: transfer.noticePlayback ?? 'pending',
       priority, reason, evidenceIds: supportedIds, evidence: supportedEvidence,
       requestedAfterSequence, source: priority === 'urgent' ? SPF_EMERGENCY_SOURCE : null,
     });
     // The same notification survives an ordinary-to-urgent update.
-    if (!upgrading) call.speak({ id: noticeId, text: HANDOFF_NOTICE, priority: 'urgent' });
+    if (!upgrading && call.speak({ id: noticeId, text: HANDOFF_NOTICE, priority: 'urgent' }) === false) {
+      setNoticePlayback('unavailable');
+    }
     if (transfer.status === 'waiting') waitForAnswer();
     return true;
   }
 
-  function escalate(ids, reason = 'Caller disclosed credible immediate danger') {
-    return request({ priority: 'urgent', reason, evidenceIds: ids });
+  function escalate(ids, reason = 'Caller disclosed credible immediate danger', evidence = []) {
+    return request({ priority: 'urgent', reason, evidenceIds: ids, evidence });
+  }
+
+  function setNoticePlayback(status) {
+    if (!transfer || transfer.noticePlayback === status) return;
+    transfer = { ...transfer, noticePlayback: status };
+    call.update({ handoff: { ...transfer } });
+  }
+
+  function safetyReplyIsFresh(fragment) {
+    if (!pendingSafety.completed) return false;
+    const { browserTimeMs, offsetMs } = pendingSafety.completed;
+    if (browserTimeMs !== undefined || fragment.micOnsetMs !== undefined) return fragment.micOnsetMs > browserTimeMs;
+    return offsetMs === undefined || (fragment.speechStartMs ?? fragment.offsetMs) >= offsetMs;
   }
 
   function checkSafety(ids) {
@@ -287,18 +339,24 @@ export function createSpfHandoff(call, {
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
     const combined = nearby ? prior.text + ' ' + fragment.text : fragment.text;
     const joined = nearby ? normalise(omitQuotedSpeech(combined, { preserveSentenceBoundary: true })) : text;
-    const ownDanger = dangerAssertion(nearby && !dangerAssertion(prior.text) ? combined : fragment.text)?.level;
-    const joinedDanger = ownDanger && nearby && !dangerAssertion(fragment.text) ? ownDanger : null;
+    const ownAssertion = dangerAssertion(fragment.text);
+    const ownDanger = (nearby && !dangerAssertion(prior.text) ? dangerAssertion(combined) : ownAssertion)?.level;
+    const joinedDanger = ownDanger && nearby && !ownAssertion ? ownDanger : null;
     const currentIds = fragment.evidenceIds ?? [fragment.eventId];
     const joinedIds = [...(prior?.evidenceIds ?? [prior?.eventId]), ...currentIds];
     const ids = joinedDanger ? joinedIds : currentIds;
-    if (ownDanger === 'urgent' || joinedDanger === 'urgent') return escalate(ids);
+    if (ownDanger === 'urgent' || joinedDanger === 'urgent') {
+      const evidence = ownAssertion && fragment.evidenceFor?.(ownAssertion.start, ownAssertion.end);
+      return escalate(ids, undefined, evidence);
+    }
     if (pendingSafety) {
       const evidence = [...pendingSafety.ids, ...currentIds];
-      if (yesAnswer.test(text) || ownDanger === 'unclear' || joinedDanger === 'unclear' || uncertainty.test(text) && !safeAnswer.test(text)) {
+      const fresh = safetyReplyIsFresh(fragment);
+      if (ownDanger === 'unclear' || joinedDanger === 'unclear' ||
+          fresh && (yesAnswer.test(text) || uncertainty.test(text) && !safeAnswer.test(text))) {
         return escalate(evidence, 'Caller confirmed danger or it remains plausible');
       }
-      if (safeAnswer.test(text)) {
+      if (fresh && safeAnswer.test(text)) {
         pendingSafety = null;
         stopTimer();
         call.update({ urgency: 'routine' });
@@ -322,12 +380,24 @@ export function createSpfHandoff(call, {
       } else if (event.state === 'review' || event.state === 'reset') {
         callActive = false;
         if (event.state === 'review' && transfer && !terminalStates.has(transfer.status)) {
-          const completedHandoff = transfer.status === 'connected' && event.reason === 'hangup';
+          const connected = transfer.status === 'connected';
+          const completedHandoff = connected && event.reason === 'hangup';
+          const needsFallback = transfer.priority === 'urgent' && !connected;
           publish('disconnected', event.reason ?? 'call_ended', {
+            ...(needsFallback && { nextSteps: [fallbackAction('unavailable')] }),
             outcome: completedHandoff
               ? { status: 'transferred', label: 'Call ended after handoff', code: 'handoff_completed' }
               : { status: 'unresolved', label: 'Call disconnected', code: 'handoff_disconnected' },
-          }, { terminalReason: event.reason, cutoffPending: undefined, activationPending: undefined });
+          }, {
+            terminalReason: event.reason,
+            ...(!completedHandoff && { failure: {
+              label: 'Call disconnected', afterSequence: transcriptBoundary(call.snapshot()),
+            } }),
+            cutoffPending: undefined,
+            activationPending: undefined,
+          });
+        } else if (['pending', 'playing'].includes(transfer?.fallback?.playbackStatus)) {
+          setFallbackPlayback('unavailable');
         }
         stopTimer();
         if (event.state === 'reset') closed = true;
@@ -336,15 +406,27 @@ export function createSpfHandoff(call, {
       onFragment(event);
     } else if (event.type === 'media') {
       reachable = !callerUnavailable.has(event.state);
-      if (!reachable) fail('disconnected', 'caller_disconnected', { callerReachable: false });
+      if (!reachable && transfer?.fallback && ['pending', 'playing'].includes(transfer.fallback.playbackStatus)) {
+        setFallbackPlayback('unavailable');
+        finishCall('handoff_' + transfer.status);
+      } else if (!reachable) {
+        fail('disconnected', 'caller_disconnected', { callerReachable: false });
+      }
     } else if (event.type === 'playback') {
-      if (event.id === noticeId && ['completed', 'interrupted', 'stalled'].includes(event.state)) {
-        noticeFinished = true;
-        queueMicrotask(maybeStartTakeover);
-      } else if (event.id === safetyId && pendingSafety && ['completed', 'interrupted', 'stalled'].includes(event.state)) {
+      const status = { started: 'playing', completed: 'played', interrupted: 'unavailable', stalled: 'unavailable' }[event.state];
+      if (event.id === noticeId && status) {
+        setNoticePlayback(status);
+        if (event.state !== 'started') {
+          noticeFinished = true;
+          queueMicrotask(maybeStartTakeover);
+        }
+      } else if (event.id === safetyId && pendingSafety && status && event.state !== 'started') {
+        if (event.state === 'completed') pendingSafety.completed = event;
         schedule(safetyMs, () => escalate(pendingSafety.ids, 'Plausible immediate danger remains after one safety check'));
-      } else if (event.id === fallbackId && transfer?.fallback && ['completed', 'interrupted', 'stalled'].includes(event.state)) {
-        queueMicrotask(() => {
+      } else if (event.id === fallbackId && transfer?.fallback && status &&
+        ['pending', 'playing'].includes(transfer.fallback.playbackStatus)) {
+        setFallbackPlayback(status);
+        if (event.state !== 'started') queueMicrotask(() => {
           if (!closed) finishCall('handoff_' + transfer.status);
         });
       }

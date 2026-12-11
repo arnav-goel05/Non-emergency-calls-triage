@@ -137,6 +137,22 @@ test('a completed safety check still escalates when plausible danger remains and
   assert.equal(intake.updates.handoff.priority, 'urgent');
 });
 
+
+test('a stale short answer cannot resolve a safety check before the question plays', () => {
+  const intake = fixture();
+  intake.fragment('Someone is screaming downstairs.', 100);
+  intake.fragment('No.', 200);
+  intake.fragment('Yes.', 300);
+  assert.equal(intake.updates.handoff, undefined);
+  assert.equal(intake.updates.urgency, 'uncertain');
+  intake.policy.onEvent({ type: 'playback', id: 'handoff-safety-question', state: 'completed', offsetMs: 500 });
+  intake.fragment('No.', 400);
+  assert.equal(intake.updates.urgency, 'uncertain');
+  intake.fragment('No.', 600);
+  assert.equal(intake.updates.urgency, 'routine');
+  assert.equal(intake.updates.handoff, undefined);
+});
+
 test('takeover waits for both transports, the notice, provider closure, caller cutoff and both microphones', async () => {
   let finishProviderClose;
   const intake = fixture({ closeProvider: () => new Promise(resolve => { finishProviderClose = resolve; }) });

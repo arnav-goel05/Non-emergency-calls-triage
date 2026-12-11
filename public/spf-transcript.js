@@ -77,6 +77,12 @@ function handoffMarker(element, label, symbol, className, offsetMs) {
   return marker;
 }
 
+function requestMarker(element, priority) {
+  const marker = handoffMarker(element, 'Operator requested', '!', 'spf-transcript-request');
+  marker.dataset.priority = priority;
+  return marker;
+}
+
 export function createSpfTranscript({ container, empty, note, seek, inspect }) {
   const fragmentNodes = new Map();
   let evidenceAnchors = [];
@@ -136,11 +142,11 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     first?.scrollIntoView({ block: 'nearest' });
   }
 
-  function renderTurn(group, flags, unrecorded, requested = false) {
+  function renderTurn(group, flags, unrecorded, requestPriority) {
     const row = textNode('li', '', 'turn');
     row.dataset.speaker = group.speaker;
     row.tabIndex = -1;
-    if (requested) row.append(handoffMarker('div', 'Operator requested', '!', 'spf-transcript-request'));
+    if (requestPriority) row.append(requestMarker('div', requestPriority));
     const bubble = textNode('p', '', 'spf-turn-bubble');
     const evidence = new Map();
     for (const fragment of group.fragments) {
@@ -184,19 +190,20 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     }
     const meta = textNode('div', '', 'spf-turn-meta');
     meta.append(group.speaker === 'caller' ? 'Caller · ' : 'Atlas AI · ', elapsedTime(start ?? group.start));
-    if (group.fragments.some(fragment => unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
+    if (group.fragments.some(fragment => fragment.unrecorded || unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
     row.append(meta);
     return row;
   }
 
   function render({ transcript: fragments = [], details = [], nextSteps = [], handoff, replay }) {
     const notices = nextSteps.filter(step => step.transcriptFlag);
-    const requestBoundary = handoff?.priority === 'urgent' ? handoff.requestedAfterSequence : undefined;
+    const requestBoundary = handoff?.requestedAfterSequence;
+    const { failure, noticePlayback } = handoff ?? {};
     const dangerEvidence = handoff?.priority === 'urgent'
       ? (handoff.evidence?.length ? handoff.evidence : (handoff.evidenceIds ?? []).map(eventId => ({ eventId })))
       : [];
     const connectedAt = handoff?.connectedOffsetMs === undefined ? undefined : (replay?.durationMs ?? handoff.connectedOffsetMs);
-    const key = JSON.stringify([fragments, details, notices, requestBoundary, dangerEvidence, connectedAt, replay?.intervals, replay?.unrecordedApplicationIds]);
+    const key = JSON.stringify([fragments, details, notices, requestBoundary, handoff?.priority, dangerEvidence, noticePlayback, failure, connectedAt, replay?.intervals, replay?.unrecordedApplicationIds]);
     if (renderedKey === key) return;
     timedEvents = new Map();
     for (const { eventId, startMs } of replay?.intervals ?? []) {
@@ -211,10 +218,20 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     const before = requestBoundary === undefined ? fragments : fragments.filter(fragment => fragment.sequence <= requestBoundary);
     const rows = groupFragments(before).map(group => renderTurn(group, flags, unrecorded));
     if (requestBoundary !== undefined) {
-      const after = groupFragments(fragments.filter(fragment => fragment.sequence > requestBoundary));
-      const noticeFollows = after[0]?.fragments[0].eventId === 'handoff-notice';
-      if (!noticeFollows) rows.push(handoffMarker('li', 'Operator requested', '!', 'spf-transcript-request'));
-      rows.push(...after.map((group, index) => renderTurn(group, flags, unrecorded, noticeFollows && index === 0)));
+      const after = fragments.filter(fragment => fragment.sequence > requestBoundary);
+      const beforeFailure = failure ? after.filter(fragment => fragment.sequence <= failure.afterSequence) : after;
+      const groups = groupFragments(beforeFailure);
+      const noticeFollows = groups[0]?.fragments[0].eventId === 'handoff-notice';
+      if (!noticeFollows) rows.push(requestMarker('li', handoff.priority));
+      rows.push(...groups.map((group, index) => renderTurn(group, flags, unrecorded, noticeFollows && index === 0 ? handoff.priority : undefined)));
+      if (noticePlayback === 'unavailable') {
+        rows.push(handoffMarker('li', 'Takeover notice did not finish', '!', 'spf-transcript-transfer-issue'));
+      }
+      if (failure) {
+        rows.push(handoffMarker('li', failure.label, '!', 'spf-transcript-transfer-issue'));
+        rows.push(...groupFragments(after.filter(fragment => fragment.sequence > failure.afterSequence))
+          .map(group => renderTurn(group, flags, unrecorded)));
+      }
     }
     if (connectedAt !== undefined) {
       rows.push(handoffMarker('li', 'Handed off to operator', '', 'spf-transcript-handoff', connectedAt));

@@ -79,6 +79,24 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   recorded.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(seeks, [2000]);
 
+  view.render({
+    transcript: [
+      { ...fragments[0], sequence: 0 },
+      { ...fragments[1], sequence: 1, eventId: 'handoff-notice', text: 'An operator will take over. Please stay on the line.' },
+      { ...fragments[1], sequence: 2, eventId: 'handoff-emergency-fallback', text: 'Emergency guidance', unrecorded: true },
+    ],
+    handoff: {
+      priority: 'urgent', requestedAfterSequence: 0, noticePlayback: 'played',
+      failure: { label: 'Operator did not answer', afterSequence: 1 },
+    },
+  });
+  const [, noticeRow, failureRow, fallbackRow] = container.children;
+  assert.equal(noticeRow.children[0].children[1].children[0].textContent, 'Operator requested');
+  assert.equal(noticeRow.children[1].children[0].textContent, 'An operator will take over. Please stay on the line.');
+  assert.equal(failureRow.children[1].children[0].textContent, 'Operator did not answer');
+  assert.equal(fallbackRow.children[0].children[0].textContent, 'Emergency guidance');
+  assert.equal(fallbackRow.children[1].children.at(-1), ' · Audio not recorded');
+
   view.reset();
   assert.equal(container.children.length, 0);
   assert.equal(container.hidden, true);

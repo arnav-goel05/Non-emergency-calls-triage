@@ -487,6 +487,7 @@ button.spf-detail-value:hover { background: #dbe6fb; }
 }
 .spf .spf-evidence-flag[data-tone="red"]:hover { background: #f8d4db; }
 .spf-transcript-request,
+.spf-transcript-transfer-issue,
 .spf-transcript-handoff {
   display: flex;
   align-items: center;
@@ -502,6 +503,10 @@ button.spf-detail-value:hover { background: #dbe6fb; }
   border-radius: var(--transcript-radius);
   background: #d2373b;
   color: #fff;
+}
+.spf-transcript-request[data-priority="ordinary"] {
+  background: #dbe6fd;
+  color: #24467f;
 }
 li.spf-transcript-request {
   width: fit-content;
@@ -558,3 +563,13 @@ li.spf-transcript-request {
   border-top: 1px solid var(--transcript-rule);
   content: '';
 }
+
+.spf-transcript-transfer-issue {
+  justify-self: center;
+  max-inline-size: 100%;
+  padding: clamp(6px, .9cqi, 12px) clamp(11px, 2.7cqi, 35px);
+  border-radius: var(--transcript-radius);
+  background: #fff1d7;
+  color: #704800;
+}
+.spf-transcript-transfer-issue .spf-handoff-marker-icon { border: .095em solid currentColor; }
