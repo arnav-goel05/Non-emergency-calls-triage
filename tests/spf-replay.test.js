@@ -94,10 +94,48 @@ test('SPF assistant replay does not move a plausible muted caption to an audible
         { eventId: 'heard', startMs: restart, endMs: 2600 },
       ]);
     }
-    assert.deepEqual(replayIntervals(activity, [['heard', 1500, 4100 - restart, 2200]]), [
-      { eventId: 'heard', startMs: restart, endMs: 2600 },
+    // Receipt and duration on their own do not locate a standalone delta
+    // after a cut. The separate caption for the cut establishes the order.
+    assert.deepEqual(replayIntervals(activity, [['unanchored', 1500, 4100 - restart, 2200]]), []);
+  }
+});
+
+test('SPF assistant replay does not let an exact duration override an unresolved muted origin', () => {
+  const activity = { rawProvider: [[1000, 1300], [1600, 2600]], provider: [[1600, 2600]] };
+  for (const receipt of [2200, 2300, 3600]) {
+    assert.deepEqual(replayIntervals(activity, [['gated', 0, 1000, receipt]]), [], `receipt ${receipt}`);
+  }
+  for (const receipt of [2200, 2300, 3600]) {
+    assert.deepEqual(replayIntervals(activity, [['gated', 0, 1000, receipt], ['heard', 1500, 2250, 2980]]), [
+      { eventId: 'heard', startMs: 1600, endMs: 2350 },
     ]);
   }
+});
+
+test('SPF assistant replay does not send a gated caption to audio that played before the gate', () => {
+  const activity = {
+    rawProvider: [[500, 1500], [1800, 2100], [2350, 3350]],
+    provider: [[500, 1500], [2350, 3350]],
+  };
+  for (const receipt of [2100, 2700, 3500]) {
+    assert.deepEqual(replayIntervals(activity, [['gated', 1000, 2000, receipt]]), [], `receipt ${receipt}`);
+  }
+  const heard = ['heard', 2500, 3150, 3500];
+  // Either caption could be the muted content when the earlier audio has
+  // no caption of its own.
+  assert.deepEqual(replayIntervals(activity, [['gated', 1000, 2000, 2100], heard]), []);
+  for (const receipt of [2100, 2700, 3500]) {
+    assert.deepEqual(replayIntervals(activity, [['prior', 0, 1000, 1400], ['gated', 1000, 2000, receipt], heard]), [
+      { eventId: 'prior', startMs: 500, endMs: 1500 },
+      { eventId: 'heard', startMs: 2350, endMs: 3000 },
+    ]);
+  }
+});
+
+test('SPF assistant replay keeps a very late caption off a much newer audible burst', () => {
+  assert.deepEqual(replayIntervals({
+    rawProvider: [[500, 800], [2700, 3700]], provider: [[2700, 3700]],
+  }, [['gated', 0, 1000, 3500]]), []);
 });
 
 test('SPF assistant replay keeps only the captioned part of a successor after muted activity', () => {

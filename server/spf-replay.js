@@ -147,6 +147,7 @@ function callerIntervals(fragments, marks, data) {
 
 const assistantReceiptLag = 900;
 const assistantReceiptLead = 650;
+const assistantMatchScore = 460;
 const alignmentMargin = 40;
 const onsetTolerance = 50;
 // Bound alignment work for sessions with densely overlapping caption windows.
@@ -159,12 +160,12 @@ function providerBursts(raw, heard) {
   let wasMuted = false;
   function append(start, end, muted) {
     if (end <= start) return;
-    if (wasMuted && !muted) epoch++;
     const last = bursts.at(-1);
     // A muted onset after silence can anchor a caption separately. A mute
     // within continuous decoded activity keeps its previously played prefix.
     const mutedOnset = muted && !wasMuted && start > last?.end;
-    if (last?.epoch === epoch && !mutedOnset && start - last.end <= 280) {
+    if (mutedOnset || (wasMuted && !muted)) epoch++;
+    if (last?.epoch === epoch && start - last.end <= 280) {
       last.end = end;
       last.cut ||= muted;
     } else {
@@ -192,30 +193,35 @@ function providerBursts(raw, heard) {
   return bursts;
 }
 
-function assistantRange(caption, start, expectedEnd, boundary, cutoff = boundary) {
+function assistantRange(caption, start, expectedEnd, boundary, cut, cutoff = boundary) {
   const end = Math.min(expectedEnd, cutoff);
-  if (end <= caption.receipt - assistantReceiptLag) return;
+  if (end <= start || (!cut && end <= caption.receipt - assistantReceiptLag)) return;
   const boundaryPenalty = Math.min(250, Math.abs(expectedEnd - boundary));
   const receiptPenalty = Math.max(start - caption.receipt, caption.receipt - end, 0) / 4;
   // Matching a plausible fragment is stronger evidence than receipt proximity
   // alone. A delay or truncated burst can make even a correct match imperfect.
-  return { start, end, score: 460 - boundaryPenalty - receiptPenalty };
+  return { start, end, cut, score: assistantMatchScore - boundaryPenalty - receiptPenalty };
 }
 
 function assistantPlacements(captions, bursts) {
   const rows = captions.map(() => []);
-  const gatedBursts = bursts.filter(burst => burst.cut);
-  // A timing-plausible cut or muted onset limits placement to its epoch or
-  // earlier. Receipt and duration scores cannot reassign it to resumed audio.
+  const gatedBursts = bursts.flatMap((burst, index) => burst.cut ? [{ ...burst, index }] : []);
+  // A receipt observed before a cut has finished can anchor its epoch.
+  // Afterward a receipt is not an upper bound on how old a caption can be.
   const lastEpochs = captions.map(({ receipt }) => {
-    const first = gatedBursts[firstEndingAfter(gatedBursts, receipt - assistantReceiptLag, burstEnd)];
-    return first?.start <= receipt + assistantReceiptLead ? first.epoch : Infinity;
+    const first = gatedBursts[firstEndingAfter(gatedBursts, receipt - 1, burstEnd)];
+    return first?.start <= receipt ? first.epoch : Infinity;
   });
   let work = 0;
   for (const [row, caption] of captions.entries()) {
     const earliest = caption.receipt - assistantReceiptLag - (caption.duration ?? 0);
-    for (let index = firstEndingAfter(bursts, earliest, burstEnd); index < bursts.length; index++) {
-      const { start: onset, end: onsetBurstEnd, epoch } = bursts[index];
+    const nearby = firstEndingAfter(bursts, earliest, burstEnd);
+    const oldCuts = firstEndingAfter(gatedBursts, earliest, burstEnd);
+    // Scan historical cuts, then the normal receipt window. Only cut
+    // origins can still matter when a delayed receipt falls outside it.
+    for (let candidate = 0; candidate < oldCuts + bursts.length - nearby; candidate++) {
+      const index = candidate < oldCuts ? gatedBursts[candidate].index : nearby + candidate - oldCuts;
+      const { start: onset, end: onsetBurstEnd, epoch, cut } = bursts[index];
       if (epoch > lastEpochs[row] || onset > caption.receipt + assistantReceiptLead) break;
       const preceding = [];
       let prefixScore = 0;
@@ -232,7 +238,7 @@ function assistantPlacements(captions, bursts) {
           if (burst.epoch !== epoch || burst.start >= expectedEnd || burst.start > last.receipt + assistantReceiptLead) break;
           work += preceding.length + 1;
           if (work > maxPlacementWork) return;
-          const range = assistantRange(last, start, expectedEnd, burst.end);
+          const range = assistantRange(last, start, expectedEnd, burst.end, cut);
           if (range) rows[row].push({
             ranges: [...preceding, range], start: onset, end: range.end, nextRow: lastRow + 1,
             score: prefixScore + range.score,
@@ -245,7 +251,7 @@ function assistantPlacements(captions, bursts) {
         if (!next || last.duration === undefined) break;
         const nextStart = onset + next.offset - caption.offset;
         if (nextStart >= onsetBurstEnd || nextStart <= start || nextStart < expectedEnd - onsetTolerance) break;
-        const anchored = assistantRange(last, start, expectedEnd, onsetBurstEnd, nextStart);
+        const anchored = assistantRange(last, start, expectedEnd, onsetBurstEnd, cut, nextStart);
         if (!anchored) break;
         preceding.push(anchored);
         prefixScore += anchored.score;
@@ -253,6 +259,62 @@ function assistantPlacements(captions, bursts) {
     }
   }
   return rows;
+}
+
+function alignmentTables(rows, startRow, height, columns, placementValue) {
+  const width = columns.size;
+  const table = () => Array.from({ length: height }, () => new Float64Array(width));
+  const before = table();
+  const after = table();
+
+  // The prefix and suffix tables score monotone, non-overlapping paths with
+  // optional gaps in both the audio and the transcript.
+  for (let i = 0; i < height - 1; i++) {
+    for (let column = 0; column < width; column++) {
+      before[i][column] = Math.max(before[i][column], before[i][column - 1] ?? 0, before[i - 1]?.[column] ?? 0);
+    }
+    for (const placement of rows[startRow + i]) {
+      const { start, end, nextRow } = placement;
+      const target = before[nextRow - startRow];
+      const column = columns.get(end);
+      target[column] = Math.max(target[column], before[i][columns.get(start)] + placementValue(placement));
+    }
+  }
+
+  for (let i = height - 2; i >= 0; i--) {
+    for (const placement of rows[startRow + i]) {
+      const { start, end, nextRow } = placement;
+      const column = columns.get(start);
+      after[i][column] = Math.max(after[i][column], placementValue(placement) + after[nextRow - startRow][columns.get(end)]);
+    }
+    for (let column = width - 1; column >= 0; column--) {
+      after[i][column] = Math.max(after[i][column], after[i][column + 1] ?? 0, after[i + 1][column]);
+    }
+  }
+
+  return { before, after };
+}
+
+function gateAmbiguities(rows, startRow, height, columns) {
+  const cutOrigins = [];
+  const audibleRows = new Set();
+  const { before, after } = alignmentTables(rows, startRow, height, columns, placement => placement.ranges.length);
+  for (let i = 0; i < height - 1; i++) {
+    for (const { start, end, nextRow, ranges } of rows[startRow + i]) {
+      if (before[i][columns.get(start)] + ranges.length + after[nextRow - startRow][columns.get(end)] !== after[0][0]) continue;
+      for (const [offset, range] of ranges.entries()) {
+        const row = i + offset;
+        if (range.cut) {
+          const origin = cutOrigins[row] ??= { earliest: Infinity, latest: -Infinity };
+          origin.earliest = Math.min(origin.earliest, range.start);
+          origin.latest = Math.max(origin.latest, range.start);
+        } else {
+          audibleRows.add(row);
+        }
+      }
+    }
+  }
+  return { cutOrigins, audibleRows };
 }
 
 function confidentlyPlaced(rows, startRow, endRow, matches) {
@@ -267,38 +329,22 @@ function confidentlyPlaced(rows, startRow, endRow, matches) {
   const height = endRow - startRow + 1;
   const width = columns.size;
   if (!width || height * width > maxAlignmentCells) return;
-  const table = () => Array.from({ length: height }, () => new Float64Array(width));
-  const before = table();
-  const after = table();
-
-  // The prefix and suffix tables score monotone, non-overlapping paths with
-  // optional gaps in both the audio and the transcript.
-  for (let i = 0; i < height - 1; i++) {
-    for (let column = 0; column < width; column++) {
-      before[i][column] = Math.max(before[i][column], before[i][column - 1] ?? 0, before[i - 1]?.[column] ?? 0);
-    }
-    for (const { start, end, nextRow, score } of rows[startRow + i]) {
-      const target = before[nextRow - startRow];
-      const column = columns.get(end);
-      target[column] = Math.max(target[column], before[i][columns.get(start)] + score);
-    }
-  }
-
-  for (let i = height - 2; i >= 0; i--) {
-    for (const { start, end, nextRow, score } of rows[startRow + i]) {
-      const column = columns.get(start);
-      after[i][column] = Math.max(after[i][column], score + after[nextRow - startRow][columns.get(end)]);
-    }
-    for (let column = width - 1; column >= 0; column--) {
-      after[i][column] = Math.max(after[i][column], after[i][column + 1] ?? 0, after[i + 1][column]);
-    }
-  }
-
+  const hasCut = rows.slice(startRow, endRow).some(placements =>
+    placements.some(placement => placement.ranges.some(range => range.cut)));
+  const gate = hasCut ? gateAmbiguities(rows, startRow, height, columns) : undefined;
+  // Preserve coverage when a delayed cut has less timing evidence than
+  // nearby audible placements. Timing only ranks paths of the same coverage.
+  const coverageWeight = height * assistantMatchScore + alignmentMargin;
+  const value = hasCut
+    ? placement => coverageWeight * placement.ranges.length + Math.max(0, placement.score)
+    : placement => placement.score;
+  const { before, after } = alignmentTables(rows, startRow, height, columns, value);
   const competitive = after[0][0] - alignmentMargin;
   const support = Array.from({ length: height - 1 }, () => ({ earliest: Infinity, start: -Infinity, end: Infinity }));
   for (let i = 0; i < height - 1; i++) {
-    for (const { start, end, nextRow, score, ranges } of rows[startRow + i]) {
-      if (before[i][columns.get(start)] + score + after[nextRow - startRow][columns.get(end)] < competitive) continue;
+    for (const placement of rows[startRow + i]) {
+      const { start, end, nextRow, ranges } = placement;
+      if (before[i][columns.get(start)] + value(placement) + after[nextRow - startRow][columns.get(end)] < competitive) continue;
       for (const [offset, range] of ranges.entries()) {
         const common = support[i + offset];
         common.earliest = Math.min(common.earliest, range.start);
@@ -311,6 +357,10 @@ function confidentlyPlaced(rows, startRow, endRow, matches) {
     // If a competitive path can skip this caption or place it at a distinct
     // onset, there is insufficient evidence to attach it to the recording.
     if (earliest === Infinity || start - earliest > onsetTolerance || end <= start) continue;
+    const cut = gate?.cutOrigins[i];
+    // Duration scores can rank positions within an origin. Across a gate,
+    // require ordered caption coverage to rule out a different origin first.
+    if (cut && (gate.audibleRows.has(i) || Math.max(start, cut.latest) - Math.min(earliest, cut.earliest) > onsetTolerance)) continue;
     if (!before[i].some((score, column) => score + after[i + 1][column] >= competitive)) {
       matches[startRow + i] = { start, end };
     }
@@ -349,7 +399,11 @@ function assistantIntervals(fragments, marks, data) {
     startRow = row + 1;
     lastEnd = -Infinity;
   }
-  return matches.flatMap(({ start, end }, row) => overlap(data.provider, start, end, captions[row].eventId));
+  return matches.flatMap(({ start, end }, row) => {
+    const { eventId, receipt } = captions[row];
+    // An old cut can disprove another origin without providing a seek itself.
+    return end > receipt - assistantReceiptLag ? overlap(data.provider, start, end, eventId) : [];
+  });
 }
 
 export function createSpfReplay(body, fragments) {
