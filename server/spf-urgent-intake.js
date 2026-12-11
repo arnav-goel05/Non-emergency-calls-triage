@@ -1,9 +1,20 @@
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { isCuratedSingaporeLandmark, isPurePlanningAreaText } from './sg-geocoder.js';
+import { normalizeSpokenAddress, spokenAddressNumber } from './spf-triage-location.js';
 import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
 
 const neighbourQuestion = {
   route: 'neighbour-intake', text: 'Could you tell me what is happening now?',
+};
+const communityReferral = {
+  id: 'neighbour-community-resolution',
+  kind: 'guidance',
+  title: 'Community mediation',
+  text: 'If you feel safe doing so, you can talk to your neighbour calmly about the noise. If it continues, you can apply for voluntary mediation through the Community Mediation Centre.',
+  officialSource: {
+    label: 'MCCY Community Disputes Management Framework',
+    url: 'https://www.mccy.gov.sg/sectors/community/community-disputes-management-framework/',
+  },
 };
 const incidentLocation = {
   field: 'incidentLocation', label: 'Incident location', locationKind: 'incident', gap: 'Address or landmark',
@@ -14,7 +25,8 @@ const callerLocation = {
 const routineChecklist = [
   { field: 'complaint', label: 'Complaint', question: neighbourQuestion, needsAnswer: fields => !fields.complaintCurrent },
   { field: 'complaintTiming', label: 'Timing' },
-  { ...incidentLocation, gap: undefined },
+  { field: 'complaintSafety', label: 'Current safety', gap: 'Whether anyone is in immediate danger' },
+  incidentLocation,
   callerLocation,
 ];
 const urgentChecklist = [
@@ -36,7 +48,7 @@ const locationPatterns = [
 const correction = /\b(?:correction|actually|i mean|rather|instead|sorry|the correct address)\b/i;
 const explicitUncertainty = /\b(?:maybe|possibly|not sure|might be|could be|either|or|i think|somewhere)\b/i;
 const specificPlace = /\b(?:\d{6}|(?:block|blk)\s+\d+[a-z]?\s+\p{L}[\p{L}'-]*|(?:road|street|avenue|drive|lane|crescent|close|place|way|walk|terrace|circuit|grove|rise|mall|centre|center|plaza|station|library|hospital|school|market|park|court|interchange|hub|tower|residences?|hotel))\b/iu;
-const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?|.*\b(?:fight|attack(?:ing)?|scream(?:ing)?|happening|door|shouting)\b[^.!?]*?\s+)(?:at|near|in)\s+(?<place>(?:block|blk)\s+\d+[a-z]?\s+.+)/i;
+const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?|.*\b(?:fight|attack(?:ing)?|scream(?:ing)?|happening|door|shouting)\b[^.!?]*?\s+)(?:at|near|in)\s+(?<place>(?:block|blk)\s+.+)/i;
 const qualifiedSafety = /\b(?:as far as i (?:can tell|know)|i (?:think|guess|believe|assume)|seems?|sounds like|apparently|might|maybe|possibly|probably|not sure|can't tell|cannot tell)\b/i;
 const outside = /\b(?:the door|my door|outside my flat|inside my flat)\b/i;
 const injury = /\b(?:(?:someone|(?:no|every) ?one|nobody|everybody|he|she|they|i|we|my \w+) (?:is|are|am|was|were|got|has been|have been) (?:not )?(?:hurt|injured|bleeding|at risk)|there (?:are|were) no injuries)\b/i;
@@ -45,7 +57,10 @@ const noise = /\b(?:noise|noisy|(?:making|made) a racket|shouting|loud music|ban
 const currentTime = /\b(?:right now|at (?:the|this) moment|currently)\b/i;
 const noCurrentNoise = /\b(?:it(?:'s| is) (?:quiet|silent)|(?:he|she|they) (?:has|have) stopped|(?:there is|there's) no (?:noise|shouting))\b/i;
 const timing = /\b(?:(?:every|each|most) (?:day|night|evening|morning)|(?:last|this|all) (?:night|evening|morning)|(?:tonight|today|yesterday)|(?:keeps|keep) shouting)\b/i;
-const compare = value => value.toLowerCase().replace(/\bblock\b/g, 'blk').replace(/\s+/g, ' ').trim();
+const noImmediateDanger = /^(?:(?:no[ ,]+)?(?:(?:no one|nobody) is in (?:immediate )?danger|(?:everyone|everybody) is safe)|there(?:'s| is) no (?:immediate )?(?:danger|threat)|(?:it(?:'s| is)|this is) (?:just|only) (?:the )?(?:noise|loud music))$/i;
+const safetyContext = /\b(?:danger|threats?|(?:everyone|everybody) is safe)\b/i;
+const negatedNoise = /\b(?:no (?:more |current )?(?:noise|loud music|shouting)|(?:isn't|aren't|not) (?:playing loud music|shouting|banging|quarrelling|making noise))\b/i;
+const compare = value => normalizeSpokenAddress(value).toLowerCase().replace(/\bblock\b/g, 'blk').replace(/\s+/g, ' ').trim();
 
 export function createSpfUrgentIntake(ledger, locations) {
   const conflicts = new Map();
@@ -65,13 +80,19 @@ export function createSpfUrgentIntake(ledger, locations) {
       for (const candidate of candidates) {
         const index = text.indexOf(candidate, offset);
         offset = index + candidate.length;
-        const match = [...candidate.matchAll(pattern)].at(-1) ??
-          (urgent && field === 'incidentLocation' && !candidate.match(locationPatterns[0][1])
-            ? urgentBlockAddress.exec(candidate) : null);
+        const explicitMatch = [...candidate.matchAll(pattern)].at(-1);
+        const match = explicitMatch ?? (urgent && field === 'incidentLocation' && !candidate.match(locationPatterns[0][1])
+          ? urgentBlockAddress.exec(candidate) : null);
         if (!match || /\b(?:not|never|isn't|wasn't)\s*$/i.test(candidate.slice(0, match.index))) continue;
-        const place = match.groups.place.split(/[,;]|\s+(?:and|with|but)\s+|\s+not\s+/i)[0].trim();
-        if (!place || outside.test(place) || !(specificPlace.test(place) ||
-          isCuratedSingaporeLandmark(place) || isPurePlanningAreaText(place) || place.split(/\s+or\s+/i).some(isPurePlanningAreaText))) continue;
+        const raw = match.groups.place.trim();
+        // Keep a conjunction inside the house number before looking for the end of the place.
+        const prefixLength = spokenAddressNumber(raw)?.length ?? 0;
+        const suffix = raw.slice(prefixLength).split(/[,;]|\s+(?:and|with|but)\s+|\s+not\s+/i)[0];
+        const place = (raw.slice(0, prefixLength) + suffix).trim();
+        const lookup = normalizeSpokenAddress(place);
+        if (!explicitMatch && !/^(?:block|blk)\s+\d+[a-z]?\s+/i.test(lookup)) continue;
+        if (!place || outside.test(place) || !(specificPlace.test(lookup) ||
+          isCuratedSingaporeLandmark(lookup) || isPurePlanningAreaText(place) || place.split(/\s+or\s+/i).some(isPurePlanningAreaText))) continue;
         const corrected = correction.test(text.slice(0, index + match.index));
         const uncertain = explicitUncertainty.test(candidate);
         const previous = ledger.get(field);
@@ -100,16 +121,23 @@ export function createSpfUrgentIntake(ledger, locations) {
       captureLocations(current, clause, urgent);
       const fields = urgent ? [['injury', injury], ['callerSafety', safety]]
         : [['complaint', noise], ['complaintTiming', timing]];
-      const statement = clause.text.trim();
-      if (!urgent && currentTime.test(statement) && (noise.test(statement) || noCurrentNoise.test(statement)) &&
-          !qualifiedSafety.test(statement)) {
-        propose('complaintCurrent', current, statement, clause.start + clause.text.indexOf(statement));
+      const statement = clause.text.trim().replace(/[’‘]/g, "'");
+      const uncertain = qualifiedSafety.test(statement);
+      if (!urgent) {
+        const start = clause.start + clause.text.search(/\S/);
+        const literal = current.text.slice(start, start + statement.length);
+        if (currentTime.test(statement) && (noise.test(statement) || noCurrentNoise.test(statement))) {
+          propose('complaintCurrent', current, literal, start, { uncertain });
+        }
+        const confirmedSafe = noImmediateDanger.test(statement);
+        if (confirmedSafe || uncertain && safetyContext.test(statement)) {
+          propose('complaintSafety', current, literal, start, { uncertain: !confirmedSafe });
+        }
       }
       for (const [field, cue] of fields) {
         const match = cue.exec(clause.text.replace(/[’‘]/g, "'"));
-        if (!match) continue;
+        if (!match || field === 'complaint' && negatedNoise.test(statement)) continue;
         const trimmed = clause.text.trim();
-        const uncertain = urgent && qualifiedSafety.test(clause.text.replace(/[’‘]/g, "'"));
         const useClause = field === 'complaint' || uncertain;
         const start = clause.start + (useClause ? clause.text.indexOf(trimmed) : match.index);
         const length = useClause ? trimmed.length : match[0].length;
@@ -149,8 +177,19 @@ export function createSpfUrgentIntake(ledger, locations) {
     });
   }
 
+  function referral() {
+    const complaint = ledger.get('complaint');
+    const safety = ledger.get('complaintSafety');
+    const current = ledger.get('complaintCurrent');
+    const timing = ledger.get('complaintTiming');
+    const latestTiming = current ?? timing;
+    const facts = [complaint, safety, latestTiming];
+    if (facts.some(fact => fact?.status !== 'confirmed')) return null;
+    return { ...communityReferral, evidence: facts.flatMap(fact => fact.evidence) };
+  }
+
   return {
-    capture, project,
+    capture, project, referral,
     question: () => checklistQuestion(routineChecklist, ledger.snapshot().fields),
   };
 }

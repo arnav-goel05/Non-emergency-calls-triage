@@ -993,7 +993,7 @@ function isNamedSingaporeRoad(rawAddress) {
   return prefixTokens.some((t) => !GENERIC_PLACE_TOKENS.has(t) && !NON_STREET_MODIFIER_TOKENS.has(t));
 }
 
-function hasExplicitSgStreetOrBlock(rawAddress) {
+export function hasExplicitSgStreetOrBlock(rawAddress) {
   const normalized = normalizeText(rawAddress);
   if (!normalized || RELATIVE_PROXIMITY_PREFIX_RE.test(normalized)) return false;
   const sanitized = normalized

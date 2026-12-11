@@ -58,7 +58,7 @@ The provider sends live caption deltas with no finality flag. Atlas checks the a
 
 **Next steps**
 
-1. If the issue stays a routine, non-threatening neighbour dispute, offer the appropriate public community-resolution route. MCCY describes talking through ordinary issues when safe and voluntary Community Mediation Centre assistance where the dispute remains unresolved.
+1. When the caller describes the noise and its timing and explicitly says there is no immediate danger, Atlas offers the community-resolution route. The caller can talk to the neighbour if they feel safe doing so and apply for voluntary Community Mediation Centre assistance if the dispute continues. The guidance shows the MCCY source while playback is pending and links to Atlas's words once playback starts.
 2. If clear immediate danger appears, stop routine questions and deliver the prototype’s takeover notice. Show the red **Operator requested** state with the exact evidence. Keep the missing location visible without holding the request.
 3. Record **Handed off to operator** only after the demo confirms the operator joined. Preserve that as a separate transcript event. For a missed transfer, use the separate fallback below. Actual immediate police assistance in Singapore uses **999**, or **SMS 70999** when speaking is unsafe or the person cannot speak.
 

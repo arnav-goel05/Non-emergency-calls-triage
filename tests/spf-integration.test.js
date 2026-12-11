@@ -1157,6 +1157,104 @@ test('SPF microphone activation failure keeps the sealed intake replay and gives
 });
 
 
+test('SPF HTTP and SSE show the official routine neighbour referral with actual playback evidence', async t => {
+  const call = await scenario(t);
+  const updates = await call.operatorEvents();
+  t.after(() => updates.close());
+  call.say('I am calling about my neighbour making noise.');
+  assert.deepEqual((await call.state()).nextSteps, []);
+  await call.play('neighbour-intake');
+  call.say('I think they are playing loud music right now. No one is in danger as far as I can tell.');
+  assert.deepEqual((await call.state()).nextSteps, []);
+
+  const [answer] = call.say('They are playing loud music right now. No one is in danger. This happens every night.');
+  const referral = await call.speech();
+  assert.equal(referral?.id, 'neighbour-community-resolution');
+  assert.equal(referral.text, 'If you feel safe doing so, you can talk to your neighbour calmly about the noise. If it continues, you can apply for voluntary mediation through the Community Mediation Centre.');
+  const queued = await updates.until(state => state.nextSteps[0]?.playbackStatus === 'pending');
+  assert.equal(queued.urgency, 'Routine');
+  assert.equal(queued.nextSteps.length, 1);
+  const [step] = queued.nextSteps;
+  assert.equal(step.text, referral.text);
+  assert.equal(step.speechId, undefined);
+  assert.equal(step.officialSource.url, 'https://www.mccy.gov.sg/sectors/community/community-disputes-management-framework/');
+  assert.deepEqual([...new Set(step.evidence.map(anchor => anchor.eventId))], [answer.event_id]);
+  assert.equal(queued.details.find(row => row.label === 'Timing').value, 'every night');
+  assert.ok(queued.details.find(row => row.label === 'Incident location').gaps.includes('Address or landmark'));
+
+  await call.playback(referral.id, 'started');
+  const playing = await updates.until(state => state.nextSteps[0]?.playbackStatus === 'playing');
+  assert.equal(playing.nextSteps[0].speechId, referral.id);
+  assert.equal(playing.transcript.find(entry => entry.eventId === referral.id)?.text, referral.text);
+  await call.playback(referral.id, 'completed');
+  await updates.until(state => state.nextSteps[0]?.playbackStatus === 'played');
+  call.say('They are playing loud music right now. No one is in danger. This happens every night.');
+  assert.equal(await call.speech(), undefined);
+  const repeated = await call.state();
+  assert.equal(repeated.nextSteps.length, 1);
+  assert.equal(repeated.nextSteps[0].playbackStatus, 'played');
+  assert.equal(repeated.transcript.filter(entry => entry.eventId === referral.id).length, 1);
+});
+
+test('SPF live danger interrupts and removes playing routine neighbour guidance', async t => {
+  const call = await scenario(t);
+  const updates = await call.operatorEvents();
+  t.after(() => updates.close());
+  call.say('My neighbour is making noise.');
+  await call.play('neighbour-intake');
+  call.say('They are playing loud music right now. No one is in danger. This happens every night.');
+  const referral = await call.speech();
+  assert.equal(referral?.id, 'neighbour-community-resolution');
+  await call.playback(referral.id, 'started');
+
+  const danger = call.fragment('He is kicking my door right now.');
+  const urgent = await updates.until(state => state.handoff?.priority === 'urgent');
+  assert.deepEqual(urgent.nextSteps, []);
+  assert.equal(urgent.transcript.find(entry => entry.eventId === referral.id)?.playbackState, 'interrupted');
+  assert.equal((await call.speech()).id, 'handoff-notice');
+  assert.deepEqual(urgent.handoff.evidenceIds, [danger.event_id]);
+});
+
+test('SPF urgent handoff normalizes the spoken lookup number while retaining literal evidence', async t => {
+  const lookups = [];
+  const call = await scenario(t, { resolveLocation: (value, kind) => new Promise(resolve =>
+    lookups.push({ value, kind, resolve })) });
+  const updates = await call.operatorEvents();
+  t.after(() => updates.close());
+  call.say('My neighbour is making noise. It is happening in Toa Payoh.');
+  await call.play('neighbour-intake');
+  const previous = await call.state();
+  assert.equal(previous.details.find(row => row.label === 'Incident location').value, 'Toa Payoh');
+  call.fragment('He is kicking my door right now.');
+  const urgent = await updates.until(state => state.handoff?.priority === 'urgent');
+  assert.deepEqual(urgent.nextSteps, []);
+  assert.equal((await call.speech()).id, 'handoff-notice');
+
+  call.say('The incident address is one hundred and eighty-three toe pie yo sent roll.');
+  assert.equal((await call.state()).details.find(row => row.label === 'Incident location').value, 'Toa Payoh');
+  assert.deepEqual(lookups.map(({ value, kind }) => [value, kind]), [['Toa Payoh', 'incident']]);
+
+  const words = 'one hundred and eighty-three Toa Payoh Central';
+  const [caption] = call.say('The incident address is ' + words + ". I'm at Bishan Library.");
+  const current = await call.state();
+  const location = current.details.find(row => row.label === 'Incident location');
+  assert.equal(location.value, words);
+  assert.equal(location.superseded[0].value, 'Toa Payoh');
+  const [anchor] = location.evidence;
+  assert.equal(anchor.eventId, caption.event_id);
+  assert.equal(current.transcript.find(entry => entry.eventId === anchor.eventId).text.slice(anchor.start, anchor.end), words);
+  assert.equal(current.details.find(row => row.label === 'Caller location').value, 'Bishan Library');
+  assert.deepEqual(lookups.map(({ value, kind }) => [value, kind]), [
+    ['Toa Payoh', 'incident'], ['183 Toa Payoh Central', 'incident'], ['Bishan Library', 'caller'],
+  ]);
+  lookups[1].resolve({ latitude: 1.33336, longitude: 103.84887, label: 'Blk 183 Toa Payoh Central', precision: 'point' });
+  lookups[0].resolve({ latitude: 1.34, longitude: 103.85, label: 'Toa Payoh', precision: 'area' });
+  const mapped = await updates.until(state => state.details.some(row => row.location?.precision === 'point'));
+  assert.equal(mapped.details.find(row => row.label === 'Incident location').location.label, 'Blk 183 Toa Payoh Central');
+  assert.deepEqual(mapped.nextSteps, []);
+  assert.equal((await call.state()).details.find(row => row.label === 'Incident location').location.precision, 'point');
+});
+
 test('SPF urgent handoff preserves role-specific location and safety evidence through corrections and late lookups', async t => {
   const requests = [];
   const call = await scenario(t, { resolveLocation: (value, kind) => new Promise((resolve, reject) =>

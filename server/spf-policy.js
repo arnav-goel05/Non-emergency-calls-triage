@@ -186,10 +186,11 @@ export function createSpfPolicy(call, {
       return;
     }
     if (domain === 'neighbour') {
-      projectNeighbour();
+      const referral = projectNeighbour();
       const question = urgentIntake.question();
       const suffix = (neighbourRetry ? ':fallback' : '') + (neighbourResumptions ? `:resume-${neighbourResumptions}` : '');
-      action(question && { ...question, id: `${question.route}${suffix}`, retry: neighbourRetry, kind: 'question' });
+      action(referral ||
+        (question && { ...question, id: `${question.route}${suffix}`, retry: neighbourRetry, kind: 'question' }));
       return;
     }
     if (domain !== 'scam') return;
@@ -268,11 +269,25 @@ export function createSpfPolicy(call, {
     if (snapshot.handoff?.priority === 'urgent' && hasNeighbourEvidence(snapshot.handoff, snapshot.transcript)) {
       selectDomain('neighbour');
     }
+    const ownsConversation = handoff.ownsConversation();
+    const referral = !ownsConversation && urgentIntake.referral();
+    const speech = referral && spoken.get(referral.id);
+    const playbackStatus = speech?.completed ? 'played'
+      : speech?.settled ? 'unavailable' : speech?.started ? 'playing' : 'pending';
     call.update({
       intent: safetyIntent(snapshot.handoff, snapshot.transcript),
-      ...(!handoff.ownsConversation() && { urgency: 'Routine', nextSteps: [], outcome: null }),
+      ...(!ownsConversation && {
+        urgency: 'Routine',
+        nextSteps: referral ? [{
+          title: referral.title, text: referral.text, evidence: referral.evidence,
+          officialSource: referral.officialSource, playbackStatus,
+          ...(speech?.started && { speechId: speech.id }),
+        }] : [],
+        outcome: playbackStatus === 'played' ? { status: 'guidance-given', label: 'Guidance given' } : null,
+      }),
       details: urgentIntake.project(snapshot.handoff, snapshot.transcript),
     });
+    return referral;
   }
 
   function checkImmediateDanger() {
@@ -446,6 +461,7 @@ export function createSpfPolicy(call, {
       lastCompletedQuestion = undefined;
       if (domain === 'lost' && lostPlayback.start(next.id) && next.kind === 'guidance') project();
       if (domain === 'scam' && scam.playback({ ...event, questionId: next.questionId })) call.update(scam.project());
+      if (domain === 'neighbour' && next.kind === 'guidance') projectNeighbour();
       return;
     }
     if (!['completed', 'interrupted', 'stalled'].includes(event.state)) return;
@@ -453,7 +469,7 @@ export function createSpfPolicy(call, {
     if (currentSpeech?.id === event.id) currentSpeech = undefined;
     if (handoffActive && event.state === 'completed') return;
     if (event.state === 'completed') {
-      next.completed = true;
+      next.completed = next.started;
       const delivered = domain === 'lost' ? lostPlayback.finish(next.id) : next.started;
       if (next.kind === 'question' && delivered) lastCompletedQuestion = {
         ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs,
@@ -462,6 +478,10 @@ export function createSpfPolicy(call, {
       };
       if (domain === 'lost' && delivered && lostPlayback.getOutcome()) recovery.stopSilence();
       if (domain === 'scam' && delivered) scam.playback({ ...event, questionId: next.questionId });
+      if (domain === 'neighbour' && next.kind === 'guidance' && delivered) {
+        recovery.stopSilence();
+        projectNeighbour();
+      }
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
       else project();
     } else if (domain === 'lost' && lostPlayback.interrupt(next.id, event.reason ?? event.state)) {
@@ -477,6 +497,8 @@ export function createSpfPolicy(call, {
         (safetyInterruption || !handoffActive && event.state === 'stalled');
       if (scam.playback({ ...event, questionId: next.questionId, retry }) && !handoffActive) call.update(scam.project());
       if (retry && !handoffActive) scheduleQuestionFallback();
+    } else if (!handoffActive && domain === 'neighbour' && next.kind === 'guidance') {
+      projectNeighbour();
     } else if (!handoffActive && domain === 'neighbour' && next.route === 'neighbour-intake' &&
         !next.started && !next.retry && event.state === 'stalled') {
       neighbourRetry = true;
