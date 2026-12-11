@@ -16,11 +16,13 @@ const loss = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pi
 const lostItem = /\b(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|a|the|an)\s+([a-z -]+?)(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|[,.!?;]|$)/i;
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
-const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:the (?:real|actual|main) reason (?:for my call|i(?:'m| am) calling) is|i(?:'m| am) (?:actually |really )?calling (?:about|because)|what i(?:'m| am) calling about is)\s+(?<topic>.+)/i;
+const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:the (?:(?:real|actual|main) )?reason (?:for my call|i(?:'m| am) calling) is|i(?:'m| am) (?:actually |really )?calling (?:about|because)|what i(?:'m| am) calling about is)\s+(?<topic>.+)/i;
 const intentCorrection = /^\s*(?:actually|correction|sorry|i mean)\b[, ]+/i;
 const scamDisclosure = /\b(?:i(?:'ve| have) been scammed|i was scammed|(?:this|it) is (?:a |about a )?scam)\b/i;
 const unresolvedTopic = /\b(?:maybe|might|could be|heard about|example|training|hypothetical|not (?:a scam|calling))\b/i;
 const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
+const vagueAssistance = /^(?:i (?:need|want) (?:some )?help|can you help (?:me|us)|(?:i think )?there (?:is|might be|may be|could be) (?:a problem|something wrong))[\s.!?]*$/i;
+const clarification = { id: 'clarify-request', kind: 'question', text: 'What do you need help with?' };
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|huh|mhm|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
 // GPT-Live can end a nonlexical caption before writing the closing bracket.
@@ -138,7 +140,8 @@ export function createSpfPolicy(call, {
   let pendingRecoveryAssessment;
   let projectAfterUtterance = false;
   let urgentRequested = false;
-  let neighbourAttempts = 0;
+  let neighbourResumptions = 0;
+  let neighbourRetry = false;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -165,6 +168,7 @@ export function createSpfPolicy(call, {
       next = lostPlayback.claim(next);
       if (!next) return;
     } else if (spoken.has(next.id) || next.kind === 'question' && !next.retry && lastQuestions.has(next.text)) return;
+    next = { ...next };
     spoken.set(next.id, next);
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
@@ -189,8 +193,8 @@ export function createSpfPolicy(call, {
     if (domain === 'neighbour') {
       projectNeighbour();
       const question = urgentIntake.question();
-      const id = question && (neighbourAttempts ? `${question.route}:resume-${neighbourAttempts}` : question.route);
-      action(question && { ...question, id, kind: 'question' });
+      const suffix = (neighbourRetry ? ':fallback' : '') + (neighbourResumptions ? `:resume-${neighbourResumptions}` : '');
+      action(question && { ...question, id: `${question.route}${suffix}`, retry: neighbourRetry, kind: 'question' });
       return;
     }
     if (domain !== 'scam') return;
@@ -202,8 +206,21 @@ export function createSpfPolicy(call, {
   }
 
   function respond() {
+    if (!delegates.size || pending.size || callerStream !== undefined) return;
+    const { handoff: transfer, intent } = call.snapshot();
+    const questionContext = currentSpeech?.questionId?.startsWith('scam-report-review-')
+      ? 'The application is asking the caller to review a draft.'
+      : `The application is asking: ${currentSpeech?.text}`;
+    const context = [
+      domain && intent && `Server-selected intent: ${intent}.`,
+      transfer ? 'The application is handling the operator handoff.'
+        : handoff.ownsConversation() ? 'The application is checking immediate safety.'
+        : currentSpeech?.kind === 'question' ? questionContext
+        : currentSpeech ? 'The application is delivering approved guidance.' : undefined,
+      'Continue listening. Let the application ask questions and give guidance.',
+    ].filter(Boolean).join(' ');
     for (const event of delegates.values()) {
-      if (!event.signal?.aborted) event.respond('Atlas is handling the intake. Continue listening. Do not repeat or provide guidance.');
+      if (!event.signal?.aborted) event.respond(context);
     }
     delegates.clear();
   }
@@ -212,10 +229,48 @@ export function createSpfPolicy(call, {
     return [...pending.values()].sort((first, second) => first.offsetMs - second.offsetMs || first.sequence - second.sequence);
   }
 
+  function selectDomain(nextDomain) {
+    if (!nextDomain || nextDomain === domain) return;
+    const previous = currentSpeech;
+    currentSpeech = undefined;
+    lastCompletedQuestion = undefined;
+    projectAfterUtterance = false;
+    if (previous) {
+      spoken.delete(previous.id);
+      call.cancelSpeech('superseded', previous.id);
+    }
+    if (domain) lastQuestions.clear();
+    if (domain === 'lost') {
+      locations.clear();
+      lostPlayback.deactivate();
+    }
+    if (domain === 'scam') scam.deactivate(previous);
+    if (domain === 'neighbour') {
+      urgentLocations.clear();
+      neighbourResumptions += 1;
+      neighbourRetry = false;
+    }
+    domain = nextDomain;
+  }
+
+  function hasNeighbourEvidence(transfer, transcript) {
+    const anchors = transfer.evidence?.length ? transfer.evidence : transfer.evidenceIds.map(eventId => ({ eventId }));
+    const text = anchors.map(({ eventId, start, end }) =>
+      transcript.find(fragment => fragment.eventId === eventId)?.text.slice(start ?? 0, end) ?? '').join('');
+    return neighbourCue.test(callerAssertions(text, { omitReportedClaims: true }));
+  }
+
   function projectNeighbour() {
     const snapshot = call.snapshot();
     if (snapshot.handoff?.priority !== 'urgent' && domain !== 'neighbour') return;
-    call.update({ details: urgentIntake.project(snapshot.handoff, snapshot.transcript) });
+    if (snapshot.handoff?.priority === 'urgent' && hasNeighbourEvidence(snapshot.handoff, snapshot.transcript)) {
+      selectDomain('neighbour');
+    }
+    call.update({
+      ...(domain === 'neighbour' && { intent: 'Neighbour complaint' }),
+      ...(!handoff.ownsConversation() && { urgency: 'Routine', nextSteps: [], outcome: null }),
+      details: urgentIntake.project(snapshot.handoff, snapshot.transcript),
+    });
   }
 
   function checkImmediateDanger() {
@@ -292,23 +347,10 @@ export function createSpfPolicy(call, {
       : isScamIntake(text) ? 'scam'
       : lostRail.test(text) && loss.test(text) ? 'lost'
       : neighbour ? 'neighbour' : undefined;
-    if (nextDomain && nextDomain !== domain) {
-      if (domain) {
-        const previous = currentSpeech;
-        currentSpeech = undefined;
-        lastCompletedQuestion = undefined;
-        projectAfterUtterance = false;
-        if (previous) call.cancelSpeech('superseded', previous.id);
-        locations.clear();
-        lastQuestions.clear();
-        if (domain === 'lost') lostPlayback.deactivate();
-        if (domain === 'scam') scam.deactivate(previous);
-        if (domain === 'neighbour') neighbourAttempts += 1;
-      }
-      domain = nextDomain;
-      if (domain === 'neighbour') call.update({
-        intent: 'Neighbour complaint', urgency: 'Routine', nextSteps: [], outcome: null,
-      });
+    selectDomain(nextDomain);
+    if (!domain && text && callerClauses(text).every(clause => !clause.text.trim() || vagueAssistance.test(clause.text.trim()))) {
+      action(clarification);
+      return;
     }
 
     const question = lastCompletedQuestion;
@@ -379,19 +421,29 @@ export function createSpfPolicy(call, {
     assessMissingTranscript();
   }
 
+  function scheduleQuestionFallback() {
+    projectAfterUtterance = true;
+    if (callerStream === undefined) settleCaption();
+  }
+
   function onPlayback(event) {
     if (event.id === SPF_RECOVERY_PROMPTS.joke && event.state === 'completed') awaitingJokeAnswer = true;
     if (event.state === 'started' && Object.values(SPF_RECOVERY_PROMPTS).includes(event.id)) lastCompletedQuestion = undefined;
     const next = spoken.get(event.id);
-    if (!next) return;
+    if (!next || next.settled) return;
+    const handoffActive = handoff.ownsConversation();
     if (event.state === 'started') {
+      if (handoffActive) return;
       next.started = true;
       lastCompletedQuestion = undefined;
       if (domain === 'lost' && lostPlayback.start(next.id) && next.kind === 'guidance') project();
       if (domain === 'scam' && scam.playback({ ...event, questionId: next.questionId })) call.update(scam.project());
       return;
     }
+    if (!['completed', 'interrupted', 'stalled'].includes(event.state)) return;
+    next.settled = true;
     if (currentSpeech?.id === event.id) currentSpeech = undefined;
+    if (handoffActive && event.state === 'completed') return;
     if (event.state === 'completed') {
       next.completed = true;
       const delivered = domain === 'lost' ? lostPlayback.finish(next.id) : next.started;
@@ -401,18 +453,24 @@ export function createSpfPolicy(call, {
         pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
       };
       if (domain === 'lost' && delivered && lostPlayback.getOutcome()) recovery.stopSilence();
-      if (domain === 'scam') scam.playback({ ...event, questionId: next.questionId });
+      if (domain === 'scam' && delivered) scam.playback({ ...event, questionId: next.questionId });
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
       else project();
     } else if (domain === 'lost' && lostPlayback.interrupt(next.id, event.reason ?? event.state)) {
       if (next.kind === 'guidance' && event.reason !== 'superseded') project();
-      if (lostPlayback.relevantQuestion(next) &&
+      if (!handoffActive && lostPlayback.relevantQuestion(next) &&
           (event.reason === 'local_interruption' || event.state === 'stalled')) {
         projectAfterUtterance = true;
         if (callerStream === undefined) settleCaption();
       }
-    } else if (domain === 'scam' && scam.playback({ ...event, questionId: next.questionId })) {
-      call.update(scam.project());
+    } else if (domain === 'scam') {
+      const retry = !handoffActive && next.kind === 'question' && !next.started && !next.retry && event.state === 'stalled';
+      if (scam.playback({ ...event, questionId: next.questionId, retry }) && !handoffActive) call.update(scam.project());
+      if (retry) scheduleQuestionFallback();
+    } else if (!handoffActive && domain === 'neighbour' && next.route === 'neighbour-intake' &&
+        !next.started && !next.retry && event.state === 'stalled') {
+      neighbourRetry = true;
+      scheduleQuestionFallback();
     }
   }
 
