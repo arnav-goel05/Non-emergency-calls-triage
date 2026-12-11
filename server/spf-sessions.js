@@ -99,6 +99,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let mediaInterrupted = false;
     let activeSpeech;
     let routineSpeechHeld = false;
+    let providerSpeechHeld = false;
     let segment;
     let policy;
     let speechTimer;
@@ -154,6 +155,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       return {
         ...base, handoff: callerHandoff, speech: activeSpeech,
         routineSpeechHeld: routineSpeechHeld || mediaHoldsSpeech(activeSpeech),
+        providerSpeechHeld,
         freshProviderSpeech: freshStart !== undefined ? interruption.id : undefined,
         freshProviderStart: freshStart,
         failedProviderYield: interruption?.failed ? interruption.id : undefined,
@@ -248,6 +250,13 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       publish();
     }
 
+    function holdProviderSpeech(held) {
+      if (providerSpeechHeld === held) return;
+      providerSpeechHeld = held;
+      if (!held) settleProviderRecovery();
+      publish();
+    }
+
     function advanceSpeech() {
       if (state !== 'active' || activeSpeech || !disclosureDone || queue.length === 0) return;
       const next = queue.findIndex(item => !speechHeld(item));
@@ -275,7 +284,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       publish();
     }
 
-    function speak({ id: itemId, text, priority = 'normal', deferDuringCallerTurn = false, requiresHealthyInput = false }) {
+    function speak({
+      id: itemId, text, priority = 'normal', deferDuringCallerTurn = false, requiresHealthyInput = false, preemptProvider = false,
+    }) {
       if (!isActive() || !speechId(itemId) || typeof text !== 'string' || !text.trim() || text.length > 1500) return false;
       if (speechIds.has(itemId)) {
         diagnostic('audio.speech_duplicate', { id: itemId, duplicate: true });
@@ -291,6 +302,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       queue.push({
         id: itemId, text, priority: priority === 'urgent' ? 'urgent' : 'normal', deferDuringCallerTurn,
         ...(requiresHealthyInput && { requiresHealthyInput }),
+        ...(preemptProvider && { preemptProvider }),
       });
       diagnostic('audio.speech_queued', { id: itemId });
       advanceSpeech();
@@ -344,7 +356,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function settleProviderRecovery() {
       const recovery = interruption?.recovery;
-      if (!recovery || recovery.outcome || routineSpeechHeld) return;
+      if (!recovery || recovery.outcome || routineSpeechHeld || providerSpeechHeld) return;
       // Policy publishes any application response before releasing the hold.
       if (recovery.turn !== callerTurn || localResponseTurn === callerTurn || activeSpeech || queue.length || dashboard.handoff) {
         recovery.outcome = 'superseded';
@@ -782,7 +794,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     const scoped = {
-      id, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, closeProvider, end: finish, diagnostic,
+      id, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
       cutoffReplay() {
         replayClosed = true;
       },

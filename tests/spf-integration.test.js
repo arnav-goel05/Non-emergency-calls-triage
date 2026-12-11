@@ -1391,6 +1391,70 @@ test('SPF requires a fresh mic onset after completed repeat playback for a secon
   assert.equal(snapshot.transcript.filter(fragment => fragment.eventId === repeat.id).length, 1);
 });
 
+test('SPF holds native audio through an uncaptioned turn and recognizes a fresh truncated noise caption', async t => {
+  const call = await scenario(t);
+  const nativeHeld = async () => (await call.caller()).data.providerSpeechHeld;
+  const nativeGate = state => call.caller('/media', {
+    attempt: call.attempt, kind: 'media', state, id: 'provider-gate-1',
+  });
+  assert.equal(await nativeHeld(), false);
+  call.clock.tick(1_000);
+  await call.media('speech_started', 1_000);
+  assert.equal((await nativeGate('provider_yield')).data.outcome, 'requested');
+  call.clock.tick(400);
+  await call.media('speech_ended');
+  call.clock.tick(35);
+  assert.equal(await nativeHeld(), true);
+  await nativeGate('playback_blocked');
+  assert.equal(await call.speech(), undefined);
+
+  call.clock.tick(65);
+  const repeat = await call.speech();
+  assert.equal(repeat.id, 'recovery-repeat-request');
+  await call.playback(repeat.id, 'started');
+  call.clock.tick(1_200);
+  await call.playback(repeat.id, 'completed', 2_800);
+  assert.equal(await nativeHeld(), true);
+
+  call.clock.tick(425);
+  await call.media('speech_started', 3_225);
+  call.clock.tick(400);
+  const noise = call.fragment(' [clear throat', 'input', 3_225, 3_500);
+  await call.media('speech_ended');
+  call.clock.tick(100);
+  const snapshot = await call.state();
+  assert.equal(snapshot.handoff.priority, 'ordinary');
+  assert.deepEqual(snapshot.handoff.evidenceIds, [noise.event_id]);
+  assert.equal(snapshot.conversationStatus, 'unclear-after-repeat');
+  assert.equal(snapshot.transcript.filter(fragment => fragment.eventId === repeat.id).length, 1);
+});
+
+test('SPF uses an observed burst for a truncated noise caption and preserves subsequent words', async t => {
+  for (const [text, observe, priority] of [
+    [' [clear throat', false, undefined],
+    [' [clear throat I left a backpack on the MRT.', true, undefined],
+    [' [clear throat My neighbour is kicking my door right now.', true, 'urgent'],
+  ]) {
+    const call = await scenario(t);
+    call.say('I am calling about…');
+    await call.playback('recovery-repeat-request', 'started');
+    call.clock.tick(800);
+    await call.playback('recovery-repeat-request', 'completed', 1_000);
+    call.clock.tick(425);
+    if (observe) await call.media('speech_started', 1_425);
+    call.clock.tick(400);
+    call.fragment(text);
+    if (observe) await call.media('speech_ended');
+    call.clock.tick(100);
+    const snapshot = await call.state();
+    assert.equal(snapshot.handoff?.priority, priority, text);
+    if (text.includes('backpack')) {
+      assert.equal(snapshot.intent, 'MRT lost property');
+      assert.equal((await call.caller()).data.providerSpeechHeld, false);
+    }
+  }
+});
+
 test('SPF resumes intake on an intelligible repeat or starts an urgent transfer immediately on danger', async t => {
   const understood = await scenario(t);
   understood.say('I am calling about…');
@@ -1656,6 +1720,7 @@ test('SPF suppresses stale native audio recovery after a spoken draft review and
   assert.equal((await call.state()).nextSteps.at(-1).title, 'Draft awaiting confirmation');
 
   await call.media('speech_started', 5000);
+  call.fragment('Can you hear me?');
   await call.media('speech_ended');
   assert.deepEqual((await post('playback_blocked')).data, { ok: true, outcome: 'scheduled' });
   assert.equal(await call.speech(), undefined);

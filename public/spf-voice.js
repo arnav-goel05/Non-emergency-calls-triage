@@ -269,7 +269,8 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
 
   function showRecoveryNotice(current, gate) {
     if (run !== current || current.interruption !== gate || current.providerClosed || current.providerClosing ||
-        current.providerLost || current.micStart !== undefined || current.routineSpeechHeld || current.local || current.recoveryNotice ||
+        current.providerLost || current.micStart !== undefined || current.routineSpeechHeld || current.providerSpeechHeld ||
+        current.local || current.recoveryNotice ||
         current.localResponseTurn === current.callerTurn || gate.superseded) return;
     current.recoveryNotice = true;
     onStatus('AI audio unavailable');
@@ -279,7 +280,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
   function checkProviderGate(current, remoteSignal, now) {
     const gate = current.interruption;
     if (!gate) return;
-    const callerOrApplicationSpeaking = current.micStart !== undefined || current.local;
+    const callerOrApplicationSpeaking = current.micStart !== undefined || current.local || current.providerSpeechHeld;
     if (callerOrApplicationSpeaking || current.remoteStalled || remoteAudio.paused || !current.providerOutput) {
       if (callerOrApplicationSpeaking) gate.blockedAt = now;
       gate.quietSince = undefined;
@@ -306,7 +307,8 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
         }
       }
     }
-    if (current.micStart !== undefined || current.localResponseTurn === current.callerTurn || gate.superseded) return;
+    if (current.micStart !== undefined || current.providerSpeechHeld ||
+        current.localResponseTurn === current.callerTurn || gate.superseded) return;
     if (gate.reportedAt !== undefined) {
       if (now - gate.reportedAt >= recoveryNoticeMs) showRecoveryNotice(current, gate);
     } else if (!current.local && gate.candidateAt === undefined &&
@@ -363,13 +365,19 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
           (!current.interruption && now - current.lastCallerSpeech < callerFloorMs));
         const callerMightStart = newProviderSegment && micSignal;
         const applicationHasFloor = current.local?.startedAt || current.local?.priority === 'urgent';
-        if ((callerHasFloor || applicationHasFloor) && (remoteSignal || outputLevel > 0.003) &&
+        const recoveryOwnsOutput = newProviderSegment && current.providerSpeechHeld;
+        if (recoveryOwnsOutput && (remoteSignal || outputLevel > 0.003)) current.providerNeedsDrain = true;
+        // A suppressed burst can still occupy the delay line after policy releases the floor.
+        if (!recoveryOwnsOutput && now - current.lastRemoteSignal >= outputDrainMs && outputLevel <= 0.003) {
+          current.providerNeedsDrain = false;
+        }
+        if (!recoveryOwnsOutput && (callerHasFloor || applicationHasFloor) && (remoteSignal || outputLevel > 0.003) &&
             !current.remoteStalled && !remoteAudio.paused) {
           cutProvider(current, now, true);
         }
         checkProviderGate(current, remoteSignal, now);
         muteProvider(current, !current.mediaReady || current.remoteStalled || remoteAudio.paused || callerHasFloor || callerMightStart ||
-          Boolean(current.interruption || applicationHasFloor));
+          Boolean(current.interruption || applicationHasFloor || recoveryOwnsOutput || current.providerNeedsDrain));
         if (!current.providerMuted && !remoteAudio.paused) {
           const outputSignal = outputLevel > 0.003;
           current.tracker.sample(outputSignal, now);
@@ -384,8 +392,9 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
         const urgent = current.local.priority === 'urgent';
         const held = current.local.deferDuringCallerTurn && current.routineSpeechHeld ||
           current.local.requiresHealthyInput && (current.muted || current.remoteStalled);
-        if (urgent || (!held && !current.tracker.playing() && current.micStart === undefined &&
-            (current.providerClosed || current.providerClosing || current.interruption || now - current.lastRemoteSignal > 400))) {
+        if (urgent || (!held && current.micStart === undefined && (current.local.preemptProvider ||
+            !current.tracker.playing() &&
+            (current.providerClosed || current.providerClosing || current.interruption || now - current.lastRemoteSignal > 400)))) {
           playLocal(current, current.local);
         }
       }
@@ -415,7 +424,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
 
   function playLocal(current, item) {
     if (item.preparing) return;
-    if (!current.providerClosed && !current.providerClosing && (item.priority === 'urgent' || current.stalledProvider)) {
+    if (!current.providerClosed && !current.providerClosing && (item.priority === 'urgent' || item.preemptProvider || current.stalledProvider)) {
       cutProvider(current, performance.now());
     }
     if (!item.buffer || !current.applicationOutput) {
@@ -693,6 +702,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
       }
       const speech = snapshot.speech;
       run.routineSpeechHeld = snapshot.routineSpeechHeld;
+      run.providerSpeechHeld = snapshot.providerSpeechHeld;
       const holdingUnheard = run.routineSpeechHeld && run.local?.deferDuringCallerTurn &&
         run.local.startedAt && !run.speechIds.has(run.local.id);
       if (run.local?.id === speech?.id && !holdingUnheard) return;

@@ -288,6 +288,57 @@ test('failed yield and a no-op playback report produce bounded visible recovery'
   assert.equal(state.posts.some(item => item.kind === 'playback' && item.id === 'provider-1'), false);
 });
 
+test('unclear recovery keeps unsolicited provider audio out of the repeat and drains its tail', async t => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(640, { microphone: 0.04 });
+  state.voice.update({ state: 'active', providerSpeechHeld: true, routineSpeechHeld: true });
+  state.tick(1120, { microphone: 0 });
+  state.voice.update({ state: 'active', providerSpeechHeld: true });
+  state.tick(400, { provider: 0.025 });
+  assert.equal(state.audio.srcObject.gated(), true);
+  const speech = {
+    id: 'recovery-repeat-request', text: 'I could not make that out. Could you say it once more?',
+    deferDuringCallerTurn: true, requiresHealthyInput: true, preemptProvider: true,
+  };
+  state.voice.update({ state: 'active', providerSpeechHeld: true, speech });
+  state.tick(40);
+  assert.equal(state.utterance?.text, speech.text);
+  state.utterance.onend();
+
+  state.voice.update({ state: 'active', providerSpeechHeld: false });
+  state.tick(600);
+  assert.equal(state.audio.srcObject.gated(), true);
+  state.tick(400, { provider: 0 });
+  state.tick(240, { provider: 0.02 });
+  await state.flush();
+  assert.equal(state.heard.find(level => level > 0), 0.02);
+  assert.equal(state.heard.includes(0.025), false);
+  assert.deepEqual(state.posts.filter(({ state }) => state === 'started' || state === 'completed')
+    .map(({ id, state }) => [id, state]), [
+    ['demo-disclosure', 'started'], ['demo-disclosure', 'completed'],
+    [speech.id, 'started'], [speech.id, 'completed'], ['provider-1', 'started'],
+  ]);
+});
+
+test('an approved repeat yields a provider segment already in playback while retaining its heard prefix', async t => {
+  const state = browser(t);
+  await state.voice.start();
+  state.tick(400, { provider: 0.025 });
+  const prefix = state.heard.filter(Boolean);
+  assert.ok(prefix.length);
+  const speech = { id: 'recovery-repeat-request', text: 'Could you say it once more?', preemptProvider: true };
+  state.voice.update({ state: 'active', providerSpeechHeld: true, speech });
+  state.tick(40);
+  assert.equal(state.utterance?.text, speech.text);
+  assert.deepEqual(state.heard.filter(Boolean), prefix);
+  await state.flush();
+  assert.deepEqual(state.posts.filter(({ id }) => id === speech.id || id === 'provider-1')
+    .map(({ id, state }) => [id, state]), [
+    ['provider-1', 'started'], ['provider-1', 'interrupted'], [speech.id, 'started'],
+  ]);
+});
+
 test('native audio unavailability stays hidden while the caller excerpt is settling', async t => {
   const state = browser(t, { playback_blocked: { ok: true, outcome: 'unavailable' } });
   await state.voice.start();
