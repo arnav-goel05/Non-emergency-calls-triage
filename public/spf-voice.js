@@ -765,7 +765,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
   async function playScenarioClip(url, { signal, beforePlay, id, speaker } = {}) {
     const current = run;
     if (!current?.synthetic || !current.mediaReady) throw new Error('The scenario audio connection is unavailable.');
-    if (current.scenarioClip) throw new Error('A scenario clip is already playing.');
+    if (current.scenarioClip || current.scenarioOperatorClip) throw new Error('A scenario clip is already playing.');
     const active = AbortSignal.any([current.abort.signal, ...(signal ? [signal] : [])]);
     const buffer = current.scenarioClips.get(url) ?? await loadScenarioClip(current, url, active);
     await beforePlay?.();
@@ -785,7 +785,8 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       // Before takeover there is no human receiver to monitor the caller.
       if (!id) source.connect(current.context.destination);
     }
-    current.scenarioClip = source;
+    const playing = speaker === 'operator' ? 'scenarioOperatorClip' : 'scenarioClip';
+    current[playing] = source;
     try {
       await new Promise((resolve, reject) => {
         const cancel = () => {
@@ -804,8 +805,8 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       return Math.round(buffer.duration * 1000);
     } finally {
       source.disconnect();
-      current.scenarioClip = undefined;
-      current.lastMicSignal = -Infinity;
+      current[playing] = undefined;
+      if (speaker !== 'operator') current.lastMicSignal = -Infinity;
     }
   }
 
