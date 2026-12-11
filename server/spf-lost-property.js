@@ -2,7 +2,7 @@ import {
   findMrtLines, findMrtOperators, getMrtLine, getMrtOperator,
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
 } from './spf-mrt-directory.js';
-import { callerAssertionEvidence } from './spf-caller-text.js';
+import { callerAssertionEvidence, callerClauses } from './spf-caller-text.js';
 import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
 
 export const LOST_PROPERTY_RULE_VERSION = 'spf-mrt-lost-property-v1';
@@ -27,21 +27,61 @@ const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait)\b
 const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|wasn't|am not)\s+sure|(?:don't|do not)\s+(?:know|remember)|can't\s+remember|possibly|probably|either)\b/i;
 const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
 const THEFT_DENIED = /\b(?:no (?:suspected )?theft|(?:i|we) (?:didn't|did not|don't|do not) (?:have (?:any )?reason to )?(?:think|suspect|believe)|no (?:reason|sign|evidence) (?:of|to (?:think|suspect|believe))|(?:wasn't|was not|not|never|didn't get|did not get) (?:stolen|theft|taken|pickpocketed)|(?:nobody|no one) (?:took|stole|snatched))\b/i;
+const NO_ONE_TOOK_ITEM = /\b(?:nobody|no one) (?:took|stole|snatched) (?:it\b|(?:my|our)\s+\p{L})/iu;
 const SIMPLY_MISPLACED = /\b(?:i|we) (?:have )?(?:just|only|simply) (?:left|lost|forgot|misplaced) (?:it|the |my |our )\b/i;
 const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|suggest|mean|tell)|(?:asked|wondered)\s+(?:me\s+)?(?:if|whether)|(?:if|hypothetically|for example|in the story|in a movie|quoted|quoting))\b/i;
+const REPORTED_ASSERTION = /\b(?:said|says|claimed|claims|told (?:me|us)|heard|read)\b/i;
 const SCOPED_THEFT = /\b(?:(?:stole|snatched|took) (?:it|this|my|our|the)\b|(?:it|this|my|our|the) [^.!?;]*\b(?:stolen|snatched|pickpocketed|taken)\b|(?:i|we) (?:was|were|got) pickpocketed|(?:i|we) (?:think|suspect|believe)[^.!?;]*\btheft)\b/i;
 const OTHER_TRAVELLER = /\b(?:(?:my|your|his|her|their)\s+(?:friend|family|partner|colleague|brother|sister|wife|husband|parent|mother|father|son|daughter|child|neighbou?r|coworker)|he|she|they|someone|somebody|another passenger)\s+(?:was|were|took|got|rode|used|said|thought)\b/i;
 const NEITHER_ANSWER = /\b(?:no idea|can't tell|can't say|cannot tell|cannot say|hard to say|not sure|don't know|do not know)\b/i;
+const BARE_THEFT_UNCERTAINTY = /^(?:(?:i|we)(?:'m|'re| am| are)?\s+)?(?:(?:really|still)\s+)?(?:not sure|don't know|do not know|no idea|(?:can't|cannot) (?:tell|say)|hard to say)[.!]*$/i;
 const ROUTE_UNKNOWN_REPLY = /^(?:no[, ]+)?(?:(?:i|we)(?:'m|'re| am| are)? (?:still )?)?(?:not sure|unsure|(?:really )?(?:don't|do not) (?:know|remember)|(?:can't|cannot) (?:tell|say|remember)|no idea)(?:\s+(?:(?:which|what) (?:mrt line|line|operator|company|one)\b[^,.!?]*|between (?:those|the two) lines))?(?:[, ]+sorry)?[.!\s]*$/i;
 
-const STATION_NAME = String.raw`([\p{L}][\p{L}\d’' -]*?)(?=\s+(?:and|but|then|before|after|about|around|to|for|when|where|towards?|on|not)\b|[,.;!?]|$)`;
+const STATION_WORDS = String.raw`[\p{L}][\p{L}\d’' -]*?`;
+const STATION_BOUNDARY = String.raw`(?=\s+(?:and|but|then|before|after|about|around|to|for|when|where|towards?|on|not)\b|[,.;!?]|$)`;
+const STATION_NAME = `(${STATION_WORDS})${STATION_BOUNDARY}`;
+const BOARDING = String.raw`(?:boarded|got on|joined|caught)(?:\s+(?:the|a|an)\s+[^,.;!?]+?\s+)?\s+(?:at|from)\s+`;
+const ALIGHTING = String.raw`(?:alighted|got off|exited)(?:\s+(?:the|a|an)\s+[^,.;!?]+?\s+)?\s+at\s+`;
+const TRAVELLER = String.raw`(?:I(?: had)?|we)\s+`;
 const JOURNEY_CAPTURES = [
   [LOST_PROPERTY_FIELDS.timing, /\b((?:(?:about|around|roughly|approximately)\s+)?(?:\d+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|half)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine)| an?)?)\s+(?:minutes?|hours?|days?)\s+ago|earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last night|(?:about |around |at )?\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi],
   [LOST_PROPERTY_FIELDS.boarding, new RegExp(String.raw`\b(?:(?<=\bI )|(?<=\bwe )|(?<=\bI had ))(?:boarded|got on|joined|caught)(?:\s+(?:the|a|an)\s+[^,.;!?]+?\s+)?\s+(?:at|from)\s+` + STATION_NAME + String.raw`|\bboarding station (?:was|is)\s+` + STATION_NAME, 'giu')],
-  [LOST_PROPERTY_FIELDS.alighting, new RegExp(String.raw`\b(?:(?<=\bI )|(?<=\bwe )|(?<=\bI had ))(?:alighted|got off|exited)(?:\s+(?:the|a|an)\s+[^,.;!?]+?\s+)?\s+at\s+` + STATION_NAME + String.raw`|\balighting station (?:was|is)\s+` + STATION_NAME, 'giu')],
+  [LOST_PROPERTY_FIELDS.alighting, new RegExp(
+    String.raw`\b${TRAVELLER}(?:${BOARDING}${STATION_WORDS}${STATION_BOUNDARY}\s*,?\s+and\s+(?:then\s+)?)?${ALIGHTING}${STATION_NAME}|\balighting station (?:was|is)\s+${STATION_NAME}`, 'giu',
+  )],
   [LOST_PROPERTY_FIELDS.station, /\b(?:at|near|inside)\s+([\p{L}][\p{L}\d’' -]*?\s+(?:MRT(?:\s+station)?|station))\b/giu],
   [LOST_PROPERTY_FIELDS.direction, new RegExp(String.raw`\b(?:headed|heading|going|bound|travelling|traveling)\s+towards?\s+` + STATION_NAME, 'giu')],
 ];
+
+const ITEM_NAME = String.raw`(?<item>[\p{L}\p{N}][\p{L}\p{N}'’ -]*?)`;
+const ITEM_MENTIONS = [
+  new RegExp(String.raw`\b(?:i|we)(?:['’]ve| have| had)?\s+(?:(?:just|only|simply|maybe|possibly|might have|may have|could have)\s+)?(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|our|a|an|the)\s+${ITEM_NAME}(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|,|$)`, 'diu'),
+  new RegExp(String.raw`^\s*(?:(?:maybe|perhaps|possibly|i think)\s+)?(?:my|our)\s+${ITEM_NAME}\s+(?:is|was|might be|may be|could be)\s+still\s+(?:on|in|at)\s+[^,]{0,60}\b(?:mrt|train|rail|station|platform|line)\b`, 'diu'),
+];
+
+function lostItemMentions(text) {
+  return callerClauses(text).flatMap(clause => {
+    if (clause.question) return [];
+    const match = ITEM_MENTIONS.map(pattern => pattern.exec(clause.text)).find(Boolean);
+    const intro = match && clause.text.slice(0, match.index);
+    if (!match || META_THEFT.test(intro) || REPORTED_ASSERTION.test(intro)) return [];
+    const value = match.groups.item.trim();
+    const start = clause.start + match.indices.groups.item[0];
+    return [{
+      value, start, end: start + value.length,
+      uncertain: UNCERTAIN.test(clause.text.slice(0, match.index + match[0].length)),
+    }];
+  });
+}
+
+export function captureLostItem(ledger, text, evidence) {
+  const item = lostItemMentions(text).at(-1);
+  if (!item) return;
+  applyLostPropertyProposal(ledger, {
+    field: LOST_PROPERTY_FIELDS.item, value: item.value, evidence: evidence(item.start, item.end),
+    correction: CORRECTION.test(text),
+  });
+}
 
 function journeyMentions(text, field) {
   const [, pattern] = JOURNEY_CAPTURES.find(([name]) => name === field) ?? [];
@@ -137,8 +177,17 @@ function latestTheftAssertion(text) {
     sentence.split(/\b(?:but|however|actually|instead)\b/i));
   for (const clause of clauses.reverse()) {
     const statement = normalized(clause);
-    if (NEITHER_ANSWER.test(statement)) return { value: 'unknown', uncertain: true };
     if (META_THEFT.test(statement)) continue;
+    if (BARE_THEFT_UNCERTAINTY.test(statement) ||
+        NEITHER_ANSWER.test(statement) && (THEFT.test(statement) || NO_ONE_TOOK_ITEM.test(statement))) {
+      return { value: 'unknown', uncertain: true };
+    }
+    const denial = NO_ONE_TOOK_ITEM.exec(statement);
+    if (denial) {
+      const intro = statement.slice(0, denial.index);
+      if (REPORTED_ASSERTION.test(intro) || /\b(?:don't|do not|didn't|did not)\s+(?:think|believe)\b/i.test(intro)) continue;
+      return { value: 'no', uncertain: UNCERTAIN.test(statement) };
+    }
     if (THEFT.test(statement)) {
       if (THEFT_DENIED.test(statement)) return { value: 'no' };
       if (SCOPED_THEFT.test(statement)) {
@@ -182,10 +231,11 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
       return questionRoute === 'clarify-operator' &&
         (ROUTE_UNKNOWN_REPLY.test(exact.trim()) || competingLines(exact).length > 1)
         ? { value: 'unknown', uncertain: true } : null;
-    case LOST_PROPERTY_FIELDS.item:
-      return normalized(exact) === clean && !/\n/.test(exact)
-        ? { value: exact.trim(), uncertain: UNCERTAIN.test(conversation), affectsRouting: false }
-        : null;
+    case LOST_PROPERTY_FIELDS.item: {
+      const mention = lostItemMentions(conversation).at(-1);
+      return mention && normalized(mention.value) === clean && normalized(exact) === clean
+        ? { value: exact.trim(), uncertain: mention.uncertain, affectsRouting: false } : null;
+    }
     case LOST_PROPERTY_FIELDS.theft: {
       // A short reply only has meaning when the application asked this question.
       if (questionRoute === 'clarify-theft' && (

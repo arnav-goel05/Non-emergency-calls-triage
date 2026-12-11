@@ -41,11 +41,23 @@ const ownedPayment = /\b(?:my|our) (?:bank )?(?:account|payment|transfer|money)\
 const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
 const compromised = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
 const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/i;
+const noAccountAccess = /\b(?:nobody|no one)\s+(?:got into|accessed|logged in to|logged into)\s+(?:my|our)\s+(?:bank(?:ing)? account|(?:credit |debit )?card)\b/i;
 const timeWords = 'a few|a couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half an|an|a|\\d{1,3}';
 const timeExpression = new RegExp(`^(?:just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|earlier today|(?:${timeWords}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\\d{1,2}(?::[0-5]\\d)? ?(?:a\\.?m\\.?|p\\.?m\\.?))$`);
 const amountNumber = '(?:[1-9]\\d{0,5}|[1-9]\\d{0,2}(?:,\\d{3}){1,2})(?:\\.\\d{1,2})?|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a|hundred|thousand|and)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and)){0,7}';
 const amountExpression = new RegExp(`^(?:(?:(?:sgd|usd|aud) ?|(?:s|us|a)?\\$ ?)(?:${amountNumber})|(?:${amountNumber}) (?:(?:singapore|us|american|australian) )?dollars?|(?:${amountNumber}) (?:sgd|usd|aud))$`);
 const uncertainWords = /\b(?:might have|may have|could have|maybe|possibly|not sure|unsure|i think|i don't know|i do not know|what if|if i)\b/;
+
+function accountDenial(clause) {
+  const access = noAccountAccess.exec(clause);
+  if (access) {
+    const intro = clause.slice(0, access.index).trim();
+    // An omitted subject is safe here only after a caller's own transfer denial.
+    if (!intro || /^(?:i|we)\b[^,.;!?]*\band$/i.test(intro) && noTransfer.test(normalise(intro)) &&
+        !/\b(?:said|think|believe|told|heard|assume|claim)\b/i.test(intro)) return access;
+  }
+  return noCompromise.exec(clause);
+}
 
 function scamClauses(text) {
   return callerClauses(text).filter(clause => !clause.question).flatMap(clause => {
@@ -201,10 +213,10 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       }
       return null;
     case SCAM_FIELDS.accountCompromised: {
-      const clause = clauses.findLast(clause => noCompromise.test(clause) || compromised.test(clause));
+      const clause = clauses.findLast(clause => accountDenial(clause) || compromised.test(clause));
       if (!clause || !captured || !clause.includes(captured) && !captured.includes(clause) ||
           reportedExposure.test(clause) || candidate === 'compromised' && !directExposure.test(clause)) return null;
-      return candidate === (noCompromise.test(clause) ? 'not_compromised' : 'compromised')
+      return candidate === (accountDenial(clause) ? 'not_compromised' : 'compromised')
         ? { value: candidate, ...flags(clause) } : null;
     }
     case SCAM_FIELDS.transferTiming: {
@@ -294,7 +306,7 @@ function captureFacts(ledger, current, answerField) {
   };
 
   const clauses = scamClauses(text.replace(/[’‘]/g, "'")).filter(clause => clause.text.trim()).reverse().map(clause => {
-    const denial = noCompromise.exec(clause.text);
+    const denial = accountDenial(clause.text);
     return { ...clause, exposure: denial ?? compromised.exec(clause.text), denied: Boolean(denial) };
   });
   const transferExcerpts = clauses.flatMap(({ text, start, exposure }) => {
