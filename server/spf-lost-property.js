@@ -3,6 +3,7 @@ import {
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
 } from './spf-mrt-directory.js';
 import { callerAssertionEvidence } from './spf-caller-text.js';
+import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
 
 export const LOST_PROPERTY_RULE_VERSION = 'spf-mrt-lost-property-v1';
 export const LOST_PROPERTY_FIELDS = Object.freeze({
@@ -11,6 +12,11 @@ export const LOST_PROPERTY_FIELDS = Object.freeze({
   line: 'mrtLine',
   operator: 'mrtOperator',
   theft: 'theftConcern',
+  timing: 'mrtLossTiming',
+  boarding: 'mrtBoardingStation',
+  alighting: 'mrtAlightingStation',
+  station: 'mrtStation',
+  direction: 'mrtDirection',
 });
 
 const TRANSPORT = /\b(?:mrt|train|rail|station|platform|line)\b/i;
@@ -24,6 +30,46 @@ const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|su
 const SCOPED_THEFT = /\b(?:(?:stole|snatched|took) (?:it|this|my|our|the)\b|(?:it|this|my|our|the) [^.!?;]*\b(?:stolen|snatched|pickpocketed|taken)\b|(?:i|we) (?:was|were|got) pickpocketed|(?:i|we) (?:think|suspect|believe)[^.!?;]*\btheft)\b/i;
 const OTHER_TRAVELLER = /\b(?:(?:my|your|his|her|their)\s+(?:friend|family|partner|colleague|brother|sister|wife|husband|parent|mother|father|son|daughter|child|neighbou?r|coworker)|he|she|they|someone|somebody|another passenger)\s+(?:was|were|took|got|rode|used|said|thought)\b/i;
 const NEITHER_ANSWER = /\b(?:no idea|can't tell|can't say|cannot tell|cannot say|hard to say|not sure|don't know|do not know)\b/i;
+
+const STATION_NAME = String.raw`([\p{L}][\p{L}\d’' -]*?)(?=\s+(?:and|but|then|before|after|about|around|to|for|when|where|towards?|on|not)\b|[,.;!?]|$)`;
+const JOURNEY_CAPTURES = [
+  [LOST_PROPERTY_FIELDS.timing, /\b((?:(?:about|around|roughly|approximately)\s+)?(?:\d+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|half)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine)| an?)?)\s+(?:minutes?|hours?|days?)\s+ago|earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last night|(?:about |around |at )?\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi],
+  [LOST_PROPERTY_FIELDS.boarding, new RegExp(String.raw`\b(?:(?<=\bI )|(?<=\bwe )|(?<=\bI had ))(?:boarded|got on|joined|caught)(?:\s+(?:the|a|an)\s+[^,.;!?]+?\s+)?\s+(?:at|from)\s+` + STATION_NAME + String.raw`|\bboarding station (?:was|is)\s+` + STATION_NAME, 'giu')],
+  [LOST_PROPERTY_FIELDS.alighting, new RegExp(String.raw`\b(?:(?<=\bI )|(?<=\bwe )|(?<=\bI had ))(?:alighted|got off|exited)(?:\s+(?:the|a|an)\s+[^,.;!?]+?\s+)?\s+at\s+` + STATION_NAME + String.raw`|\balighting station (?:was|is)\s+` + STATION_NAME, 'giu')],
+  [LOST_PROPERTY_FIELDS.station, /\b(?:at|near|inside)\s+([\p{L}][\p{L}\d’' -]*?\s+(?:MRT(?:\s+station)?|station))\b/giu],
+  [LOST_PROPERTY_FIELDS.direction, new RegExp(String.raw`\b(?:headed|heading|going|bound|travelling|traveling)\s+towards?\s+` + STATION_NAME, 'giu')],
+];
+
+function journeyMentions(text, field) {
+  const [, pattern] = JOURNEY_CAPTURES.find(([name]) => name === field) ?? [];
+  if (!pattern) return [];
+  return [...text.matchAll(pattern)].flatMap(match => {
+    const value = match[1] ?? match[2];
+    const start = match.index + match[0].lastIndexOf(value);
+    if (field === LOST_PROPERTY_FIELDS.timing) {
+      return [{ value, start, end: start + value.length }];
+    }
+    if (/^(?:(?:the|a|an|that|this)\s+)?(?:MRT(?: station)?|train|platform|station)$/i.test(value) ||
+        /\b(?:line|train)\b/i.test(value) || otherTravellerMention(text, start)) return [];
+    return [{ value, start, end: start + value.length }];
+  });
+}
+
+export function captureLostJourney(ledger, text, evidence) {
+  for (const [field] of JOURNEY_CAPTURES) {
+    const matches = journeyMentions(text, field);
+    // One volunteered station can already have a more specific journey role.
+    if (field === LOST_PROPERTY_FIELDS.station && matches.some(station =>
+      [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting].some(role =>
+        journeyMentions(text, role).some(mention => mention.start === station.start)))) continue;
+    for (const { value, start, end } of matches.reverse()) {
+      if (applyLostPropertyProposal(ledger, {
+        field, value, evidence: evidence(start, end),
+        correction: CORRECTION.test(text.slice(0, start).split(/[.;!?\n]/).at(-1)),
+      }).ok) break;
+    }
+  }
+}
 
 function normalized(value) {
   return value.trim().toLowerCase().replace(/[’]/g, "'").replace(/[\s-]+/g, ' ');
@@ -117,14 +163,28 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
       const asserted = latestTheftAssertion(conversation);
       return asserted?.value === clean && latestTheftAssertion(exact)?.value === clean ? asserted : null;
     }
-    default:
-      return null;
+    default: {
+      const match = journeyMentions(conversation, field).findLast(mention => normalized(mention.value) === clean);
+      if (!match || normalized(exact) !== clean) return null;
+      const uncertain = UNCERTAIN.test(clauseBefore(conversation, match.start)) ||
+        /\b(?:or|possibly)\b/i.test(match.value);
+      const station = [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting, LOST_PROPERTY_FIELDS.station].includes(field);
+      return { value: exact.trim(), uncertain: station && uncertain, affectsRouting: false };
+    }
   }
 }
 
 export function applyLostPropertyProposal(ledger, proposal, { questionRoute } = {}) {
   const evidence = proposal?.evidence ?? ledger.findEvidence(proposal?.quote, { streamId: proposal?.streamId });
-  return ledger.propose({ ...proposal, evidence }, (input) => validateProposal(input, questionRoute));
+  return ledger.propose({ ...proposal, evidence }, (input) => {
+    const validated = validateProposal(input, questionRoute);
+    const previous = ledger.get(input.field);
+    const station = [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting, LOST_PROPERTY_FIELDS.station].includes(input.field);
+    const directory = [LOST_PROPERTY_FIELDS.line, LOST_PROPERTY_FIELDS.operator].includes(input.field);
+    if (validated && previous && previous.value !== validated.value &&
+        (directory && validated.uncertain || station && !input.correction)) return null;
+    return validated;
+  });
 }
 
 export function evaluateLostProperty(ledgerOrSnapshot) {
@@ -144,13 +204,13 @@ export function evaluateLostProperty(ledgerOrSnapshot) {
     result('guidance', route, `${text} I haven't contacted anyone or submitted a report.`, evidence, sources);
   const question = (route, text, evidence) => result('question', route, text, evidence);
 
-  if (theftConcern?.status !== 'confirmed') {
-    return question(
-      'clarify-theft', 'Do you have any reason to think someone stole the item?',
-      evidenceOf(intent, theftConcern),
-    );
+  const selected = selectMrtOperator(fields);
+  const prompt = checklistQuestion(MRT_CHECKLIST, fields, { selected });
+  if (prompt) {
+    const routed = prompt.route === 'clarify-theft' ? [] : [mrtLine, mrtOperator];
+    return question(prompt.route, prompt.text, evidenceOf(intent, theftConcern, ...routed));
   }
-  if (theftConcern.value === 'yes') {
+  if (theftConcern?.status === 'confirmed' && theftConcern.value === 'yes') {
     return guidance(
       'spf-police-report',
       'For suspected theft, you can use the Singapore Police Force’s Lodge Police Report service.',
@@ -158,20 +218,9 @@ export function evaluateLostProperty(ledgerOrSnapshot) {
       [LOST_PROPERTY_CHANNELS['spf-police-report'], LOST_PROPERTY_CHANNELS['spf-lost-property']],
     );
   }
-  const line = mrtLine?.status === 'confirmed' ? getMrtLine(mrtLine.value) : null;
-  const operator = mrtOperator?.status === 'confirmed' ? getMrtOperator(mrtOperator.value) : null;
-  const lineIsNewer = (mrtLine?.revision ?? 0) > (mrtOperator?.revision ?? 0);
-  const inconsistent = line && operator && line.operator !== operator.id;
-  const latest = lineIsNewer ? mrtLine : mrtOperator;
-  const selected = inconsistent && latest?.correction
-    ? (lineIsNewer ? line.operator : operator.id)
-    : (inconsistent ? null : line?.operator ?? operator?.id);
-  if (!selected || latest?.status === 'uncertain') {
-    return question(
-      'clarify-operator', 'Which MRT line were you on, or do you know which company operated the train?',
-      evidenceOf(intent, theftConcern, mrtLine, mrtOperator),
-    );
-  }
+  if (!selected) return null;
+  const line = getMrtLine(mrtLine?.value);
+  const operator = getMrtOperator(mrtOperator?.value);
   const channel = LOST_PROPERTY_CHANNELS[selected];
   const usedLine = line?.operator === selected;
   const usedOperator = operator?.id === selected;
@@ -183,44 +232,73 @@ export function evaluateLostProperty(ledgerOrSnapshot) {
   );
 }
 
-const FIELD_LABELS = Object.freeze({
-  lostItem: 'Lost item',
-  mrtLine: 'MRT line',
-  mrtOperator: 'MRT operator',
-  theftConcern: 'Reason to suspect theft',
-});
-
-function displayValue(field, value) {
-  if (field === 'mrtLine') return getMrtLine(value)?.label ?? value;
-  if (field === 'mrtOperator') return getMrtOperator(value)?.label ?? value;
-  if (field === 'theftConcern') return { yes: 'Yes', no: 'No', unknown: 'Unsure' }[value] ?? value;
-  return value;
+function selectMrtOperator({ mrtLine, mrtOperator }) {
+  const line = mrtLine?.status === 'confirmed' ? getMrtLine(mrtLine.value) : null;
+  const operator = mrtOperator?.status === 'confirmed' ? getMrtOperator(mrtOperator.value) : null;
+  const lineIsNewer = (mrtLine?.revision ?? 0) > (mrtOperator?.revision ?? 0);
+  const latest = lineIsNewer ? mrtLine : mrtOperator;
+  if (latest?.status === 'uncertain') return null;
+  if (line && operator && line.operator !== operator.id) {
+    return latest?.correction ? (lineIsNewer ? line.operator : operator.id) : null;
+  }
+  return line?.operator ?? operator?.id ?? null;
 }
 
-export function projectLostProperty(ledger, decision = evaluateLostProperty(ledger)) {
+const MRT_CHECKLIST = [
+  { field: LOST_PROPERTY_FIELDS.item, label: 'Lost item', displayLabel: 'Item', gap: 'Item description?' },
+  {
+    field: LOST_PROPERTY_FIELDS.line, label: 'MRT line', displayLabel: 'Journey',
+    format: value => getMrtLine(value)?.label,
+    question: { route: 'clarify-operator', text: 'Which MRT line were you on, or do you know which company operated the train?' },
+    needsAnswer: (fields, { selected }) =>
+      fields.theftConcern?.status === 'confirmed' && fields.theftConcern.value !== 'yes' && !selected,
+    gaps: (fields, { selected }) => !selected && fields.theftConcern?.value !== 'yes' ? ['Line or operator?'] : [],
+    rows: [
+      { field: LOST_PROPERTY_FIELDS.operator, label: 'MRT operator', format: value => getMrtOperator(value)?.label },
+      { field: 'mrtRouteUncertainty', label: 'MRT route' },
+      { field: LOST_PROPERTY_FIELDS.direction, label: 'Direction' },
+      { field: LOST_PROPERTY_FIELDS.boarding, label: 'Boarding station', gap: 'Boarding station?', locationKind: 'station' },
+      { field: LOST_PROPERTY_FIELDS.alighting, label: 'Alighting station', gap: 'Alighting station?', locationKind: 'station' },
+      { field: LOST_PROPERTY_FIELDS.station, label: 'Station', locationKind: 'station' },
+    ],
+  },
+  { field: LOST_PROPERTY_FIELDS.timing, label: 'When', gap: 'When last seen?' },
+  {
+    field: LOST_PROPERTY_FIELDS.theft, label: 'Reason to suspect theft', displayLabel: 'Circumstances',
+    format: value => ({ yes: 'Suspected theft', no: 'No suspected theft', unknown: 'Unsure about theft' })[value],
+    gap: 'Reason to suspect theft?',
+    question: { route: 'clarify-theft', text: 'Do you have any reason to think someone stole the item?' },
+    needsAnswer: fields => fields.theftConcern?.status !== 'confirmed',
+  },
+];
+export function projectLostProperty(ledger, decision = evaluateLostProperty(ledger), { playback, location } = {}) {
   const snapshot = ledger.snapshot();
   const active = evaluateLostProperty(snapshot);
-  const details = Object.entries(snapshot.fields)
-    .filter(([field]) => Object.hasOwn(FIELD_LABELS, field))
-    .map(([field, fact]) => ({
-      label: FIELD_LABELS[field],
-      value: displayValue(field, fact.value),
-      evidence: fact.evidence,
-      uncertain: fact.status === 'uncertain',
-      superseded: snapshot.changes.filter((change) => change.field === field && change.previous)
-        .map(({ previous }) => ({
-          value: displayValue(field, previous.value),
-          evidence: previous.evidence,
-          uncertain: previous.status === 'uncertain',
-        })),
-    }));
-  const nextSteps = decision && decision.id === active?.id ? [{
-    title: active.kind === 'guidance' ? 'Recommended next step' : 'Clarification needed',
+  const details = projectChecklistFields(MRT_CHECKLIST, snapshot, {
+    selected: selectMrtOperator(snapshot.fields), location,
+  }).map(row => {
+    if (row.label === 'MRT line' && !row.value) return { ...row, label: 'Journey' };
+    if (row.label === 'Reason to suspect theft') {
+      const value = snapshot.fields.theftConcern?.value;
+      return { ...row, value: ({ yes: 'Yes', no: 'No', unknown: 'Unsure' })[value], displayValue: row.value };
+    }
+    return row;
+  });
+  const nextSteps = active?.kind === 'guidance' && decision?.id === active.id ? [{
+    title: active.route === 'spf-police-report' ? 'Report suspected theft' : 'Contact operator',
     text: active.text,
+    instruction: ({
+      smrt: 'Report the loss to SMRT',
+      'sbs-transit': 'Report the loss to SBS Transit',
+      'spf-police-report': 'Lodge a police report for suspected theft',
+    })[active.route],
     evidence: active.evidence,
+    officialSource: active.sources[0],
     sources: active.sources.map((source) => ({
       ...source, verifiedAt: source.verifiedOn, version: active.version,
     })),
+    playbackStatus: playback?.status(active.id) ?? 'pending',
+    speechId: playback?.started(active.id) ? active.id : undefined,
   }] : [];
   return { details, nextSteps };
 }
@@ -261,6 +339,7 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
       return false;
     }
     entry.status = 'playing';
+    entry.started = true;
     record('guidance.started', entry.decision);
     return true;
   }
@@ -294,6 +373,12 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
 
   return {
     claim, start, finish, interrupt,
+    started: id => issued.get(id)?.started === true,
+    status(id) {
+      return ({
+        playing: 'playing', finished: 'played', interrupted: 'unavailable',
+      })[issued.get(id)?.status] ?? 'pending';
+    },
     getOutcome: () => outcome?.decisionId === evaluateLostProperty(ledger)?.id ? outcome : null,
   };
 }

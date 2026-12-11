@@ -9,6 +9,7 @@ import { createSseHub } from './sse.js';
 import { createSessionService } from './sessions.js';
 import { createGptLiveProvider } from './spf-live-provider.js';
 import { createSpfPolicy } from './spf-policy.js';
+import { createSpfLocationResolver } from './spf-triage-location.js';
 import { createSpfSessions } from './spf-sessions.js';
 import { createSpfSpeechAudio } from './spf-speech-audio.js';
 import { createVoiceProxy } from './voice-ws.js';
@@ -168,6 +169,9 @@ export function createAtlasServer(options = {}) {
     observability,
     provider: options.spfProvider ?? createGptLiveProvider({ apiKey: options.openaiApiKey ?? config.openaiApiKey }),
     createPolicy: options.spfPolicy ?? (call => createSpfPolicy(call, {
+      resolveLocation: createSpfLocationResolver({
+        fetcher: mapFetcher, timeoutMs: mapTimeoutMs, minIntervalMs: mapMinIntervalMs,
+      }),
       ...options.spfPolicySettings,
       recovery: {
         firstWaitMs: config.spfSilenceFirstMs,

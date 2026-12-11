@@ -55,27 +55,20 @@
           </p>
         </section>
         <aside class="incident-column" aria-label="Intake details">
-          <section class="panel spf-overview" aria-labelledby="overview-heading">
-            <header class="spf-overview-heading">
-              <h2 id="overview-heading">Call overview</h2>
-              <button class="secondary" id="scenario-cues" type="button" aria-haspopup="dialog" hidden>Presenter cues</button>
-            </header>
-            <dl class="report-fields" id="overview"></dl>
+          <section class="spf-overview" aria-labelledby="overview-heading">
+            <h2 id="overview-heading">Call overview</h2>
+            <dl class="spf-overview-cards" id="overview"></dl>
           </section>
-          <section class="panel" aria-labelledby="handoff-heading">
-            <h2 id="handoff-heading">Human handoff</h2>
-            <p id="handoff-status">No handoff requested.</p>
-            <div id="handoff-actions"></div>
-          </section>
-          <section class="panel" aria-labelledby="details-heading">
+          <p id="handoff-status" class="sr-only" role="status"></p>
+          <div class="spf-handoff-actions" id="handoff-actions" aria-label="Operator call controls" hidden></div>
+          <section class="panel spf-captured-details" aria-labelledby="details-heading">
             <h2 id="details-heading">Captured details</h2>
             <p id="details-empty">Waiting for caller evidence.</p>
             <ul class="spf-results" id="details" hidden></ul>
-          </section>
-          <section class="panel" aria-labelledby="steps-heading">
-            <h2 id="steps-heading">Next steps</h2>
-            <p id="steps-empty">No guidance yet.</p>
-            <ul class="spf-results" id="next-steps" hidden></ul>
+            <section class="spf-next-steps" id="next-steps-section" aria-labelledby="steps-heading" hidden>
+              <h3 id="steps-heading">Next steps</h3>
+              <ul class="spf-results" id="next-steps"></ul>
+            </section>
           </section>
         </aside>
         <section class="panel transcript" aria-labelledby="transcript-heading">
@@ -138,6 +131,7 @@
       <details class="panel spf-cue-card" id="caller-cue-card" hidden>
         <summary>Presenter cues</summary>
         <div class="spf-cues" id="caller-cue-content"></div>
+        <p><a id="scenario-presenter-link" target="_blank" rel="noopener">Open cues in a separate tab</a></p>
       </details>
     </article>
 
@@ -148,11 +142,6 @@
       </header>
       <p>Choose a fictional call to start a fresh session.</p>
       <div class="spf-scenario-options" id="scenario-options"></div>
-    </dialog>
-    <dialog class="spf-scenario-dialog" id="scenario-cue-dialog" aria-label="Presenter cues">
-      <div class="spf-cues" id="scenario-cue-content"></div>
-      <p><a id="scenario-presenter-link" target="_blank" rel="noopener">Open cues in a separate tab</a></p>
-      <form method="dialog"><button class="secondary" type="submit">Done</button></form>
     </dialog>
     <dialog id="link-dialog" aria-labelledby="link-title">
       <h2 id="link-title">Caller link</h2>

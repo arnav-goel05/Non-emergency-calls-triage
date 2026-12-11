@@ -4,12 +4,12 @@ const MIN_ZOOM = 11;
 const MAX_ZOOM = 17;
 const DEFAULT_ZOOM = 12;
 
-function mapCenter(zoom) {
+function mapPoint(zoom, { latitude, longitude } = SINGAPORE) {
   const world = TILE_SIZE * 2 ** zoom;
-  const latitude = SINGAPORE.latitude * Math.PI / 180;
+  const radians = latitude * Math.PI / 180;
   return {
-    x: world * (SINGAPORE.longitude + 180) / 360,
-    y: world * (1 - Math.asinh(Math.tan(latitude)) / Math.PI) / 2,
+    x: world * (longitude + 180) / 360,
+    y: world * (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2,
   };
 }
 
@@ -24,12 +24,61 @@ export function createSpfMap(loadBasemap) {
   let configurationRequest;
   let key;
   let zoom = DEFAULT_ZOOM;
-  let center = mapCenter(zoom);
+  let center = mapPoint(zoom);
   let frame;
   let drag;
   let animation;
   let displayed;
   let pending;
+  let locations = new Map();
+  let focusedLocation;
+  const markers = document.createElement('div');
+  markers.className = 'spf-map-markers';
+  tiles.append(markers);
+
+  function drawMarkers(width, height) {
+    for (const { node, location } of locations.values()) {
+      const point = mapPoint(zoom, location);
+      const x = point.x - center.x + width / 2;
+      const y = point.y - center.y + height / 2;
+      node.hidden = x < 0 || x > width || y < 0 || y > height;
+      node.style.transform = `translate(${x}px, ${y}px)`;
+      node.classList.toggle('is-focused', location.id === focusedLocation);
+    }
+  }
+
+  function setLocations(next) {
+    const previous = locations;
+    locations = new Map(next.map(location => {
+      const existing = previous.get(location.id);
+      const node = existing?.node ?? document.createElement('span');
+      node.className = 'spf-map-marker';
+      node.dataset.precision = location.precision;
+      node.dataset.locationId = location.id;
+      node.textContent = location.precision === 'area' ? `${location.label} (approximate)` : location.label;
+      return [location.id, { node, location }];
+    }));
+    for (const [id, { node }] of previous) {
+      if (!locations.has(id)) node.remove();
+    }
+    for (const { node } of locations.values()) {
+      if (!node.isConnected) markers.append(node);
+    }
+    const before = previous.get(focusedLocation)?.location;
+    const after = locations.get(focusedLocation)?.location;
+    if (!after) focusedLocation = undefined;
+    else if (before?.latitude !== after.latitude || before?.longitude !== after.longitude) focusLocation(focusedLocation);
+    scheduleDraw();
+  }
+
+  function focusLocation(id) {
+    const entry = locations.get(id);
+    if (!entry) return;
+    focusedLocation = id;
+    zoom = entry.location.precision === 'area' ? 14 : 16;
+    const { x, y } = mapPoint(zoom, entry.location);
+    moveCamera(x, y);
+  }
 
   function createTile(level, x, y) {
     const tile = document.createElement('img');
@@ -55,7 +104,7 @@ export function createSpfMap(loadBasemap) {
     element.className = 'spf-map-layer';
     element.hidden = true;
     tiles.append(element);
-    return { level, element, origin: mapCenter(level), images: new Map() };
+    return { level, element, origin: mapPoint(level), images: new Map() };
   }
 
   function renderLayer(layer, width, height) {
@@ -98,7 +147,9 @@ export function createSpfMap(loadBasemap) {
 
   function draw() {
     const { clientWidth: width, clientHeight: height } = tiles;
-    if (key === undefined || !width || !height) return;
+    if (!width || !height) return;
+    drawMarkers(width, height);
+    if (key === undefined) return;
     const level = Math.round(zoom);
     if (!displayed) {
       displayed = createLayer(level);
@@ -129,7 +180,7 @@ export function createSpfMap(loadBasemap) {
   }
 
   function scheduleDraw() {
-    if (frame !== undefined) return;
+    if (frame !== undefined || !tiles.clientWidth || !tiles.clientHeight) return;
     frame = requestAnimationFrame(now => {
       frame = undefined;
       if (animation) {
@@ -224,6 +275,13 @@ export function createSpfMap(loadBasemap) {
   new ResizeObserver(draw).observe(tiles);
 
   return {
+    setLocations, focusLocation,
+    reset() {
+      setLocations([]);
+      zoom = DEFAULT_ZOOM;
+      const { x, y } = mapPoint(zoom);
+      moveCamera(x, y);
+    },
     show() {
       if (configurationRequest) return;
       configurationRequest = loadBasemap().then(config => {

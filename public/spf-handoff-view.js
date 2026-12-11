@@ -17,7 +17,7 @@ function createNode(tag, text, className) {
 }
 
 export function installSpfHandoffView({
-  role, getRole = () => role, request, subscribe, callerVoice, highlightFragments, onAnswering,
+  role, getRole = () => role, request, subscribe, callerVoice, onAnswering,
 }) {
   const callerMode = role === 'caller';
   const status = document.getElementById(callerMode ? 'caller-dispatch' : 'handoff-status');
@@ -31,7 +31,7 @@ export function installSpfHandoffView({
     actions.after(audio);
   }
   const detail = createNode('div');
-  status.after(detail);
+  if (callerMode) status.after(detail);
   detail.hidden = true;
   let sessionId;
   let peer;
@@ -53,35 +53,13 @@ export function installSpfHandoffView({
       return;
     }
 
-    const anchors = handoff?.evidence?.length ? handoff.evidence : (handoff?.evidenceIds ?? []).map(eventId => ({ eventId }));
-    const evidence = anchors.flatMap(anchor => {
-      const fragment = snapshot?.transcript?.find(item => item.eventId === anchor.eventId && item.speaker === 'caller');
-      return fragment ? [fragment.text.slice(anchor.start, anchor.end)] : [];
-    });
-    const key = JSON.stringify([handoff, evidence, answerError, answering]);
-    status.textContent = label ? `${handoff.priority === 'urgent' ? 'Urgent' : 'Ordinary'} · ${label}` : 'No handoff requested.';
+    const key = JSON.stringify([handoff?.transferId, handoff?.status, answerError, answering]);
+    status.textContent = label ? `${handoff.priority === 'urgent' ? 'Urgent' : 'Ordinary'} · ${label}` : '';
     if (key === displayedKey) return;
     displayedKey = key;
-    detail.replaceChildren();
     actions.replaceChildren();
+    actions.hidden = handoff?.status !== 'waiting' && !answerError;
     if (!label) return;
-    if (handoff.reason) detail.append(createNode('p', handoff.reason));
-    if (evidence.length) {
-      const excerpt = createNode('button', `“${evidence.join('').trim()}”`, 'secondary');
-      excerpt.type = 'button';
-      excerpt.addEventListener('click', () => highlightFragments?.(anchors));
-      detail.append(excerpt);
-    }
-    if (handoff.source?.url) {
-      const link = createNode('a', handoff.source.name);
-      link.href = handoff.source.url;
-      link.target = '_blank';
-      link.rel = 'noreferrer';
-      const source = createNode('p');
-      source.append(link);
-      detail.append(source);
-    }
-    if (handoff.fallback?.display) detail.append(createNode('p', handoff.fallback.display));
     if (handoff.status === 'waiting') {
       const answer = createNode('button', 'Answer call', 'primary');
       answer.type = 'button';

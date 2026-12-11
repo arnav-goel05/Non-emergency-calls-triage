@@ -75,6 +75,13 @@ test('built-in view controls preserve live handoff audio and allow switching bef
   await flush();
   assert.equal(getRole(), 'operator');
 
+  const cards = document.getElementById('overview').children;
+  assert.deepEqual(cards.map(card => card.children.map(child => child.textContent)), [
+    ['Human handoff', 'Operator requested'],
+    ['Urgency', 'Assessing'],
+    ['Intent', 'Triaging…'],
+    ['Call status', 'Connected'],
+  ]);
   const answer = document.getElementById('handoff-actions').children.find(node => node.textContent === 'Answer call');
   answer.click();
   assert.equal(answerRequested, true);

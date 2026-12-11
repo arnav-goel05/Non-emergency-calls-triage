@@ -22,9 +22,10 @@ let retainedDashboard;
 let localStatus = '';
 let sessionChanging = false;
 let operatorAnswering = false;
+let renderedDetails;
 const transcript = sharedCaller ? null : createSpfTranscript({
   container: element('messages'), empty: element('empty'), note: element('transcript-note'),
-  seek: time => replay?.seek(time), inspect: () => replay?.inspect(),
+  seek: time => replay?.seek(time), inspect: () => replay?.inspectEvidence(),
 });
 const replay = sharedCaller ? null : createSpfReplayPlayer({
   element, transcript,
@@ -147,6 +148,7 @@ function label(value, fallback = 'Awaiting caller evidence') {
 
 function stateLabel(state, reason) {
   if (state === 'review') {
+    if (reason === 'no_response') return 'No response';
     if (reason === 'provider_failed') return 'GPT-Live connection failed';
     if (reason === 'startup_timeout') return 'Call connection timed out';
     if (['sideband_lost', 'provider_closed', 'track_ended', 'media_stall', 'audio_unavailable'].includes(reason)) return 'Call disconnected';
@@ -191,56 +193,134 @@ function textNode(tag, text, className) {
 }
 
 function renderOverview(data) {
+  const requested = Boolean(data.handoff?.transferId);
+  const urgency = label(data.urgency, 'Assessing');
+  const urgencyTone = { urgent: 'red', routine: 'blue', uncertain: 'amber' }[urgency.toLowerCase()];
+  const active = ['joining', 'active'].includes(data.state);
+  const handoffFailed = ['missed', 'failed', 'disconnected'].includes(data.handoff?.status);
+  const connectionProblem = data.state === 'review' && ['provider_failed', 'startup_timeout', 'sideband_lost', 'provider_closed', 'track_ended',
+      'media_stall', 'audio_unavailable', 'no_response'].includes(data.reason);
+  const callLabel = handoffFailed ? ({
+    missed: 'Operator did not answer', failed: 'Operator connection failed', disconnected: 'Handoff disconnected',
+  })[data.handoff.status] : stateLabel(data.state, data.reason);
   const fields = [
-    ['Call status', stateLabel(data.state, data.reason)],
-    ['Intent', label(data.intent)],
-    ['Urgency', label(data.urgency, 'Assessing')],
-    ['Outcome', label(data.outcome, 'Pending')],
+    ['Human handoff', requested ? 'Operator requested' : 'No handoff requested',
+      requested && (data.handoff.priority === 'urgent' ? 'red' : 'blue')],
+    ['Urgency', urgency === 'uncertain' ? 'Uncertain' : urgency, urgencyTone || (active && 'amber')],
+    ['Intent', label(data.intent, active ? 'Triaging…' : '—'), data.intent ? 'blue' : active && 'amber'],
+    ['Call status', callLabel, handoffFailed || connectionProblem ? 'amber' : active && 'blue'],
   ];
-  element('overview').replaceChildren(...fields.map(([name, value]) => {
-    const row = document.createElement('div');
-    row.append(textNode('dt', name), textNode('dd', value));
-    return row;
+  element('overview').replaceChildren(...fields.map(([name, value, tone]) => {
+    const card = document.createElement('div');
+    card.dataset.tone = tone || 'neutral';
+    card.append(textNode('dt', name), textNode('dd', value));
+    return card;
   }));
 }
 
-function renderResults(id, emptyId, records) {
-  const container = element(id);
-  const list = Array.isArray(records) ? records : [];
-  container.hidden = list.length === 0;
-  element(emptyId).hidden = list.length > 0;
-  container.replaceChildren(...list.map((record) => {
-    const row = document.createElement('li');
-    if (record.title ?? record.label) row.append(textNode('strong', record.title ?? record.label));
-    const text = record.text ?? record.value;
-    if (text) row.append(textNode('p', String(text)));
-    if (record.uncertain) row.append(textNode('p', 'Uncertain'));
-    if (record.evidence?.length || record.anchors?.length) {
-      const button = textNode('button', 'Show caller excerpt', 'secondary');
-      button.type = 'button';
-      button.addEventListener('click', () => highlightFragments(record.evidence ?? record.anchors));
-      row.append(button);
-    }
-    for (const prior of record.superseded ?? []) {
-      const button = textNode('button', `Superseded · ${prior.value}`, 'secondary');
-      button.type = 'button';
-      button.addEventListener('click', () => highlightFragments(prior.evidence));
-      row.append(button);
-    }
-    for (const source of record.sources ?? []) {
-      let url;
-      try { url = new URL(source.url); } catch { continue; }
-      if (url.protocol !== 'https:') continue;
-      const sourceLabel = source.label ?? source.title ?? 'Official source';
-      const link = textNode('a', sourceLabel, 'spf-source');
-      link.href = url.href;
-      link.rel = 'noopener noreferrer';
-      link.target = '_blank';
-      row.append(link);
-      if (source.verifiedAt ?? source.verifiedOn) row.append(textNode('p', `Verified ${source.verifiedAt ?? source.verifiedOn}`));
-    }
-    return row;
+function evidenceValue(text, anchors, { prior, corrected, location } = {}) {
+  const value = textNode(anchors?.length ? 'button' : 'span', text, 'spf-detail-value');
+  if (corrected) value.classList.add('spf-detail-corrected');
+  if (prior) value.classList.add('spf-detail-prior');
+  if (anchors?.length) {
+    value.type = 'button';
+    if (prior) value.setAttribute('aria-label', `Previous value: ${text}`);
+    value.addEventListener('click', () => {
+      highlightFragments(anchors);
+      if (location) map?.focusLocation(location.id);
+    });
+  }
+  return value;
+}
+
+function detailContent(record) {
+  const content = document.createElement('div');
+  const values = document.createElement('div');
+  values.className = 'spf-values';
+  const text = record.displayValue ?? record.value ?? record.text;
+  const anchors = record.evidence ?? record.anchors;
+  if (text) values.append(evidenceValue(text, anchors, {
+    corrected: record.superseded?.length > 0, location: record.location,
   }));
+  for (const prior of record.superseded ?? []) {
+    values.append(evidenceValue(prior.value, prior.evidence, { prior: true }));
+  }
+  content.append(values);
+  for (const row of record.rows ?? []) {
+    const subrow = document.createElement('div');
+    subrow.className = 'spf-detail-subrow';
+    subrow.append(textNode('span', row.displayLabel ?? row.label, 'spf-row-label'), detailContent(row));
+    content.append(subrow);
+  }
+  const gaps = [...(record.gaps ?? [])];
+  if (record.uncertain && !gaps.includes('Uncertain')) gaps.unshift('Uncertain');
+  if (record.location?.precision === 'area') gaps.push('Approximate area');
+  if (gaps.length) {
+    const chips = document.createElement('div');
+    chips.className = 'spf-chips';
+    chips.append(...gaps.map(gap => textNode('span', gap, 'spf-chip')));
+    content.append(chips);
+  }
+  return content;
+}
+
+const playbackLabels = {
+  pending: 'Guidance pending', playing: 'Guidance playing', played: 'Guidance played', unavailable: 'Guidance unavailable',
+};
+
+function stepContent(record, spokenIds) {
+  const content = document.createElement('div');
+  const spokenId = record.speechId ?? record.transcriptFlag?.speechId;
+  const spoken = spokenIds.has(spokenId);
+  const anchors = spoken ? [{ eventId: spokenId }] : undefined;
+  const instruction = record.instruction ?? record.text;
+  if (instruction) content.append(evidenceValue(instruction, anchors));
+  if (record.playbackStatus && playbackLabels[record.playbackStatus]) {
+    const chip = textNode('span', playbackLabels[record.playbackStatus], 'spf-chip spf-playback-chip');
+    chip.dataset.tone = record.tone ?? (record.playbackStatus === 'unavailable' ? 'amber' : 'blue');
+    content.append(chip);
+  }
+  for (const source of record.officialSource ? [record.officialSource] : record.sources ?? []) {
+    let url;
+    try { url = new URL(source.url); } catch { continue; }
+    if (url.protocol !== 'https:') continue;
+    const link = textNode('a', source.label ?? source.title ?? 'Official source', 'spf-source');
+    link.href = url.href;
+    link.rel = 'noopener noreferrer';
+    link.target = '_blank';
+    content.append(link);
+  }
+  return content;
+}
+
+function renderDetails(data) {
+  const details = data.details ?? [];
+  const steps = data.nextSteps ?? [];
+  const transcripts = new Set(data.transcript?.filter(fragment => fragment.speaker === 'assistant')
+    .map(fragment => fragment.eventId));
+  const spokenIds = new Set(steps.map(step => step.speechId ?? step.transcriptFlag?.speechId)
+    .filter(id => transcripts.has(id)));
+  const renderKey = JSON.stringify([details, steps, [...spokenIds]]);
+  if (renderedDetails === renderKey) return;
+  renderedDetails = renderKey;
+  const renderRow = (label, content) => {
+    const row = document.createElement('li');
+    row.append(textNode('span', label, 'spf-row-label'), content);
+    return row;
+  };
+  element('details-empty').hidden = details.length > 0;
+  element('details').hidden = details.length === 0;
+  element('details').replaceChildren(...details.map(record => renderRow(
+    record.displayLabel ?? record.label ?? record.title, detailContent(record),
+  )));
+  element('next-steps-section').hidden = steps.length === 0;
+  element('next-steps').replaceChildren(...steps.map(step => renderRow(
+    step.title ?? step.label, stepContent(step, spokenIds),
+  )));
+  function collectLocations(rows) {
+    return rows.flatMap(row => [...(row.location ? [row.location] : []), ...collectLocations(row.rows ?? [])]);
+  }
+  map?.setLocations(collectLocations(details));
 }
 
 export function highlightFragments(anchors) {
@@ -279,8 +359,7 @@ function applySnapshot(data) {
   if (currentView === 'operator') {
     retainedDashboard = data;
     renderOverview(data);
-    renderResults('details', 'details-empty', data.details);
-    renderResults('next-steps', 'steps-empty', data.nextSteps);
+    renderDetails(data);
     transcript.render(data);
     replay.render(data);
   } else {
@@ -301,6 +380,8 @@ function clearSession() {
   retainedDashboard = undefined;
   replay?.reset();
   transcript?.reset();
+  map?.reset();
+  renderedDetails = undefined;
   for (const id of ['overview', 'details', 'next-steps']) element(id).replaceChildren();
   element('caller-link').value = '';
   localStatus = '';

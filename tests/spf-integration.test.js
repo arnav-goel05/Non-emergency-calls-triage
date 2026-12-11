@@ -65,7 +65,7 @@ async function snapshots(url, token) {
   };
 }
 
-async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio } = {}) {
+async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher } = {}) {
   const clock = fixtureClock();
   const commands = [];
   let relay;
@@ -73,6 +73,7 @@ async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30,
   const app = createAtlasServer({
     dbPath: ':memory:',
     spfNow: clock.now,
+    mapFetcher,
     spfSpeechAudio: speechAudio,
     spfPolicySettings: {
       clock, fragmentQuietMs, noCaptionMs,
@@ -199,6 +200,70 @@ test('SPF HTTP and SSE show an evidenced MRT correction, suppress stale routing 
     assert.equal((await call.caller()).status, 404);
   } finally {
     await Promise.all([operatorSse.close(), callerSse.close()]);
+  }
+});
+
+test('SPF keeps one MRT referral, optional station gaps, and separate spoken and caller evidence', async t => {
+  const searches = [];
+  const pendingStations = new Map();
+  const call = await scenario(t, {
+    mapFetcher: url => {
+      const query = new URL(url).searchParams.get('q');
+      searches.push(query);
+      return new Promise(resolve => pendingStations.set(query.split(' MRT')[0], name =>
+        resolve({ ok: true, json: async () => [{
+          category: 'railway', type: 'station', name,
+          lat: '1.3001', lon: '103.8560', address: { country_code: 'sg' },
+        }] })));
+    },
+  });
+  const operatorSse = await call.operatorEvents();
+  try {
+    const [opening] = call.say("I left my grey backpack on an MRT train about twenty minutes ago. I was on the North South Line. I don't think someone stole it.");
+    const first = await call.speech();
+    assert.match(first.text, /SMRT Lost and Found/);
+    assert.deepEqual(searches, []);
+    const initial = await call.state();
+    assert.equal(initial.details.find(row => row.label === 'When').value, 'about twenty minutes ago');
+    assert.deepEqual(initial.details.find(row => row.label === 'MRT line').gaps, ['Boarding station?', 'Alighting station?']);
+    assert.equal(initial.nextSteps[0].playbackStatus, 'pending');
+    assert.equal(initial.nextSteps[0].speechId, undefined);
+
+    await call.play(first.id);
+    assert.equal((await call.state()).nextSteps[0].playbackStatus, 'played');
+    call.say('I boarded at Little India station.');
+    await operatorSse.until(state => state.details.find(row => row.label === 'MRT line')?.rows
+      .some(row => row.value === 'Little India station'));
+    assert.ok(pendingStations.has('little india'));
+    const [correction] = call.say('Actually, it was Downtown Line. Correction, I boarded at Bugis station.');
+    const current = await call.speech();
+    assert.equal(current.id.includes('sbs-transit'), true);
+    await call.playback(current.id, 'started');
+    const playing = await operatorSse.until(state => state.nextSteps[0]?.playbackStatus === 'playing');
+    assert.equal(playing.nextSteps[0].speechId, current.id);
+    assert.equal(playing.transcript.find(item => item.eventId === first.id).speaker, 'assistant');
+    assert.equal(playing.transcript.find(item => item.eventId === current.id).speaker, 'assistant');
+    pendingStations.get('little india')('Little India');
+    pendingStations.get('bugis')('Bugis');
+    const mapped = await operatorSse.until(state => state.details.find(row => row.label === 'MRT line')?.rows
+      .some(row => row.location?.id === 'mrtBoardingStation'));
+    const journey = mapped.details.find(row => row.label === 'MRT line');
+    assert.equal(journey.value, 'Downtown Line');
+    assert.equal(journey.evidence[0].eventId, correction.event_id);
+    assert.equal(journey.superseded[0].evidence[0].eventId, opening.event_id);
+    assert.deepEqual(journey.gaps, ['Alighting station?']);
+    assert.deepEqual(journey.rows.find(row => row.label === 'Boarding station').location, {
+      id: 'mrtBoardingStation', label: 'Bugis station', latitude: 1.3001, longitude: 103.856, precision: 'point',
+    });
+    assert.equal(journey.rows.find(row => row.label === 'Boarding station').superseded[0].value, 'Little India station');
+    assert.equal(mapped.nextSteps.length, 1);
+    assert.equal(mapped.nextSteps[0].officialSource.label, 'SBS Transit Lost & Found');
+    await call.playback(current.id, 'completed');
+    assert.equal((await call.state()).nextSteps[0].playbackStatus, 'played');
+    assert.equal((await call.operator('/reset', {})).status, 200);
+    assert.equal((await call.operator()).status, 404);
+  } finally {
+    await operatorSse.close();
   }
 });
 

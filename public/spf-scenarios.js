@@ -85,9 +85,6 @@ export function createSpfScenarios({ launch, onError }) {
   const launcher = document.getElementById('scenario-launcher');
   const menu = document.getElementById('scenario-menu');
   const options = document.getElementById('scenario-options');
-  const cueButton = document.getElementById('scenario-cues');
-  const cueDialog = document.getElementById('scenario-cue-dialog');
-  const cueContent = document.getElementById('scenario-cue-content');
   const callerCard = document.getElementById('caller-cue-card');
   const callerContent = document.getElementById('caller-cue-content');
   const separatePage = document.getElementById('scenario-presenter-link');
@@ -106,26 +103,20 @@ export function createSpfScenarios({ launch, onError }) {
   }
 
   launcher.addEventListener('click', () => menu.showModal());
-  cueButton.addEventListener('click', () => cueDialog.showModal());
 
   return {
     render({ visible, disabled }) {
       launcher.hidden = !visible;
       launcher.disabled = disabled;
-      cueButton.disabled = disabled;
     },
     show(scenario) {
-      cueButton.hidden = !scenario;
       callerCard.hidden = !scenario;
       callerCard.open = false;
       if (!scenario) {
-        cueDialog.close();
-        cueContent.replaceChildren();
         callerContent.replaceChildren();
         separatePage.removeAttribute('href');
         return;
       }
-      appendCues(cueContent, scenario);
       appendCues(callerContent, scenario);
       separatePage.href = `/spf-presenter.html#${scenario.id}`;
     },

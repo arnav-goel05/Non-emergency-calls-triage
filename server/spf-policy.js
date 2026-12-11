@@ -2,10 +2,11 @@ import { createEvidenceLedger } from './spf-evidence.js';
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
 import {
-  applyLostPropertyProposal, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
+  applyLostPropertyProposal, captureLostJourney, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
 } from './spf-lost-property.js';
 import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
+import { createSpfLocationProjection } from './spf-triage-location.js';
 import { createScamIntake, SCAM_FIELDS, validateScamFact } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
@@ -109,6 +110,7 @@ function lostCapture(ledger, current, text, questionRoute) {
     const start = text.indexOf(item, itemMatch.index);
     propose('lostItem', item, current.evidence(start, start + item.length));
   }
+  captureLostJourney(ledger, text, current.evidence);
 }
 
 export function createSpfPolicy(call, {
@@ -118,8 +120,10 @@ export function createSpfPolicy(call, {
   noCaptionMs = 1800,
   recovery: recoverySettings,
   handoff: handoffSettings,
+  resolveLocation,
 } = {}) {
   const ledger = createEvidenceLedger();
+  const locations = createSpfLocationProjection({ resolve: resolveLocation, onChange: () => project() });
   const handoff = createSpfHandoff(call, handoffSettings);
   const recovery = createSpfRecovery({ call, handoff, clock, ...recoverySettings });
   const lostPlayback = createLostPropertyPlayback(ledger, (event, { guidanceId, revision, reason }) =>
@@ -182,7 +186,7 @@ export function createSpfPolicy(call, {
       if (!next) return;
       const outcome = lostPlayback.getOutcome();
       call.update({
-        ...projectLostProperty(ledger, next),
+        ...projectLostProperty(ledger, next, { playback: lostPlayback, location: locations.update }),
         intent: 'MRT lost property', urgency: 'Routine',
         outcome: outcome && { ...outcome, label: 'Guidance given' },
       });
@@ -399,7 +403,7 @@ export function createSpfPolicy(call, {
     if (event.state === 'started') {
       next.started = true;
       lastCompletedQuestion = undefined;
-      if (next.route) lostPlayback.start(next.id);
+      if (next.route && lostPlayback.start(next.id) && next.kind === 'guidance') project();
       return;
     }
     if (currentSpeech?.id === event.id) currentSpeech = undefined;
@@ -414,7 +418,9 @@ export function createSpfPolicy(call, {
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
       else project();
     } else if (next.route) {
-      lostPlayback.interrupt(next.id, event.reason ?? event.state);
+      if (lostPlayback.interrupt(next.id, event.reason ?? event.state) && next.kind === 'guidance') {
+        if (event.reason !== 'superseded') project();
+      }
     } else if (next.started) {
       scam.playback(event);
     }
@@ -489,6 +495,7 @@ export function createSpfPolicy(call, {
     onRequest: handoff.onRequest,
     close() {
       active = false;
+      locations.clear();
       clock.clearTimeout(captionTimer);
       clock.clearTimeout(transcriptTimer);
       pending.clear();

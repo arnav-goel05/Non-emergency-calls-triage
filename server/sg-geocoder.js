@@ -1188,8 +1188,8 @@ function isAcceptableNominatimHit(hit) {
   return true;
 }
 
-async function queryNominatim(query, { fetcher, timeoutMs, minIntervalMs, bypassCache }) {
-  const cacheKey = normalizeText(query);
+async function queryNominatim(query, { fetcher, timeoutMs, minIntervalMs, bypassCache, railStation = false }) {
+  const cacheKey = (railStation ? 'rail-station:' : '') + normalizeText(query);
   const cache = getCacheForFetcher(fetcher);
   const inFlight = getInFlightForFetcher(fetcher);
   if (!bypassCache) {
@@ -1243,7 +1243,8 @@ async function queryNominatim(query, { fetcher, timeoutMs, minIntervalMs, bypass
 
       const payload = await response.json();
       const hits = Array.isArray(payload) ? payload : [];
-      const hit = hits.find(isAcceptableNominatimHit) ?? null;
+      const hit = hits.find(candidate => isAcceptableNominatimHit(candidate) &&
+        (!railStation || isMatchingRailStation(candidate, query))) ?? null;
       const outcome = { ok: true, unavailable: false, hit };
 
       if (!bypassCache) {
@@ -1273,6 +1274,26 @@ async function queryNominatim(query, { fetcher, timeoutMs, minIntervalMs, bypass
   });
   inFlight.set(cacheKey, pending);
   return pending;
+}
+
+function railStationName(value) {
+  return normalizeText(value).replace(/\b(?:mrt|station)\b/g, '').trim();
+}
+
+function isMatchingRailStation(hit, query) {
+  const category = hit.category ?? hit.class;
+  const name = hit.name ?? hit.display_name?.split(',')[0] ?? '';
+  return category === 'railway' && ['station', 'halt'].includes(hit.type) &&
+    railStationName(name) === railStationName(query);
+}
+
+export async function resolveSingaporeRailStation(value, { fetcher = globalThis.fetch, ...options } = {}) {
+  const name = railStationName(value);
+  if (!name || typeof fetcher !== 'function') return null;
+  const { hit } = await queryNominatim(`${name} MRT station`, { ...options, fetcher, railStation: true });
+  return hit ? {
+    label: value, latitude: Number(hit.lat), longitude: Number(hit.lon), precision: 'point',
+  } : null;
 }
 
 function buildAreaRecord(area, report = null) {

@@ -228,5 +228,13 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     transcript.setPlayback(active?.eventId, true);
   });
 
-  return { render, reset, inspect, seek: timeMs => seek(timeMs / 1000) };
+  function inspectEvidence() {
+    if (!audio.paused || startingPlayback) {
+      startingPlayback = undefined;
+      audio.pause();
+    }
+    inspect();
+  }
+
+  return { render, reset, inspectEvidence, seek: timeMs => seek(timeMs / 1000) };
 }
