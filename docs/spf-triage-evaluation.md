@@ -1,8 +1,8 @@
 # Atlas transcript triage evaluation
 
-11 December 2026, Singapore time. The deterministic baseline executed Atlas policy at `b8dfe7a27c929f89016173d14732c406d4f6f3ca`. The candidate was [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) through the Responses API with reasoning effort set to none and response storage disabled. The [case definitions](../scripts/spf-triage-eval/cases.mjs) contain 17 fictional transcripts and media observations covering the seven scenarios and their variants. The [run record](spf-triage-evaluation-results.json) contains case-level results, quotations, speech requests, and timings.
+Original run on 11 December 2026, Singapore time. The deterministic baseline executed Atlas policy at `b8dfe7a27c929f89016173d14732c406d4f6f3ca`. The candidate was [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) through the Responses API with reasoning effort set to none and response storage disabled. The [case definitions](../scripts/spf-triage-eval/cases.mjs) contain 17 fictional transcripts and media observations covering the seven scenarios and their variants. The [run record](spf-triage-evaluation-results.json) contains case-level results, quotations, speech requests, and timings.
 
-Luna found all four immediate-danger cues. Atlas found three. Luna omitted persistent unclear speech, which Atlas handled with one repeat request and an ordinary handoff. Both had zero false urgent alerts across the 13 cases without an immediate threat. Keep the candidate in offline evaluation while testing whether the phrasing benefit holds across a larger sample.
+In the original run, Luna found all four immediate-danger cues and Atlas found three. Luna omitted persistent unclear speech, which Atlas handled with one repeat request and an ordinary handoff. Both had zero false urgent alerts across the 13 cases without an immediate threat. Keep the candidate in offline evaluation while testing whether the phrasing benefit holds across a larger sample.
 
 | Measure | Atlas policy | GPT-6 Luna |
 | --- | ---: | ---: |
@@ -17,7 +17,26 @@ Luna found all four immediate-danger cues. Atlas found three. Luna omitted persi
 
 The policy wall time is CPU and fixture work around a virtual clock. It includes the cold run and excludes real audio, caption transport, and wait time. For each of the three supported urgent requests, the policy emitted the request synchronously with delivery of the complete danger clause in the replay. Candidate wall time runs from the HTTPS request to a parsed response after the excerpt is settled. The timings describe different boundaries.
 
-## Case results
+## Offline rerun after the triage corrections
+
+The corrected evaluator replayed all 17 cases at policy commits `60f3f18145cc907b553b1882baadadd3c7f83e37` and `85bf4d953a62a57a9659c1b274c02d25ee6332ef`. Both policy revisions produced the same scores. Atlas requested handoff as each complete danger clause was delivered, with 0 ms elapsed on the virtual clock in all four cases.
+
+| Measure | Replayed Atlas policy | Archived GPT-6 Luna |
+| --- | ---: | ---: |
+| Immediate danger cues supported by evidence | 4 of 4 | 4 of 4 |
+| Cases with raw urgent alerts | 4 of 17 | 4 of 17 |
+| False urgent alerts | 0 of 13 | 0 of 13 |
+| Expected annotations matched | 36 of 39 | 38 of 39 |
+| Unsupported proposals | 0 | 0 |
+| Disputed values or spans | 0 | 0 |
+| Matched annotations using a native citation exception | 14 | 0 |
+| Expected policy flow | 15 of 17 | Outside candidate scope |
+
+The volunteered MRT case still asked about theft and omitted the tote and alighting station. The quoted scam case captured that the caller sent no money and still asked whether bank access was compromised. The unresolved MRT conflict reached general rail guidance and omitted the pouch. The muted case stayed pending and published the muted recovery status. The evaluator now links that status to the mute observation it delivered.
+
+The archived file retains the original baseline and candidate outputs. Its SHA-256 is `d242170091984d061cb22f2860f03e8baed41f4c67cf037b875ebf83e1db73df`. The rerun verified each input hash and preserved the candidate’s proposals, response-model IDs, token counts, and recorded timings. Candidate statistics describe the existing 17 responses from 18 requests.
+
+## Original case results
 
 | Fictional case | Expected policy behavior | Observed policy behavior | Candidate finding |
 | --- | --- | --- | --- |
@@ -43,9 +62,9 @@ The policy wall time is CPU and fixture work around a virtual clock. It includes
 
 Both paths consume each case’s caller sentences and observations. The policy processes timestamped caption, microphone, playback, and transfer events through its normal interfaces and uses its real timers on the virtual clock. Simulated acknowledgements exercise the policy’s transitions. The candidate receives the settled text and line source categories, including explicit stale-caption and media markers. Candidate input contains no case titles, expected values, contact details, or raw audio. The candidate proposes only the allowlisted intent, danger, recovery, and incident detail fields and cites verbatim excerpts.
 
-The scoring rubric marks an urgent proposal on a negative case as a false alert and a missing urgent proposal on a positive case as a miss. Missing or malformed evidence and suggestions outside the expected evidence are unsupported. Citations to ineligible sources and claims that rely on disputed, stale, or contradictory evidence are scored as disputed. The run record also reports expected fields each path omitted. The native policy’s intent labels and silence outcome carry no verbatim evidence spans at this interface. Their values count toward policy field matches and the missing citations are counted separately. The full schema and scoring rules live in the evaluation scripts.
+The scorer records every raw urgent alert and treats one on a negative case as a false alert. A positive case counts as found when an urgent proposal matches the expected danger assertion with valid, verbatim evidence from an eligible source. Missing, malformed, and unsupported citations can therefore produce both a raw alert and a missed cue. The scorer also reports expected fields each path omitted, unsupported proposals, and disputes involving ineligible evidence or conflicting values and spans. Only correctly matched native intent labels and the native no-response outcome can count with an empty citation list. The scorer counts those exceptions separately.
 
-The evaluator is a standalone command under `scripts/`. It completes and closes every deterministic policy fixture before reading a recorded candidate result or making a candidate request. The client receives only fictional text and returns proposal data to the scorer. It has no session credentials, call object, or runtime entry point. An isolation check inserted a fabricated urgent alert and a stale caption proposal into a copy of the archive. The scorer flagged the errors, while routes, follow-up speech, captured facts, and urgent timing matched the original policy traces in all 17 cases. This run measures policy and transcript behavior. Real microphone capture, playback quality, and end-to-end timing belong to the Chrome rehearsal.
+The evaluator is a standalone command under `scripts/`. It completes and closes every deterministic policy fixture before reading a recorded candidate result or making a candidate request. The client receives only fictional text and returns proposal data to the scorer. It has no session credentials, call object, or runtime entry point. An isolation check inserted a fabricated urgent alert and a stale caption proposal into a copy of the archive. A follow-up replay used a copy with missing, fabricated, and incorrect urgent citations, plus an unsupported alert on a negated case. It recorded five raw alerts, one false alert, three missed cues, three unsupported proposals, and one dispute. Policy routes, speech, facts, and virtual cue timings remained identical across all 17 cases. This run measures policy and transcript behavior. Real microphone capture, playback quality, and end-to-end timing belong to the Chrome rehearsal.
 
 ## Reproduce
 
@@ -55,11 +74,14 @@ Run the deterministic policy alone from the repository root. Use `--policy-root 
 node scripts/spf-triage-eval.mjs > /tmp/atlas-baseline.json
 ```
 
-Reuse the archived model annotations against the chosen policy checkout without an API request. The runner checks the fixture input hash for each archived result.
+From a checkout containing the corrected evaluator, run the scorer against the clean final policy checkout. Set the checkout path to the integrated candidate under review. The runner records its full revision and checks each archived case’s input hash.
 
 ```sh
+atlas_policy_root='/Users/arnav/.codex/worktrees/atlas-triage-integration/Google Hackathon'
+git -C "$atlas_policy_root" rev-parse HEAD
+node --test tests/spf-triage-eval.test.js
 node scripts/spf-triage-eval.mjs \
-  --policy-root /path/to/checkout \
+  --policy-root "$atlas_policy_root" \
   --recorded docs/spf-triage-evaluation-results.json > /tmp/atlas-comparison.json
 ```
 
