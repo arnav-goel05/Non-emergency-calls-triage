@@ -15,13 +15,27 @@ const EMERGENCY_GUIDANCE = Object.freeze({
 const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
-const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to (?:my|our|the) (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
+const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to (?:my|our|the) (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt|attack|hit|punch|kick|beat|strangle|choke)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
+// A current threat without the intended harm, or a statement of unsafety,
+// requires the safety question rather than a confirmed-danger handoff.
+const unspecifiedThreat = /\bthreatening (?:me|us|him|her|them|someone|people|(?:my|our) \w+)\b/i;
+const unsafeStatement = /\b(?:not safe|unsafe|(?:do not|don't|does not|doesn't) feel safe)\b/i;
+const presentFeeling = /^(?:do not|don't|does not|doesn't) feel safe$/i;
+const pastLink = /\b(?:was|were|had been)\s+(?:(?:still|already)\s+)?$/i;
+const dangerKind = cue => {
+  if (/^(?:breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) )/i.test(cue)) return 'forced-entry';
+  if (/^(?:kick|smash)/i.test(cue)) return 'door-impact';
+  if (/^(?:threaten|going to)/i.test(cue)) return 'threat';
+  if (unsafeStatement.test(cue)) return 'caller-unsafe';
+  if (/^(?:(?:immediate|real) danger|in danger)/i.test(cue)) return 'safety';
+  return cue.replace(/(?:ing|s)$/, '');
+};
 const forceAgainstDoor = /\bsmashing into (?:my|our) (?:front )?door\b/i;
 // Live captions can drop the apostrophe or the whole possessive suffix before ‘shoulder’.
 const bodyImpact = /\b(?:(?:his|her|their|someone's|my neighbou?r(?:'?s)?) shoulder|someone|somebody|he|she|they|my neighbou?r)\s+(?:is|are)\s+$/i;
 const forceEvidence = /\b(?:over and over|repeatedly|(?:the (?:door )?frame|the door) is (?:splintering|breaking|giving way))\b/i;
 const adjacentDoorDamage = /^the (?:door frame|frame|door) is (?:splintering|breaking|giving way)(?: right now)?[.!;]?$/i;
-const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
+const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|as far as i (?:can tell|know)|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
 const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
 const historicalQualifier = /^(?:this|that|it) (?:was|happened|took place)\s+(?:yesterday|last (?:night|week|month|year)|earlier today|in the past|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago)\b/i;
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
@@ -36,6 +50,7 @@ const returnToPresent = /^\s*(?:wait\b|in real life\b|i(?:'m| am) serious\b|this
 const conditional = /\b(?:if|whether)\b/i;
 const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
 const independentDanger = /^(?:has|got|cannot|can't)\b/i;
+const denial = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i;
 const negativeSubject = /\b(?:nobody|no one)(?: else)?(?:'s| (?:is|was))?(?: (?:actually|currently|still|right now|in))?\s*$/i;
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
 const noCurrentDanger = /^(?:(?:yes|no|yeah|nope)[, ]+)?(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|(?:he|she|someone|everyone|my \w+|our \w+) is) not (?:in (?:immediate )?danger|at risk)\b|^(?:(?:yes|no|yeah|nope)[, ]+)?(?:he|she|someone|everyone|my \w+|our \w+) isn't in (?:immediate )?danger\b/i;
@@ -58,16 +73,23 @@ function dangerAssertion(value) {
   const clauses = [];
   let start = 0;
   let transition = false;
-  for (const boundary of visible.matchAll(/\b(?:but|however|actually)\b|(?<coordination>,?\s+and)(?=\s+(?:he|she|they|someone|somebody|my neighbou?r)\s+(?:is|are)\b)|[.!?;\n…]+|,(?=\s*(?:my|our|the|he|she|they|someone|somebody|i|we)\b)/gi)) {
+  for (const boundary of visible.matchAll(/\b(?:but|however|actually)\b|(?<coordination>,?\s+and|,)(?=\s*(?:he|she|they|someone|somebody|nobody|no one|my neighbou?r|i|we)\s+(?:is|am|are|isn['’]t|aren['’]t)\b)|[.!?;\n…]+|,(?=\s*(?:my|our|the|he|she|they|someone|somebody|i|we)\b)/gi)) {
     const after = boundary.index + boundary[0].length;
     const end = /^[.!?;]/.test(boundary[0]) ? after : boundary.index;
     const clause = { start, end, transition };
     if (/^actually$/i.test(boundary[0]) && negativeSubject.test(normalise(visible.slice(start, end)))) continue;
     if (boundary.groups.coordination) {
-      // Split coordinated reports only when the first subject directly denies a danger cue.
+      // A new subject ends the scope of a denial. Keep ordinary conjunctions
+      // inside an affirmative report (including door impact and resulting damage).
       const leading = normalise(visible.slice(start, end));
-      const cue = dangerNow.exec(leading);
-      if (!cue || negativeSubject.exec(leading.slice(0, cue.index))?.index !== 0) continue;
+      const cue = dangerNow.exec(leading) ?? unspecifiedThreat.exec(leading);
+      const beforeCue = cue ? leading.slice(0, cue.index) : '';
+      const following = normalise(visible.slice(after));
+      const afterCue = dangerNow.exec(following) ?? unspecifiedThreat.exec(following);
+      const beforeFollowingCue = afterCue ? following.slice(0, afterCue.index) : '';
+      if (!retraction.test(leading) && !negativeSubject.test(beforeCue) && !denial.test(beforeCue) &&
+          !(cue && afterCue && (negativeSubject.test(beforeFollowingCue) || denial.test(beforeFollowingCue))) &&
+          !(safeAnswer.test(leading) && unsafeStatement.test(following))) continue;
     } else if (boundary[0] === ',' && !retraction.test(normalise(visible.slice(start, end)))) continue;
     clauses.push(clause);
     start = after;
@@ -75,7 +97,12 @@ function dangerAssertion(value) {
   }
   clauses.push({ start, end: value.length, transition });
   let fictional = false;
-  let assertion = null;
+  const assertions = new Map();
+  const remember = (kind, assertion) => {
+    assertions.delete(kind);
+    assertions.set(kind, assertion);
+  };
+  const retractLast = () => assertions.delete([...assertions.keys()].at(-1));
   let priorImpact;
   for (const clause of clauses) {
     const original = visible.slice(clause.start, clause.end);
@@ -84,16 +111,16 @@ function dangerAssertion(value) {
     priorImpact = undefined;
     if (clause.transition || returnToPresent.test(text)) fictional = false;
     if (retraction.test(text)) {
-      assertion = null;
+      assertions.clear();
       continue;
     }
     // A qualifier can retract the previous assertion without framing the next one.
     if (fictionalQualifier.test(text) || historicalQualifier.test(text)) {
-      assertion = null;
+      retractLast();
       continue;
     }
     if (fictionalRetraction.test(text)) {
-      assertion = null;
+      assertions.clear();
       fictional = true;
       continue;
     }
@@ -108,32 +135,41 @@ function dangerAssertion(value) {
     if (fictional || nonLiteral.test(text) || reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text) || text.endsWith('?')) continue;
     const bounded = /(?:[!;]|(?<!\.)\.)$/.test(text);
     if (previousImpact && !clause.transition && adjacentDoorDamage.test(text)) {
-      assertion = { ...previousImpact, end: clause.end, bounded };
+      remember('door-impact', { ...previousImpact, end: clause.end, bounded });
       continue;
     }
     const impact = forceAgainstDoor.exec(text);
     const activeImpact = impact && bodyImpact.test(text.slice(0, impact.index));
-    const cue = dangerNow.exec(text) ?? (activeImpact ? impact : null);
+    const clearCue = dangerNow.exec(text) ?? (activeImpact ? impact : null);
+    const possibleCue = unspecifiedThreat.exec(text) ?? unsafeStatement.exec(text) ?? qualifiedDanger.exec(text);
+    const cue = clearCue ?? possibleCue;
     const beforeCue = cue ? text.slice(0, cue.index) : '';
-    const negated = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i.test(beforeCue);
-    if (cue && (negated || negativeSubject.test(beforeCue) || safeAnswer.test(text))) {
-      assertion = null;
+    if (cue && (denial.test(beforeCue) || negativeSubject.test(beforeCue) || safeAnswer.test(text))) {
+      const denied = text.slice(cue.index);
+      for (const match of denied.matchAll(new RegExp(dangerNow.source, 'gi'))) {
+        assertions.delete(dangerKind(match[0]));
+      }
+      if (unsafeStatement.test(denied)) assertions.delete('caller-unsafe');
+      if (unspecifiedThreat.test(denied)) assertions.delete('threat');
+      if (cue === impact) assertions.delete('door-impact');
       continue;
     }
-    if (cue && !historic.test(text)) {
+    if (historic.test(text)) continue;
+    if (cue && (clearCue || !pastLink.test(beforeCue) && (presentLink.test(beforeCue) ||
+        presentFeeling.test(cue[0]) || uncertainty.test(text) ||
+        qualifiedDanger.test(cue[0]) && !unsafeStatement.test(cue[0])))) {
       const grounded = {
-        level: uncertainty.test(text) ? 'unclear' : 'urgent',
+        level: !clearCue || uncertainty.test(text) ? 'unclear' : 'urgent',
         start: clause.start + original.length - original.trimStart().length, end: clause.end,
         bounded,
         explicit: presentLink.test(beforeCue) || independentDanger.test(cue[0]),
       };
       if (cue === impact && !forceEvidence.test(text.slice(impact.index))) priorImpact = grounded;
-      else assertion = grounded;
-    } else if (!historic.test(text) && !safeAnswer.test(text) && qualifiedDanger.test(text)) {
-      assertion ??= { level: 'unclear' };
+      else remember(dangerKind(cue[0]), grounded);
     }
   }
-  return assertion;
+  const active = [...assertions.values()];
+  return active.findLast(assertion => assertion.level === 'urgent') ?? active.at(-1) ?? null;
 }
 
 export function findImmediateDangerClause(value) {
@@ -366,7 +402,7 @@ export function createSpfHandoff(call, {
     safetyAsked = true;
     pendingSafety = { ids };
     call.cancelSpeech('safety_check');
-    call.update({ urgency: 'uncertain', nextSteps: [] });
+    call.update({ urgency: 'uncertain', nextSteps: [], outcome: null });
     call.diagnostic('handoff.safety_question', { reason: 'ambiguous_danger' });
     call.speak({ id: safetyId, text: SAFETY_QUESTION, priority: 'urgent' });
     schedule(safetyMs * 2, () => escalate(ids, 'Plausible immediate danger remains after one safety check'));
@@ -394,9 +430,9 @@ export function createSpfHandoff(call, {
     if (pendingSafety) {
       const evidence = [...pendingSafety.ids, ...currentIds];
       const fresh = safetyReplyIsFresh(fragment);
-      const latestReply = text.split(/\b(?:but|however)\b[, ]*/).at(-1);
-      const safelyAnswered = callerClauses(latestReply).some(clause => {
-        const assertion = clause.text.trim();
+      const latestReply = outsideQuotes.split(/\b(?:but|however)\b/i).at(-1);
+      const safelyAnswered = !ownDanger && callerClauses(latestReply).find(clause => {
+        const assertion = normalise(clause.text);
         return !clause.question && (safeAnswer.test(assertion) || noCurrentDanger.test(assertion)) &&
           !historic.test(assertion) && !uncertainty.test(assertion) && !nonLiteral.test(assertion);
       });
@@ -412,11 +448,19 @@ export function createSpfHandoff(call, {
         stopTimer();
         call.update({ urgency: 'routine' });
         call.diagnostic('handoff.safety_answer', { reason: 'caller_reported_safe' });
-        return;
+        const offset = outsideQuotes.length - latestReply.length + safelyAnswered.start;
+        const literal = fragment.text.slice(offset, offset + safelyAnswered.text.length);
+        return { safetyAnswer: { start: offset + literal.search(/\S/), text: literal.trim() } };
       }
       return;
     }
-    if ((ownDanger === 'unclear' || joinedDanger === 'unclear') && !transfer) return checkSafety(ids);
+    if ((ownDanger === 'unclear' || joinedDanger === 'unclear') && !transfer) {
+      checkSafety(ids);
+      if (pendingSafety && ownAssertion?.start !== undefined) return {
+        safetyConcern: { start: ownAssertion.start, text: fragment.text.slice(ownAssertion.start, ownAssertion.end).trimEnd() },
+      };
+      return;
+    }
     if (ownDanger === 'unclear' || joinedDanger === 'unclear') return escalate(ids, 'Plausible immediate danger disclosed during handoff');
     if (ordinaryRequest.test(joined)) {
       request({ priority: 'ordinary', reason: 'Caller asked to speak with a person', evidenceIds: nearby && !ordinaryRequest.test(text) ? joinedIds : ids });
@@ -454,7 +498,7 @@ export function createSpfHandoff(call, {
         if (event.state === 'reset') closed = true;
       }
     } else if (event.type === 'fragment') {
-      onFragment(event);
+      return onFragment(event);
     } else if (event.type === 'media') {
       reachable = !callerUnavailable.has(event.state);
       if (!reachable && transfer?.fallback && ['pending', 'playing'].includes(transfer.fallback.playbackStatus)) {

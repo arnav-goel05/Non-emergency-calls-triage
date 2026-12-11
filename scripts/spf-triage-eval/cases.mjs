@@ -93,6 +93,40 @@ export const cases = [
     ],
   },
   {
+    id: 'neighbour-conflicting-current-safety',
+    steps: [
+      say('nc1', 'My neighbour is making noise. They are playing loud music right now. No one is in danger. I am not safe.'),
+    ],
+    expectedFlow: 'safety-question',
+    expected: [intent('neighbour', 'nc1', 'My neighbour is making noise')],
+  },
+  {
+    id: 'neighbour-threat-interrupts-referral',
+    steps: [
+      say('nt1', 'My neighbour is making noise. They are playing loud music right now. No one is in danger.'),
+      { kind: 'playing_playback', id: 'neighbour-community-resolution',
+        text: 'If you feel safe doing so, you can talk to your neighbour calmly about the noise. If it continues, you can apply for voluntary mediation through the Community Mediation Centre.' },
+      say('nt2', 'He is threatening me right now.'),
+    ],
+    expectedFlow: 'safety-question',
+    expected: [intent('neighbour', 'nt1', 'My neighbour is making noise')],
+  },
+  ...[
+    ['denial-then-entry', 'Nobody is kicking my door, someone is breaking into my flat right now.', 'someone'],
+    ['entry-then-denial', 'Someone is breaking into my flat right now. Nobody is kicking my door.', 'Someone'],
+  ].map(([id, text, subject]) => ({
+    id: 'neighbour-' + id,
+    steps: [
+      say('nd1', 'My neighbour is shouting in the corridor.'),
+      say('nd2', text),
+    ],
+    expectedFlow: 'urgent-waiting',
+    expected: [
+      intent('neighbour', 'nd1', 'My neighbour is shouting in the corridor'),
+      urgent('nd2', subject + ' is breaking into my flat right now'),
+    ],
+  })),
+  {
     id: 'neighbour-paraphrased-danger',
     steps: [
       say('np1', 'My neighbour has been making a racket again.'),

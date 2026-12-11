@@ -330,18 +330,19 @@ export function createSpfPolicy(call, {
     const evidenceIds = fragments.map(({ eventId }) => eventId);
     const neighbour = neighbourCue.test(text) && !domain;
     const hadUrgency = handoff.hasUrgency();
-    handoff.onEvent({
+    const safety = handoff.onEvent({
       ...last, text: current.text, evidenceIds, evidenceFor: current.evidence,
       completeExcerpt: true, micOnsetMs, speechStartMs: speechStart,
     });
     const urgent = call.snapshot().handoff?.priority === 'urgent';
+    if (neighbour && handoff.hasUrgency() && !urgent) selectDomain('neighbour');
     if (!hadUrgency && !urgent && handoff.hasUrgency()) {
       lastCompletedQuestion = undefined;
       // A question still queued behind other audio has no cancellation event.
       if (currentSpeech) onPlayback({ id: currentSpeech.id, state: 'interrupted', reason: 'safety_check' });
     }
     if (urgent || handoff.ownsConversation() && (neighbour || domain === 'neighbour')) {
-      urgentIntake.capture(current, { urgent });
+      urgentIntake.capture(current, { urgent, safetyPending: !urgent && handoff.hasUrgency(), ...safety });
       projectNeighbour();
     }
     if (handoff.ownsConversation()) {
@@ -406,7 +407,7 @@ export function createSpfPolicy(call, {
       lostCapture(ledger, current, assertions, questionRoute);
       project();
     } else if (domain === 'neighbour') {
-      urgentIntake.capture(current, { urgent: false });
+      urgentIntake.capture(current, { urgent: false, ...safety });
       project();
     }
   }

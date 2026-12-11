@@ -1215,6 +1215,95 @@ test('SPF live danger interrupts and removes playing routine neighbour guidance'
   assert.deepEqual(urgent.handoff.evidenceIds, [danger.event_id]);
 });
 
+test('SPF holds neighbour referral when current safety reports conflict', async t => {
+  const call = await scenario(t);
+  const [conflict] = call.say('My neighbour is making noise. They are playing loud music right now. No one is in danger. I am not safe.');
+  const state = await call.state();
+  assert.deepEqual(state.nextSteps, []);
+  assert.equal(state.urgency, 'uncertain');
+  assert.equal(state.handoff, null);
+  const safety = snapshot => snapshot.details.find(row => row.label === 'Current safety');
+  assert.equal(safety(state).value, 'I am not safe.');
+  assert.equal(safety(state).uncertain, true);
+  assert.equal(safety(state).evidence[0].eventId, conflict.event_id);
+  const question = await call.speech();
+  assert.equal(question.id, 'handoff-safety-question');
+  assert.equal(question.text, 'Is anyone in immediate danger right now?');
+
+  await call.play(question.id);
+  const [answer] = call.say('No.');
+  const resolved = await call.state();
+  assert.equal(resolved.urgency, 'Routine');
+  assert.equal(safety(resolved).value, 'No');
+  assert.equal(safety(resolved).evidence[0].eventId, answer.event_id);
+  assert.equal((await call.speech()).id, 'neighbour-community-resolution');
+});
+
+test('SPF interrupts playing neighbour referral for an ambiguous current threat', async t => {
+  const call = await scenario(t);
+  call.say('My neighbour is making noise. They are playing loud music right now. No one is in danger.');
+  const referral = await call.speech();
+  assert.equal(referral.id, 'neighbour-community-resolution');
+  await call.playback(referral.id, 'started');
+
+  call.say('He is threatening me right now.');
+  const state = await call.state();
+  assert.deepEqual(state.nextSteps, []);
+  assert.equal(state.urgency, 'uncertain');
+  assert.equal(state.handoff, null);
+  assert.equal(state.transcript.find(entry => entry.eventId === referral.id)?.playbackState, 'interrupted');
+  const question = await call.speech();
+  assert.equal(question.id, 'handoff-safety-question');
+  assert.equal(question.text, 'Is anyone in immediate danger right now?');
+
+  await call.play(question.id);
+  const [threat] = call.say('He is threatening to hurt me right now.');
+  const urgent = await call.state();
+  assert.equal(urgent.handoff?.priority, 'urgent');
+  assert.deepEqual(urgent.handoff.evidenceIds, [threat.event_id]);
+  assert.equal(urgent.details.find(row => row.label === 'Current danger').value, threat.delta);
+  assert.equal((await call.speech()).id, 'handoff-notice');
+});
+
+test('SPF treats an unsafe statement as credible despite a later broad safety denial', async t => {
+  const call = await scenario(t);
+  call.say("My neighbour is making noise. They are playing loud music right now. I don't feel safe. No one is in danger.");
+  assert.equal((await call.speech()).id, 'handoff-safety-question');
+  await call.play('handoff-safety-question');
+
+  call.say('No one is in danger. I am not safe.');
+  const state = await call.state();
+  assert.equal(state.handoff?.priority, 'urgent');
+  assert.equal(state.handoff.dangerConfirmed, false);
+  assert.deepEqual(state.nextSteps, []);
+});
+
+test('SPF keeps mediation available after historical, quoted and denied unspecified threats', async t => {
+  const call = await scenario(t);
+  call.say('My neighbour is making noise. They are playing loud music right now. No one is in danger.');
+  const referral = await call.speech();
+  await call.playback(referral.id, 'started');
+  for (const statement of [
+    'He threatened me last night.',
+    'He was threatening me.',
+    'Maybe he was threatening me.',
+    'The actor said, “He is threatening me right now.”',
+    'He is not threatening me right now.',
+  ]) {
+    call.say(statement);
+    const state = await call.state();
+    assert.equal(state.urgency, 'Routine', statement);
+    assert.equal(state.nextSteps[0].playbackStatus, 'playing', statement);
+  }
+
+  const threat = call.fragment('He is threatening to hurt me right now.');
+  const state = await call.state();
+  assert.equal(state.handoff?.priority, 'urgent');
+  assert.deepEqual(state.handoff.evidenceIds, [threat.event_id]);
+  assert.equal(state.details.find(row => row.label === 'Current danger').value, threat.delta);
+  assert.equal(state.transcript.find(entry => entry.eventId === referral.id)?.playbackState, 'interrupted');
+});
+
 test('SPF urgent handoff normalizes the spoken lookup number while retaining literal evidence', async t => {
   const lookups = [];
   const call = await scenario(t, { resolveLocation: (value, kind) => new Promise(resolve =>
@@ -2415,6 +2504,26 @@ test('SPF recognizes forced entry into the caller’s flat with the existing dan
   assert.deepEqual(state.handoff.evidenceIds, [danger.event_id]);
   assert.equal(state.details.find(row => row.label === 'Current danger').value, danger.delta);
   assert.equal((await call.speech()).id, 'handoff-notice');
+});
+
+test('SPF preserves independently asserted forced entry beside a denied door kick', async t => {
+  for (const [statement, danger] of [
+    ['Nobody is kicking my door, someone is breaking into my flat right now.', 'someone is breaking into my flat right now.'],
+    ['Someone is breaking into my flat right now. Nobody is kicking my door.', 'Someone is breaking into my flat right now.'],
+  ]) {
+    await t.test(statement, async t => {
+      const call = await scenario(t);
+      call.say('My neighbour is shouting in the corridor.');
+      const [caption] = call.say(statement);
+      const state = await call.state();
+      assert.equal(state.handoff?.priority, 'urgent');
+      const detail = state.details.find(row => row.label === 'Current danger');
+      assert.equal(detail.value, danger);
+      const [{ eventId, start, end }] = detail.evidence;
+      assert.equal(eventId, caption.event_id);
+      assert.equal(caption.delta.slice(start, end), danger);
+    });
+  }
 });
 
 test('SPF leaves ambiguous entry into a flat on the safety-check path', async t => {

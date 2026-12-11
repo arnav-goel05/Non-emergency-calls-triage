@@ -114,7 +114,7 @@ export function createSpfUrgentIntake(ledger, locations) {
     }
   }
 
-  function capture(current, { urgent }) {
+  function capture(current, { urgent, safetyPending, safetyConcern, safetyAnswer }) {
     const text = callerAssertions(current.text, { omitReportedClaims: true });
     for (const clause of callerClauses(text)) {
       if (clause.question) continue;
@@ -130,7 +130,7 @@ export function createSpfUrgentIntake(ledger, locations) {
           propose('complaintCurrent', current, literal, start, { uncertain });
         }
         const confirmedSafe = noImmediateDanger.test(statement);
-        if (confirmedSafe || uncertain && safetyContext.test(statement)) {
+        if (!safetyPending && !safetyAnswer && (confirmedSafe || uncertain && safetyContext.test(statement))) {
           propose('complaintSafety', current, literal, start, { uncertain: !confirmedSafe });
         }
       }
@@ -144,6 +144,10 @@ export function createSpfUrgentIntake(ledger, locations) {
         propose(field, current, current.text.slice(start, start + length), start, { uncertain });
       }
     }
+    const safetyExcerpt = safetyConcern ?? safetyAnswer;
+    if (safetyExcerpt) propose('complaintSafety', current, safetyExcerpt.text, safetyExcerpt.start, {
+      uncertain: Boolean(safetyConcern),
+    });
   }
 
   function project(handoff, transcript = []) {
