@@ -32,6 +32,7 @@ const scenarioIds = new Set(SPF_SCENARIOS.map(({ id }) => id));
 const scenarioStatuses = new Set(['playing', 'paused', 'waiting', 'completed', 'failed']);
 const maxFragments = 6000;
 const maxCallMs = 20 * 60_000;
+const providerDrainTimeoutMs = 45_000;
 
 function tokenMatches(value, expected) {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) &&
@@ -269,9 +270,25 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function resetSpeechTimer() {
       clearTimeout(speechTimer);
-      if (speechHeld(activeSpeech) && !playout.has(activeSpeech.id)) return;
-      speechTimer = setTimeout(() => settleSpeech('stalled', 'playback_timeout'), Math.max(18_000, activeSpeech.text.length * 105));
+      const item = activeSpeech;
+      const waiting = !playout.has(item.id);
+      if (waiting && speechHeld(item)) return;
+      // Browser playback serializes normal guidance behind audible native audio.
+      // Bound that wait separately from the deadline for starting or playing guidance.
+      const timeout = waiting && segment && item.priority !== 'urgent' && !item.preemptProvider
+        ? providerDrainTimeoutMs : Math.max(18_000, item.text.length * 105);
+      speechTimer = setTimeout(() => {
+        if (activeSpeech === item) settleSpeech('stalled', 'playback_timeout');
+      }, timeout);
       speechTimer.unref?.();
+    }
+
+    function setProviderSegment(next) {
+      if (segment === next) return;
+      segment = next;
+      if (activeSpeech && !playout.has(activeSpeech.id) && activeSpeech.priority !== 'urgent' && !activeSpeech.preemptProvider) {
+        resetSpeechTimer();
+      }
     }
 
     function deferRoutineSpeech(held) {
@@ -362,7 +379,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function interruptProviderSegment(cause) {
       if (!segment) return;
       const interrupted = segment;
-      segment = null;
+      setProviderSegment(null);
       playout.set(interrupted, { state: 'interrupted' });
       diagnostic('audio.playback_interrupted', { id: interrupted, reason: cause });
       notify({ type: 'playback', id: interrupted, state: 'interrupted', reason: cause, offsetMs: offset() });
@@ -789,10 +806,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (remote) {
         if (status === 'started' && segment && segment !== id) fail(409, 'Another provider segment is playing.');
         if (status === 'started') {
-          segment = id;
+          setProviderSegment(id);
           interruption = undefined;
         }
-        if (status !== 'started' && segment === id) segment = null;
+        if (status !== 'started' && segment === id) setProviderSegment(null);
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
       playout.set(id, { state: status, callerTurn: !remote && !disclosure && status === 'started' ? callerTurn : undefined });
@@ -806,7 +823,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (disclosure && status === 'completed') disclosureDone = true;
       diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });
       if (!remote && status === 'started') {
-        if (!disclosure && activeSpeech.deferDuringCallerTurn && routineSpeechHeld) resetSpeechTimer();
+        if (!disclosure) resetSpeechTimer();
         const text = disclosure
           ? 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?'
           : activeSpeech?.text;

@@ -336,6 +336,62 @@ test('SPF keeps an unstarted routing question on hold until a caller correction 
 
 const mrtRehearsal = SPF_SCENARIOS.find(({ id }) => id === 'mrt-line-interruption');
 
+test('SPF gives approved MRT guidance a full playback window after native audio drains', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const call = await scenario(t, { scenarioId: 'mrt-line-interruption' });
+  call.say('I lost my bag on an MRT train. I don’t think someone stole it.');
+  const question = await call.speech();
+  await call.play(question.id);
+  await call.playback('provider-2', 'started');
+  call.say('I checked my journey. It was definitely the Downtown Line.');
+  const guidance = await call.speech();
+  assert.match(guidance.text, /SBS Transit Lost & Found/);
+
+  const advance = ms => {
+    call.clock.tick(ms);
+    t.mock.timers.tick(ms);
+  };
+  const previousBudget = Math.max(18_000, guidance.text.length * 105);
+  advance(previousBudget - 117);
+  await call.playback('provider-2', 'completed');
+  await call.playback(guidance.id, 'started');
+  advance(118);
+  assert.equal((await call.speech())?.id, guidance.id);
+  await call.playback(guidance.id, 'completed');
+  assert.equal((await call.state()).nextSteps[0].playbackStatus, 'played');
+  assert.equal((await call.operator('/reset', {})).status, 200);
+
+  for (const phase of ['native drain', 'application start', 'application finish']) {
+    await t.test(`bounds a missing ${phase} report`, async subtest => {
+      const call = await scenario(subtest);
+      await call.playback('provider-1', 'started');
+      call.say('I lost my bag on a Downtown Line MRT train. I don’t think someone stole it.');
+      const guidance = await call.speech();
+      assert.match(guidance.text, /SBS Transit Lost & Found/);
+      const playbackBudget = Math.max(18_000, guidance.text.length * 105);
+
+      if (phase === 'native drain') {
+        t.mock.timers.tick(45_000 - 1);
+      } else {
+        t.mock.timers.tick(playbackBudget + 1);
+        assert.equal((await call.speech())?.id, guidance.id);
+        await call.playback('provider-1', 'completed');
+        if (phase === 'application finish') await call.playback(guidance.id, 'started');
+        t.mock.timers.tick(playbackBudget - 1);
+      }
+      assert.equal((await call.speech())?.id, guidance.id);
+      t.mock.timers.tick(1);
+      assert.equal(await call.speech(), undefined);
+      const review = await call.state();
+      assert.equal(review.nextSteps[0].playbackStatus, 'unavailable');
+      if (phase === 'application finish') {
+        assert.equal(review.transcript.find(({ eventId }) => eventId === guidance.id)?.playbackState, 'stalled');
+      }
+      assert.equal((await call.operator('/reset', {})).status, 200);
+    });
+  }
+});
+
 test('the picker offers the interruption rehearsal alongside the six original SPF scenarios', () => {
   assert.deepEqual(SPF_SCENARIOS.map(({ id }) => id), [
     'mrt-lost-item', 'recent-scam-transfer', 'neighbour-turns-urgent', 'silent-call',
