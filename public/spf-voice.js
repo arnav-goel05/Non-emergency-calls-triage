@@ -382,7 +382,8 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
 
       if (current.local && !current.local.startedAt) {
         const urgent = current.local.priority === 'urgent';
-        const held = current.local.deferDuringCallerTurn && current.routineSpeechHeld;
+        const held = current.local.deferDuringCallerTurn && current.routineSpeechHeld ||
+          current.local.requiresHealthyInput && (current.muted || current.remoteStalled);
         if (urgent || (!held && !current.tracker.playing() && current.micStart === undefined &&
             (current.providerClosed || current.providerClosing || current.interruption || now - current.lastRemoteSignal > 400))) {
           playLocal(current, current.local);

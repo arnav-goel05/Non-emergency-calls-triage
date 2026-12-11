@@ -123,8 +123,8 @@ async function scenario(t, {
   await play('demo-disclosure');
   assert.equal((await media('connected')).status, 200);
   let sequence = 0;
-  function fragment(delta, type = 'input', start_ms = clock.now()) {
-    const event = { type: `session.${type}_transcript.delta`, event_id: `fragment_${++sequence}`, delta, start_ms };
+  function fragment(delta, type = 'input', start_ms = clock.now(), end_ms) {
+    const event = { type: `session.${type}_transcript.delta`, event_id: `fragment_${++sequence}`, delta, start_ms, end_ms };
     relay.emit(event);
     return event;
   }
@@ -1764,4 +1764,148 @@ test('SPF asks for a repeat when only the first of two grouped microphone bursts
   assert.equal(await call.speech(), undefined);
   call.clock.tick(1);
   assert.equal((await call.speech()).id, 'recovery-repeat-request');
+});
+
+test('SPF recovery regression protects a fresh caption buffered at the silence deadline', async t => {
+  const call = await scenario(t);
+  call.clock.tick(8_000);
+  await call.play('recovery-silence-check');
+  call.clock.tick(9_990);
+  const reply = call.fragment('I lost my bag on the Downtown Line train.');
+  call.clock.tick(10);
+  assert.equal((await call.state()).state, 'active');
+  call.clock.tick(30);
+  assert.match((await call.speech()).text, /reason to think someone stole/);
+  const snapshot = await call.state();
+  assert.equal(snapshot.intent, 'MRT lost property');
+  assert.ok(snapshot.details.some(row => row.evidence?.some(({ eventId }) => eventId === reply.event_id)));
+});
+
+test('SPF recovery regression rejects a delayed overlapping provider range despite a fresh mic onset', async t => {
+  const call = await scenario(t);
+  call.fragment('I lost my bag on the Downtown Line train.', 'input', 4_000, 8_000);
+  call.clock.tick(31);
+  const question = await call.speech();
+  await call.playback(question.id, 'started');
+  call.clock.tick(80);
+  await call.playback(question.id, 'completed', 90_000);
+
+  await call.media('speech_started', 90_010);
+  const delayed = call.fragment('Yes.', 'input', 6_000, 6_200);
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  const before = await call.state();
+  assert.ok(before.transcript.some(({ eventId }) => eventId === delayed.event_id));
+  assert.equal(before.details.find(({ label }) => label === 'Reason to suspect theft')?.value, undefined);
+  assert.equal(await call.speech(), undefined);
+
+  await call.media('speech_started', 90_020);
+  const reply = call.fragment('No.', 'input', 8_100, 8_400);
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  assert.match((await call.speech()).text, /SBS Transit Lost & Found/);
+  assert.equal((await call.state()).details.find(({ label }) => label === 'Reason to suspect theft').evidence[0].eventId, reply.event_id);
+});
+
+test('SPF recovery regression cancels an unheard repeat when an intelligible caption arrives', async t => {
+  const call = await scenario(t);
+  call.say('[unintelligible]');
+  const repeat = await call.speech();
+  assert.equal(repeat.id, 'recovery-repeat-request');
+  call.fragment('I left a backpack on the MRT.');
+  assert.equal((await call.caller()).data.routineSpeechHeld, true);
+  call.clock.tick(31);
+  assert.match((await call.speech()).text, /reason to think someone stole/);
+  const snapshot = await call.state();
+  assert.equal(snapshot.conversationStatus, null);
+  assert.ok(!snapshot.transcript.some(({ eventId }) => eventId === repeat.id));
+  assert.equal((await call.caller('/media', {
+    attempt: call.attempt, kind: 'playback', id: repeat.id, state: 'started',
+  })).status, 409);
+});
+
+test('SPF recovery regression holds an unheard presence check through mute and stalled media', async t => {
+  const call = await scenario(t);
+  call.clock.tick(8_000);
+  const check = await call.speech();
+  assert.equal(check.id, 'recovery-silence-check');
+
+  await call.media('muted');
+  assert.equal((await call.caller()).data.routineSpeechHeld, true);
+  assert.equal((await call.caller('/media', {
+    attempt: call.attempt, kind: 'playback', id: check.id, state: 'started',
+  })).status, 409);
+  await call.media('stalled');
+  call.clock.tick(20_000);
+  await call.media('unmuted');
+  assert.equal((await call.caller()).data.routineSpeechHeld, true);
+  await call.media('recovered');
+  assert.equal((await call.caller()).data.routineSpeechHeld, false);
+  assert.equal((await call.speech()).id, check.id);
+  assert.ok(!(await call.state()).transcript.some(({ eventId }) => eventId === check.id));
+  await call.play(check.id);
+  call.clock.tick(9_999);
+  assert.equal((await call.state()).state, 'active');
+  call.clock.tick(1);
+  assert.equal((await call.state()).reason, 'no_response');
+});
+
+test('SPF recovery regression settles caption expiry after a mute that started after speech ended', async t => {
+  const call = await scenario(t);
+  await call.media('speech_started');
+  call.clock.tick(600);
+  await call.media('speech_ended');
+  assert.equal((await call.state()).conversationStatus, 'awaiting-captions');
+  call.clock.tick(10);
+  await call.media('muted');
+  call.clock.tick(100_000);
+  assert.equal((await call.state()).conversationStatus, 'muted');
+  assert.equal(await call.speech(), undefined);
+  await call.media('unmuted');
+  assert.equal((await call.speech())?.id, 'recovery-repeat-request');
+  assert.equal((await call.state()).conversationStatus, 'asking-repeat');
+  call.say('I left a backpack on the MRT.');
+  assert.match((await call.speech()).text, /reason to think someone stole/);
+  assert.equal((await call.state()).conversationStatus, null);
+});
+
+test('SPF recovery regression gives general MRT guidance for a natural unable-to-answer reply', async t => {
+  const call = await scenario(t);
+  call.say('I left my backpack on the MRT. I do not have any reason to think someone stole it.');
+  const question = await call.speech();
+  assert.match(question.text, /Which MRT line/);
+  await call.play(question.id);
+  call.say("I still don't know where my backpack is, sorry.");
+  assert.equal(await call.speech(), undefined);
+  const [reply] = call.say("I still don't know, sorry.");
+  assert.match((await call.speech())?.text ?? '', /^Ask staff at an MRT station/);
+  const snapshot = await call.state();
+  assert.ok(snapshot.nextSteps[0].evidence.some(({ eventId }) => eventId === reply.event_id));
+});
+
+test('SPF recovery regression cites a fresh reconfirmation of the original line after competing alternatives', async t => {
+  const call = await scenario(t);
+  const [initial] = call.say('I lost my backpack on the Downtown Line train.');
+  await call.play((await call.speech()).id);
+  call.say('It could have been the Downtown Line or North South Line. I do not have any reason to think someone stole it.');
+  const question = await call.speech();
+  assert.match(question.text, /Which MRT line/);
+  await call.play(question.id);
+  const [reply] = call.say('I checked my journey. It was definitely the Downtown Line.');
+  assert.match((await call.speech()).text, /SBS Transit Lost & Found/);
+  const snapshot = await call.state();
+  assert.equal(snapshot.details.find(({ label }) => label === 'MRT line').evidence[0].eventId, reply.event_id);
+  const lineEvidence = snapshot.nextSteps[0].evidence.filter(({ text }) => text === 'Downtown Line');
+  assert.deepEqual(lineEvidence.map(({ eventId }) => eventId), [reply.event_id]);
+  assert.ok(snapshot.transcript.some(({ eventId }) => eventId === initial.event_id));
+});
+
+test('SPF recovery regression preserves the silence deadline for an older buffered caption', async t => {
+  const call = await scenario(t);
+  call.clock.tick(8_000);
+  await call.play('recovery-silence-check');
+  call.clock.tick(9_990);
+  call.fragment('[unclear]', 'input', 4_000, 4_100);
+  call.clock.tick(10);
+  assert.equal((await call.state()).reason, 'no_response');
 });

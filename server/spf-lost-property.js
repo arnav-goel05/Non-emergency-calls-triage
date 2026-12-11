@@ -32,7 +32,7 @@ const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|su
 const SCOPED_THEFT = /\b(?:(?:stole|snatched|took) (?:it|this|my|our|the)\b|(?:it|this|my|our|the) [^.!?;]*\b(?:stolen|snatched|pickpocketed|taken)\b|(?:i|we) (?:was|were|got) pickpocketed|(?:i|we) (?:think|suspect|believe)[^.!?;]*\btheft)\b/i;
 const OTHER_TRAVELLER = /\b(?:(?:my|your|his|her|their)\s+(?:friend|family|partner|colleague|brother|sister|wife|husband|parent|mother|father|son|daughter|child|neighbou?r|coworker)|he|she|they|someone|somebody|another passenger)\s+(?:was|were|took|got|rode|used|said|thought)\b/i;
 const NEITHER_ANSWER = /\b(?:no idea|can't tell|can't say|cannot tell|cannot say|hard to say|not sure|don't know|do not know)\b/i;
-const ROUTE_UNKNOWN_REPLY = /^(?:no[, ]+)?(?:(?:i|we)(?:'m|'re| am| are)? (?:still )?)?(?:not sure|unsure|(?:really )?(?:don't|do not) (?:know|remember)|(?:can't|cannot) (?:tell|say|remember)|no idea)(?:\s+(?:(?:which|what) (?:mrt line|line|operator|company|one)\b[^.!?]*|between (?:those|the two) lines))?[.!\s]*$/i;
+const ROUTE_UNKNOWN_REPLY = /^(?:no[, ]+)?(?:(?:i|we)(?:'m|'re| am| are)? (?:still )?)?(?:not sure|unsure|(?:really )?(?:don't|do not) (?:know|remember)|(?:can't|cannot) (?:tell|say|remember)|no idea)(?:\s+(?:(?:which|what) (?:mrt line|line|operator|company|one)\b[^,.!?]*|between (?:those|the two) lines))?(?:[, ]+sorry)?[.!\s]*$/i;
 
 const STATION_NAME = String.raw`([\p{L}][\p{L}\d’' -]*?)(?=\s+(?:and|but|then|before|after|about|around|to|for|when|where|towards?|on|not)\b|[,.;!?]|$)`;
 const JOURNEY_CAPTURES = [
@@ -207,7 +207,7 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
   }
 }
 
-export function applyLostPropertyProposal(ledger, proposal, { questionRoute } = {}) {
+export function applyLostPropertyProposal(ledger, proposal, { questionRoute, refreshRouteEvidence } = {}) {
   const evidence = proposal?.evidence ?? ledger.findEvidence(proposal?.quote, { streamId: proposal?.streamId });
   return ledger.propose({ ...proposal, evidence }, (input) => {
     const validated = validateProposal(input, questionRoute);
@@ -216,6 +216,9 @@ export function applyLostPropertyProposal(ledger, proposal, { questionRoute } = 
     const directory = [LOST_PROPERTY_FIELDS.line, LOST_PROPERTY_FIELDS.operator].includes(input.field);
     if (validated && previous && previous.value !== validated.value &&
         (directory && validated.uncertain || station && !input.correction)) return null;
+    if (validated && directory && refreshRouteEvidence && !validated.uncertain) {
+      return { ...validated, refreshEvidence: true };
+    }
     return validated;
   });
 }
