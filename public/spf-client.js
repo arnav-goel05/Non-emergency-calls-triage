@@ -1,7 +1,9 @@
 import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
-import { createSpfScenarios } from './spf-scenarios.js';
+import { createSpfScenarios, renderScenarioStatus } from './spf-scenarios.js';
+import { createSpfScenarioRunner } from './spf-scenario-runner.js';
+import { mrtScenario } from './spf-scenario-mrt.js';
 import { createSpfMap } from './spf-map.js';
 import { createSpfTranscript } from './spf-transcript.js';
 import { createSpfReplayPlayer } from './spf-replay-player.js';
@@ -16,6 +18,9 @@ let credentials;
 let currentView = sharedCaller ? 'caller' : 'operator';
 let eventStream;
 let localCallerStream;
+let scenarioOperatorStream;
+let scenarioRunner;
+let scenarioStatus;
 let snapshot;
 let roleRevision = 0;
 let retainedDashboard;
@@ -42,11 +47,10 @@ const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'),
   headers: { Authorization: 'Bearer ' + credentials.operatorToken },
 }));
 const scenarios = sharedCaller ? null : createSpfScenarios({
-  launch: (scenario) => changeSession(async () => {
-    if (credentials) await resetSession();
-    await startSession();
-    scenarios.show(scenario);
-  }),
+  launch: launchScenario,
+  available: id => id === 'mrt-lost-item',
+  pause: () => scenarioRunner?.pause(),
+  resume: () => scenarioRunner?.resume(),
   onError: (error) => errorText(error.message),
 });
 
@@ -94,6 +98,7 @@ function attachListener(source, eventName) {
   source.addEventListener(eventName, ({ data }) => {
     if (source !== eventStream) return;
     const payload = JSON.parse(data);
+    if (currentView === 'operator') scenarioRunner?.observeEvent(eventName, payload);
     for (const callback of listeners.get(eventName) ?? []) callback(payload);
   });
 }
@@ -134,6 +139,9 @@ export const callerVoice = createSpfCallerVoice({
   },
   remoteAudio: element('voice-audio'),
   disclosureAudio: element('disclosure-audio'),
+  onScenarioOutput(item) {
+    scenarioRunner?.observeOutput(item);
+  },
   onStatus(value = '') {
     localStatus = value;
     renderStatus();
@@ -181,9 +189,10 @@ const recoveryWaiting = new Set(['caller-speaking', 'awaiting-caller']);
 
 function renderStatus() {
   const active = callerVoice.active() || snapshot?.state === 'joining' || snapshot?.state === 'active';
-  element('start-voice').hidden = snapshot?.state !== 'ready' || active;
-  element('end-voice').hidden = !active || !callerVoice.active();
-  element('phone-actions').hidden = snapshot?.state !== 'active' || !callerVoice.active();
+  const scripted = scenarioStatus ?? snapshot?.scenario;
+  element('start-voice').hidden = Boolean(scripted) || snapshot?.state !== 'ready' || active;
+  element('end-voice').hidden = Boolean(scripted) || !active || !callerVoice.active();
+  element('phone-actions').hidden = Boolean(scripted) || snapshot?.state !== 'active' || !callerVoice.active();
   element('mute').setAttribute('aria-pressed', String(Boolean(snapshot?.muted)));
   const handoffStatus = snapshot?.handoff?.status;
   const status = localStatus || (handoffStatus === 'completed' ? 'Call ended after handoff'
@@ -378,6 +387,7 @@ function render() {
   element('operator-view').disabled = sessionChanging || !operatorView && handoffLocksView();
   element('caller-view').disabled = sessionChanging || operatorView && handoffLocksView();
   scenarios?.render({ visible: operatorView, disabled: sessionChanging });
+  renderScenarioStatus(scenarioStatus ?? snapshot?.scenario, Boolean(scenarioRunner), sessionChanging);
   element('copy').hidden = sharedCaller || !hasSession;
   element('operator-view').setAttribute('aria-pressed', String(operatorView));
   element('caller-view').setAttribute('aria-pressed', String(!operatorView));
@@ -391,6 +401,7 @@ function applySnapshot(data) {
   clock.observe(data.serverTime);
   if (currentView === 'operator') {
     retainedDashboard = data;
+    scenarioRunner?.observeSnapshot(data);
     renderOverview(data);
     renderDetails(data);
     transcript.render(data);
@@ -404,6 +415,11 @@ function applySnapshot(data) {
 }
 
 function clearSession() {
+  scenarioRunner?.cancel();
+  scenarioRunner = undefined;
+  scenarioStatus = undefined;
+  scenarioOperatorStream?.close();
+  scenarioOperatorStream = undefined;
   roleRevision += 1;
   eventStream?.close();
   eventStream = undefined;
@@ -420,7 +436,6 @@ function clearSession() {
   localStatus = '';
   credentials = undefined;
   callerVoice.finish();
-  scenarios?.show(null);
   if (!sharedCaller) {
     try { sessionStorage.removeItem(sessionKey); } catch { /* Storage can be disabled. */ }
   }
@@ -458,6 +473,21 @@ async function openSession(initial = null) {
   });
 }
 
+function watchScenarioOperator() {
+  const events = new EventSource(sessionUrl('events') + '?token=' + encodeURIComponent(credentials.operatorToken));
+  scenarioOperatorStream = events;
+  events.addEventListener('snapshot', ({ data }) => {
+    if (scenarioOperatorStream !== events) return;
+    retainedDashboard = JSON.parse(data);
+    scenarioRunner?.observeSnapshot(retainedDashboard);
+  });
+  for (const eventName of listeners.keys()) {
+    events.addEventListener(eventName, ({ data }) => {
+      if (scenarioOperatorStream === events) scenarioRunner?.observeEvent(eventName, JSON.parse(data));
+    });
+  }
+}
+
 function watchLocalCaller() {
   const events = new EventSource(sessionUrl('events') + '?token=' + encodeURIComponent(credentials.callerToken));
   localCallerStream = events;
@@ -486,7 +516,10 @@ async function setView(view) {
   }
   localCallerStream?.close();
   localCallerStream = undefined;
+  scenarioOperatorStream?.close();
+  scenarioOperatorStream = undefined;
   if (view === 'operator' && callerVoice.active()) watchLocalCaller();
+  if (view === 'caller' && scenarioRunner) watchScenarioOperator();
   snapshot = undefined;
   localStatus = '';
   errorText('');
@@ -515,14 +548,72 @@ async function changeSession(action) {
   }
 }
 
-async function startSession() {
-  const created = await json('/api/spf/sessions', { method: 'POST' });
+async function startSession(scenarioId) {
+  const created = await json('/api/spf/sessions', {
+    method: 'POST',
+    ...(scenarioId && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scenarioId }) }),
+  });
   credentials = { id: created.id, callerToken: created.callerToken, operatorToken: created.operatorToken };
   try { sessionStorage.setItem(sessionKey, JSON.stringify(credentials)); } catch { /* Storage can be disabled. */ }
   await openSession(created.snapshot);
 }
 
+async function launchScenario(scenario) {
+  if (sessionChanging) return;
+  // The menu click is the user activation for both voices, even when the
+  // previous session first needs to be reset over the network.
+  const audioContext = new AudioContext();
+  try {
+    const unlocked = Promise.race([
+      audioContext.resume(),
+      new Promise((_, reject) => {
+        const signal = AbortSignal.timeout(8000);
+        signal.addEventListener('abort', () => reject(new Error('The browser blocked the scenario audio.')), { once: true });
+      }),
+    ]);
+    void unlocked.catch(() => {});
+    await changeSession(async () => {
+      if (credentials) await resetSession();
+      await startSession(scenario.id);
+      const session = credentials;
+      const runner = createSpfScenarioRunner({
+        script: mrtScenario,
+        voice: callerVoice,
+        request: (route, body, role = 'operator') => requestAs(role, route, body, { signal: AbortSignal.timeout(5000) }, session),
+        onStatus(next) {
+          if (scenarioRunner !== runner) return;
+          scenarioStatus = { ...next, id: scenario.id };
+          render();
+        },
+      });
+      scenarioRunner = runner;
+      scenarioStatus = { id: scenario.id, status: 'playing' };
+      runner.observeSnapshot(retainedDashboard);
+      void unlocked.then(() => {
+        if (scenarioRunner !== runner) return audioContext.close();
+        const starting = runner.start(audioContext);
+        if (callerVoice.active()) watchLocalCaller();
+        return starting.finally(() => {
+          if (!callerVoice.active() && audioContext.state !== 'closed') void audioContext.close().catch(() => {});
+        });
+      }).catch(error => {
+        void audioContext.close().catch(() => {});
+        if (scenarioRunner !== runner) return;
+        runner.cancel();
+        scenarioStatus = { id: scenario.id, status: 'failed', checkpoint: error.message };
+        void requestAs('operator', 'scenario/playback', { status: 'failed', checkpoint: error.message, paused: false }, {}, session).catch(() => {});
+        render();
+      });
+    });
+  } catch (error) {
+    void audioContext.close().catch(() => {});
+    throw error;
+  }
+}
+
 async function resetSession() {
+  scenarioRunner?.cancel();
+  if (scenarioRunner) callerVoice.finish();
   try {
     await requestAs('operator', 'reset');
   } catch (error) {
@@ -531,6 +622,9 @@ async function resetSession() {
   clearSession();
 }
 
+element('scenario-reset').addEventListener('click', () => {
+  void changeSession(resetSession).catch(error => errorText(error.message));
+});
 element('start').addEventListener('click', () => {
   void changeSession(startSession).catch((error) => errorText(error.message));
 });

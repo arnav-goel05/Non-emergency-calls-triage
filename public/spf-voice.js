@@ -49,6 +49,7 @@ export function createSpfPlaybackTracker(emit) {
       return id;
     },
     playing: () => Boolean(segment),
+    currentId: () => segment?.id,
   };
 }
 
@@ -127,7 +128,7 @@ async function gatherIce(peer, signal) {
   });
 }
 
-export function createSpfCallerVoice({ request, requestForCall = () => request, replayTransport, remoteAudio, disclosureAudio, onStatus, onError }) {
+export function createSpfCallerVoice({ request, requestForCall = () => request, replayTransport, remoteAudio, disclosureAudio, onStatus, onError, onScenarioOutput }) {
   let run;
   let ending;
   let pendingReplay;
@@ -170,8 +171,18 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     return queued(run, 'media', { kind: 'media', state, reason, browserTimeMs }).catch(() => {});
   }
 
-  function playback(run, values) {
-    return queued(run, 'media', { kind: 'playback', ...values }).catch(() => {});
+  function scenarioOutput(current, { id, state }, text) {
+    if (!current.synthetic) return;
+    const channel = id.startsWith('provider-') ? 'native' : 'local';
+    onScenarioOutput?.({
+      id, text: text ?? (channel === 'native' ? current.nativeText : current.local?.text),
+      channel, state: ({ started: 'playing', completed: 'ended' })[state] ?? state,
+    });
+  }
+
+  function playback(current, values, text) {
+    scenarioOutput(current, values, text);
+    return queued(current, 'media', { kind: 'playback', ...values }).catch(() => {});
   }
 
   function stopLocal(run) {
@@ -187,6 +198,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     } else if (item.utterance) {
       speechSynthesis.cancel();
     }
+    if (item.startedAt && item.began) scenarioOutput(run, { id: item.id, state: 'interrupted' }, item.text);
   }
 
   function clearProvider(run, keepPeer = false) {
@@ -435,6 +447,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
   function beginLocal(current, item, browserSpeech = false) {
     if (run !== current || current.local !== item) return;
     current.speechIds.add(item.id);
+    item.began = true;
     item.callerTurn = current.callerTurn;
     const unrecorded = browserSpeech && current.replay && !current.replayFinished;
     if (unrecorded) current.replay.noteUnrecordedApplicationAudio();
@@ -450,7 +463,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       clearRecoveryNotice(current);
     }
     const browserTimeMs = Math.round(performance.now());
-    void playback(current, { id: item.id, state: 'completed', browserTimeMs, durationMs: browserTimeMs - item.startedAt });
+    void playback(current, { id: item.id, state: 'completed', browserTimeMs, durationMs: browserTimeMs - item.startedAt }, item.text);
   }
 
   function playLocal(current, item) {
@@ -538,27 +551,38 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     current.disclosed = true;
   }
 
-  async function start() {
-    if (run || ending) return;
-    if (!navigator.mediaDevices?.getUserMedia || !globalThis.RTCPeerConnection) {
-      onError('This browser needs a secure page and microphone access.');
-      return;
+  async function start({ synthetic = false, audioContext } = {}) {
+    if (run || ending && !synthetic) return false;
+    if ((!synthetic && !navigator.mediaDevices?.getUserMedia) || !globalThis.RTCPeerConnection) {
+      const error = new Error(synthetic ? 'This browser cannot start scenario audio.' : 'This browser needs a secure page and microphone access.');
+      onError(error.message);
+      if (synthetic) throw error;
+      return false;
     }
     const current = {
       speechIds: new Set(),
       attempt: token(), request: requestForCall(), posts: Promise.resolve(), postsAbort: new AbortController(),
       abort: new AbortController(), replayAbort: new AbortController(),
-      transport: replayTransport?.(), muted: false,
+      transport: replayTransport?.(), muted: false, synthetic, nativeText: '', seenNativeCaptions: new Set(),
+      scenarioClips: new Map(),
       lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
-    current.tracker = createSpfPlaybackTracker((event) => void playback(current, event));
+    current.tracker = createSpfPlaybackTracker((event) => {
+      void playback(current, event);
+      if (event.state !== 'started') current.nativeText = '';
+    });
     run = current;
     onError('');
-    onStatus('Requesting microphone…');
+    onStatus(synthetic ? 'Preparing scenario audio…' : 'Requesting microphone…');
     try {
-      current.context = new AudioContext();
-      void current.context.resume().catch(() => {});
-      const microphone = await navigator.mediaDevices.getUserMedia({
+      current.context = audioContext ?? new AudioContext();
+      if (synthetic) {
+        if (current.context.state !== 'running') throw new Error('The browser blocked the scenario audio.');
+        current.syntheticInput = current.context.createMediaStreamDestination();
+      } else {
+        void current.context.resume().catch(() => {});
+      }
+      const microphone = synthetic ? current.syntheticInput.stream : await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
       if (run !== current) {
@@ -605,7 +629,17 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         let event;
         try { event = JSON.parse(data); } catch { return; }
         if (event?.type === 'session.started') providerStarted(true);
-        if (event?.type === 'session.output_transcript.delta') current.tracker.noteProviderSpeech(performance.now());
+        if (event?.type === 'session.output_transcript.delta') {
+          current.tracker.noteProviderSpeech(performance.now());
+          if (synthetic && typeof event.delta === 'string' && !current.seenNativeCaptions.has(event.event_id)) {
+            current.seenNativeCaptions.add(event.event_id);
+            if (current.tracker.playing() || !current.local?.startedAt && !current.scenarioClip) {
+              current.nativeText += event.delta;
+              const id = current.tracker.currentId();
+              if (id) scenarioOutput(current, { id, state: 'started' });
+            }
+          }
+        }
         if (event?.type === 'session.input_transcript.delta' || event?.type === 'session.output_transcript.delta') {
           current.replay?.caption(event.event_id);
         }
@@ -691,11 +725,65 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       track.enabled = !current.muted;
       startMetering(current);
       onStatus();
+      return true;
     } catch (error) {
-      if (run !== current) return;
+      if (run !== current) return false;
       onError(error.name === 'NotAllowedError' ? 'Allow microphone access to start the call.' : error.message || 'Could not start the voice call.');
       if (current.offered) endCall(current, 'audio_unavailable', false);
       else finish();
+      if (synthetic) throw error;
+      return false;
+    }
+  }
+
+  async function loadScenarioClip(current, url, signal) {
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+    const response = await fetch(url, { signal: requestSignal });
+    if (!response.ok) throw new Error('Could not load the scenario caller clip.');
+    return current.context.decodeAudioData(await response.arrayBuffer());
+  }
+
+  async function preloadScenarioClips(urls, signal) {
+    const current = run;
+    if (!current?.synthetic) return;
+    await Promise.all(urls.map(async url => {
+      const buffer = await loadScenarioClip(current, url, signal);
+      signal.throwIfAborted();
+      current.scenarioClips.set(url, buffer);
+    }));
+  }
+
+  async function playScenarioClip(url, { signal, beforePlay } = {}) {
+    const current = run;
+    if (!current?.synthetic || !current.mediaReady) throw new Error('The scenario audio connection is unavailable.');
+    if (current.scenarioClip) throw new Error('A scenario clip is already playing.');
+    const active = AbortSignal.any([current.abort.signal, ...(signal ? [signal] : [])]);
+    const buffer = current.scenarioClips.get(url) ?? await loadScenarioClip(current, url, active);
+    await beforePlay?.();
+    active.throwIfAborted();
+    if (current.context.state !== 'running') throw new Error('The scenario audio is suspended.');
+    if (!current.tracker.playing()) current.nativeText = '';
+    const source = current.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(current.syntheticInput);
+    source.connect(current.context.destination);
+    current.scenarioClip = source;
+    try {
+      await new Promise((resolve, reject) => {
+        const cancel = () => {
+          source.stop();
+          reject(active.reason);
+        };
+        active.addEventListener('abort', cancel, { once: true });
+        source.onended = () => {
+          active.removeEventListener('abort', cancel);
+          resolve();
+        };
+        source.start();
+      });
+    } finally {
+      source.disconnect();
+      current.scenarioClip = undefined;
     }
   }
 
@@ -708,6 +796,8 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
   return {
     start,
+    playScenarioClip,
+    preloadScenarioClips,
     finish,
     setMuted,
     active: () => Boolean(run),

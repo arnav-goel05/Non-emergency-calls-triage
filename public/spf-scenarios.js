@@ -92,13 +92,10 @@ function appendCues(root, scenario) {
   root.replaceChildren(heading, note, list, checkpoint);
 }
 
-export function createSpfScenarios({ launch, onError }) {
+export function createSpfScenarios({ launch, available, pause, resume, onError }) {
   const launcher = document.getElementById('scenario-launcher');
   const menu = document.getElementById('scenario-menu');
   const options = document.getElementById('scenario-options');
-  const callerCard = document.getElementById('caller-cue-card');
-  const callerContent = document.getElementById('caller-cue-content');
-  const separatePage = document.getElementById('scenario-presenter-link');
 
   for (const scenario of SPF_SCENARIOS) {
     const button = document.createElement('button');
@@ -106,6 +103,7 @@ export function createSpfScenarios({ launch, onError }) {
     button.className = 'secondary';
     button.textContent = scenario.title;
     button.dataset.scenarioId = scenario.id;
+    button.disabled = !available(scenario.id);
     button.addEventListener('click', () => {
       menu.close();
       void launch(scenario).catch(onError);
@@ -114,24 +112,36 @@ export function createSpfScenarios({ launch, onError }) {
   }
 
   launcher.addEventListener('click', () => menu.showModal());
+  document.getElementById('scenario-pause').addEventListener('click', pause);
+  document.getElementById('scenario-play').addEventListener('click', resume);
 
   return {
     render({ visible, disabled }) {
       launcher.hidden = !visible;
       launcher.disabled = disabled;
     },
-    show(scenario) {
-      callerCard.hidden = !scenario;
-      callerCard.open = false;
-      if (!scenario) {
-        callerContent.replaceChildren();
-        separatePage.removeAttribute('href');
-        return;
-      }
-      appendCues(callerContent, scenario);
-      separatePage.href = `/spf-presenter.html#${scenario.id}`;
-    },
   };
+}
+
+const statuses = { playing: 'Playing', paused: 'Paused', waiting: 'Waiting', completed: 'Completed', failed: 'Stopped' };
+
+export function renderScenarioStatus(run, hasControls, disabled) {
+  const title = SPF_SCENARIOS.find(scenario => scenario.id === run?.id)?.title;
+  const status = run?.status ?? (run?.paused ? 'paused' : 'playing');
+  const label = status === 'waiting' ? `Paused ${title}` : `${statuses[status] ?? statuses.playing} ${title}`;
+  const checkpoint = status === 'waiting' ? `Waiting for ${run.checkpoint}` : run?.checkpoint;
+  const message = title ? label + (checkpoint ? ` · ${checkpoint}` : '') : '';
+  document.getElementById('operator-scenario-banner').hidden = !title;
+  const caller = document.getElementById('caller-scenario-status');
+  caller.hidden = !title;
+  for (const label of [caller, document.getElementById('operator-scenario-status')]) {
+    if (label.textContent !== message) label.textContent = message;
+  }
+  const pause = document.getElementById('scenario-pause');
+  const play = document.getElementById('scenario-play');
+  pause.hidden = !hasControls || status !== 'playing';
+  play.hidden = !hasControls || status !== 'paused' && status !== 'waiting';
+  pause.disabled = play.disabled = document.getElementById('scenario-reset').disabled = disabled;
 }
 
 export function displayPresenterCues() {
