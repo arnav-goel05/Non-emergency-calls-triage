@@ -136,9 +136,10 @@ function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio)
   t.mock.method(performance, 'now', () => now);
   const audio = new Audio();
   const voice = createSpfCallerVoice({
-    async request(route, body) {
+    async request(route, body, { signal } = {}) {
       posts.push({ route, ...body });
-      const result = outcomes[body.id] ?? outcomes[body.state];
+      const result = outcomes[body.id] ?? outcomes[body.state] ?? outcomes[route];
+      if (typeof result === 'function') return result(signal);
       if (result instanceof Error) throw result;
       return result ?? { sdp: 'fixture SDP', outcome: body.state === 'provider_yield' ? 'requested' : 'scheduled' };
     },
@@ -601,6 +602,7 @@ test('the recording carries the missing audio signal even if its playback start 
   state.tick(40);
   assert.equal(state.utterance.text, 'Please check the draft.');
   state.voice.hangup();
+  state.voice.hangup();
   await state.flush();
   assert.equal(state.uploads.length, 1);
   const body = await state.uploads[0].arrayBuffer();
@@ -609,4 +611,42 @@ test('the recording carries the missing audio signal even if its playback start 
   assert.equal(metadata.missingApplicationAudio, true);
   assert.deepEqual(metadata.caller, [[0, 10]]);
   assert.deepEqual(metadata.provider, [[10, 20]]);
+});
+
+test('hangup immediately stops microphone and audio while ordered posts drain, then closes the peer', async t => {
+  const timeouts = new Map();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms !== 750 && ms !== 2500) return timeout(ms);
+    const controller = new AbortController();
+    timeouts.set(ms, controller);
+    return controller.signal;
+  });
+  const stalled = signal => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  const state = browser(t, { muted: stalled, hangup: stalled }, { speechAudio: async () => new ArrayBuffer(0) });
+  await state.voice.start();
+  const [track] = state.microphone.getAudioTracks();
+  state.tick(40);
+  state.voice.setMuted(true);
+  await state.flush();
+
+  state.voice.hangup();
+  state.voice.setMuted(false);
+  assert.equal(state.voice.active(), false);
+  assert.equal(track.stopped, true);
+  assert.equal(track.enabled, false);
+  assert.equal(state.audio.paused, true);
+  assert.equal(state.posts.at(-1).state, 'muted');
+  assert.equal(state.uploads.length, 0);
+  timeouts.get(750).abort();
+  await state.flush();
+  assert.equal(state.posts.at(-1).route, 'hangup');
+  assert.equal(state.uploads.length, 0);
+  timeouts.get(2500).abort();
+  await state.flush();
+  assert.equal(state.peer.closed, true);
+  assert.equal(track.enabled, false);
+  assert.equal(state.posts.some(({ state }) => state === 'unmuted'), false);
 });

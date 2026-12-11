@@ -1,9 +1,11 @@
 import { resolveIncidentMap, resolveSingaporeRailStation } from './sg-geocoder.js';
 
 export function createSpfLocationResolver(options) {
+  // The per-call projection retains results only for the current evidence revision.
+  const lookup = { ...options, bypassCache: true };
   return async (value, kind) => {
-    if (kind === 'station') return resolveSingaporeRailStation(value, options);
-    const result = await resolveIncidentMap({ location: value }, options);
+    if (kind === 'station') return resolveSingaporeRailStation(value, lookup);
+    const result = await resolveIncidentMap({ location: value }, lookup);
     const point = result.incident;
     if (point) return { label: point.label, latitude: point.lat, longitude: point.lon, precision: 'point' };
     const area = result.status === 'initial_area' && result.area;

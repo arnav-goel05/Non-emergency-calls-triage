@@ -5,7 +5,7 @@ function textNode(tag, text, className) {
   return node;
 }
 
-function groupFragments(fragments) {
+function groupFragments(fragments, timedEvents) {
   const groups = [];
   const previousBySpeaker = new Map();
   for (const fragment of fragments) {
@@ -13,11 +13,12 @@ function groupFragments(fragments) {
     const start = fragment.displayOffsetMs ?? fragment.offsetMs;
     const end = fragment.displayEndMs ?? fragment.endMs ?? start;
     const previous = previousBySpeaker.get(fragment.speaker);
-    if (previous && previous.streamId === fragment.streamId && start - previous.end <= 1550) {
+    const matched = fragment.streamId === 'assistant:provider' ? timedEvents.has(fragment.eventId) : undefined;
+    if (previous && previous.streamId === fragment.streamId && previous.matched === matched && start - previous.end <= 1550) {
       previous.fragments.push(fragment);
       previous.end = Math.max(previous.end, end);
     } else {
-      const group = { speaker: fragment.speaker, streamId: fragment.streamId, start, end, fragments: [fragment] };
+      const group = { speaker: fragment.speaker, streamId: fragment.streamId, start, end, matched, fragments: [fragment] };
       previousBySpeaker.set(fragment.speaker, group);
       groups.push(group);
     }
@@ -34,11 +35,18 @@ function flagFor(detail, fact, prior = false) {
   };
 }
 
+function* detailRows(details) {
+  for (const detail of details) {
+    yield detail;
+    yield* detailRows(detail.rows ?? []);
+  }
+}
+
 function flagsByEvent(details, nextSteps, dangerEvidence) {
   const flags = new Map(dangerEvidence.map(({ eventId }) => [
     eventId, new Set([{ text: 'Immediate danger', tone: 'red', evidence: dangerEvidence }]),
   ]));
-  for (const detail of details) {
+  for (const detail of detailRows(details)) {
     const versions = [flagFor(detail, detail), ...(detail.superseded ?? []).map(prior => flagFor(detail, prior, true))];
     for (const flag of versions) {
       for (const { eventId } of flag.evidence) {
@@ -142,7 +150,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     first?.scrollIntoView({ block: 'nearest' });
   }
 
-  function renderTurn(group, flags, unrecorded, requestPriority) {
+  function renderTurn(group, flags, unrecorded, hasReplay, requestPriority) {
     const row = textNode('li', '', 'turn');
     row.dataset.speaker = group.speaker;
     row.tabIndex = -1;
@@ -194,6 +202,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
       meta.append(' · Playback cut short');
     }
     if (group.fragments.some(fragment => fragment.unrecorded || unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
+    if (group.matched === false) meta.append(hasReplay ? ' · No matched audio' : ' · Audio unverified');
     row.append(meta);
     return row;
   }
@@ -206,7 +215,8 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
       ? (handoff.evidence?.length ? handoff.evidence : (handoff.evidenceIds ?? []).map(eventId => ({ eventId })))
       : [];
     const connectedAt = handoff?.connectedOffsetMs === undefined ? undefined : (replay?.durationMs ?? handoff.connectedOffsetMs);
-    const key = JSON.stringify([fragments, details, notices, requestBoundary, handoff?.priority, dangerEvidence, noticePlayback, failure, connectedAt, replay?.intervals, replay?.unrecordedApplicationIds, reason]);
+    const hasReplay = Boolean(replay);
+    const key = JSON.stringify([fragments, details, notices, requestBoundary, handoff?.priority, dangerEvidence, noticePlayback, failure, connectedAt, hasReplay, replay?.intervals, replay?.unrecordedApplicationIds, reason]);
     if (renderedKey === key) return;
     timedEvents = new Map();
     for (const { eventId, startMs } of replay?.intervals ?? []) {
@@ -219,21 +229,21 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     const unrecorded = new Set(replay?.unrecordedApplicationIds);
     fragmentNodes.clear();
     const before = requestBoundary === undefined ? fragments : fragments.filter(fragment => fragment.sequence <= requestBoundary);
-    const rows = groupFragments(before).map(group => renderTurn(group, flags, unrecorded));
+    const rows = groupFragments(before, timedEvents).map(group => renderTurn(group, flags, unrecorded, hasReplay));
     if (requestBoundary !== undefined) {
       const after = fragments.filter(fragment => fragment.sequence > requestBoundary);
       const beforeFailure = failure ? after.filter(fragment => fragment.sequence <= failure.afterSequence) : after;
-      const groups = groupFragments(beforeFailure);
+      const groups = groupFragments(beforeFailure, timedEvents);
       const noticeFollows = groups[0]?.fragments[0].eventId === 'handoff-notice';
       if (!noticeFollows) rows.push(requestMarker('li', handoff.priority));
-      rows.push(...groups.map((group, index) => renderTurn(group, flags, unrecorded, noticeFollows && index === 0 ? handoff.priority : undefined)));
+      rows.push(...groups.map((group, index) => renderTurn(group, flags, unrecorded, hasReplay, noticeFollows && index === 0 ? handoff.priority : undefined)));
       if (noticePlayback === 'unavailable') {
         rows.push(handoffMarker('li', 'Takeover notice did not finish', '!', 'spf-transcript-transfer-issue'));
       }
       if (failure) {
         rows.push(handoffMarker('li', failure.label, '!', 'spf-transcript-transfer-issue'));
-        rows.push(...groupFragments(after.filter(fragment => fragment.sequence > failure.afterSequence))
-          .map(group => renderTurn(group, flags, unrecorded)));
+        rows.push(...groupFragments(after.filter(fragment => fragment.sequence > failure.afterSequence), timedEvents)
+          .map(group => renderTurn(group, flags, unrecorded, hasReplay)));
       }
     }
     if (connectedAt !== undefined) {

@@ -1297,7 +1297,7 @@ test('SPF recovery hands off an unclear caller after one repetition and hears an
   assert.equal((await unclear.state()).conversationStatus, 'asking-repeat');
   await unclear.play('recovery-repeat-request');
   assert.equal((await unclear.state()).conversationStatus, 'awaiting-repeat');
-  unclear.say('[unintelligible]');
+  unclear.say('Ahem, ahem.');
   assert.equal((await unclear.state()).handoff.priority, 'ordinary');
   await unclear.play('handoff-notice');
   unclear.clock.tick(20_000);
@@ -1459,7 +1459,7 @@ test('SPF resumes intake on an intelligible repeat or starts an urgent transfer 
   const understood = await scenario(t);
   understood.say('I am calling about…');
   await understood.play('recovery-repeat-request');
-  understood.say('I left a backpack on the MRT.');
+  understood.say('Ahem, I left a backpack on the MRT.');
   const intake = await understood.state();
   assert.equal(intake.intent, 'MRT lost property');
   assert.equal(intake.conversationStatus, null);
@@ -1997,6 +1997,43 @@ test('review regression: City Hall MRT maps from the curated station data withou
   assert.equal(boarding.location.precision, 'point');
   assert.ok(Math.abs(boarding.location.latitude - 1.293206) < 0.000001);
   assert.ok(Math.abs(boarding.location.longitude - 103.852441) < 0.000001);
+});
+
+test('denied and uncertain MRT stations stay off the map, including an explicit retraction', async t => {
+  const searches = [];
+  const mapFetcher = async url => {
+    const query = new URL(url).searchParams.get('q');
+    searches.push(query);
+    return { ok: true, async json() {
+      return [{
+        category: 'railway', type: 'station', name: 'Bugis',
+        lat: '1.3001', lon: '103.8560', address: { country_code: 'sg' },
+      }];
+    } };
+  };
+  const call = await scenario(t, { mapFetcher });
+  const station = async () => (await call.state()).details.find(row => row.displayLabel === 'Journey')
+    ?.rows?.find(row => row.label === 'Station');
+  call.say('I lost my bag on an East-West Line train. I was not at City Hall MRT.');
+  assert.equal(await station(), undefined);
+  call.say('I was at City Hall MRT, I am not sure.');
+  assert.equal((await station())?.uncertain, true);
+  assert.equal((await station())?.location, undefined);
+  call.say('Actually, I was at City Hall MRT.');
+  assert.equal((await station())?.location?.label, 'City Hall MRT');
+  call.say('Actually, I was not at City Hall MRT.');
+  assert.equal((await station())?.uncertain, true);
+  assert.equal((await station())?.location, undefined);
+  call.say('Actually, I was not at City Hall MRT but at Bugis MRT.');
+  assert.equal((await station())?.location?.label, 'Bugis MRT');
+  assert.deepEqual(searches.map(query => query.toLowerCase()), ['bugis mrt station, singapore']);
+
+  assert.equal((await call.operator('/reset', {})).status, 200);
+  const nextCall = await scenario(t, { mapFetcher });
+  nextCall.say('I lost my bag on an East-West Line train. I was at Bugis MRT.');
+  const journey = (await nextCall.state()).details.find(row => row.displayLabel === 'Journey');
+  assert.equal(journey?.rows.find(row => row.label === 'Station')?.location?.label, 'Bugis MRT');
+  assert.deepEqual(searches.map(query => query.toLowerCase()), ['bugis mrt station, singapore', 'bugis mrt station, singapore']);
 });
 
 test('review regression: the safety answer needs fresh audible context and a present assertion', async t => {

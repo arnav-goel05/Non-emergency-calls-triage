@@ -50,7 +50,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(container.children[0].children[1].children[0].textContent, 'MRT line · North-South Line · Uncertain');
   view.highlight(first.evidence);
 
-  view.render({ transcript: fragments, details: [current] });
+  view.render({ transcript: fragments, details: [{ label: 'Journey', rows: [current] }] });
   const [initial, atlas, corrected] = container.children;
   assert.deepEqual(container.children.map(row => row.dataset.speaker), ['caller', 'assistant', 'caller']);
   assert.equal(atlas.children[1].children[0], 'Atlas AI · ');
@@ -78,6 +78,19 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(missingBubble.listeners.has('click'), false);
   recorded.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(seeks, [2000]);
+
+  const provider = [
+    { ...fragments[1], streamId: 'assistant:provider', eventId: 'heard' },
+    { ...fragments[1], streamId: 'assistant:provider', eventId: 'suppressed', offsetMs: 4400 },
+  ];
+  view.render({ transcript: provider });
+  assert.equal(container.children[0].children[1].children.at(-1), ' · Audio unverified');
+  view.render({ transcript: provider, replay: { intervals: [{ eventId: 'heard', startMs: 4400, endMs: 4600 }] } });
+  const [heard, suppressed] = container.children;
+  assert.equal(heard.children[0].attributes.get('role'), 'button');
+  assert.equal(suppressed.children[0].attributes.get('role'), undefined);
+  assert.equal(suppressed.children[0].listeners.has('click'), false);
+  assert.equal(suppressed.children[1].children.at(-1), ' · No matched audio');
 
   view.render({
     transcript: [
