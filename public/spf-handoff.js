@@ -57,7 +57,8 @@ export function createSpfHandoffPeer({
     const current = negotiation;
     if (current && current.transferId === next?.transferId) {
       if (role === 'caller' && next.status === 'connecting' && next.cutoffPending) freezeIntake(current);
-      if (next.status === 'connected' && previous?.status !== 'connected') void activate(current);
+      if (next.status === 'connecting' && next.activationPending) void installMicrophones(current);
+      if (next.status === 'connected' && previous?.status !== 'connected') unmutePlayback(current);
     }
     onState(next);
   }
@@ -76,19 +77,30 @@ export function createSpfHandoffPeer({
       return postState(current.transferId, 'caller_cutoff');
     });
     onCutoff(confirmation);
-    void confirmation.catch(() => {});
+    void confirmation.catch(() => {
+      if (negotiation === current) return reportFailure(current.transferId);
+    });
   }
 
-  async function activate(current) {
-    if (role === 'caller' && !current.cutoffRequested) return;
+  async function installMicrophones(current) {
+    if (current.activationStarted || role === 'caller' && !current.cutoffRequested) return;
+    current.activationStarted = true;
     try {
       await Promise.all(current.outgoing.map(({ sender, track }) => sender.replaceTrack(track)));
+      if (negotiation !== current) return;
+      if (current.peer.connectionState !== 'connected' || current.outgoing.some(({ track }) => track.readyState !== 'live')) {
+        throw new Error('Handoff microphone audio is unavailable.');
+      }
+      for (const { silence } of current.outgoing) silence.stop();
+      current.tracksActive = true;
+      await postState(current.transferId, 'tracks_active');
     } catch {
       if (negotiation === current) await reportFailure(current.transferId);
-      return;
     }
-    if (negotiation !== current || handoff?.status !== 'connected') return;
-    for (const { silence } of current.outgoing) silence.stop();
+  }
+
+  function unmutePlayback(current) {
+    if (!current.tracksActive) return;
     audio.muted = false;
     onDiagnostic({ event: 'playback_unmuted', transferId: current.transferId, role });
     void postState(current.transferId, 'playback_unmuted').catch(() => {});
@@ -110,7 +122,8 @@ export function createSpfHandoffPeer({
   }
 
   function prepare(transferId, stream) {
-    if (!stream?.getAudioTracks().some(track => track.readyState === 'live')) throw new Error('Microphone audio is unavailable.');
+    const liveTracks = stream?.getAudioTracks().filter(track => track.readyState === 'live');
+    if (!liveTracks?.length) throw new Error('Microphone audio is unavailable.');
     const peer = new RTCPeerConnection(rtcConfiguration);
     const abort = new AbortController();
     const current = {
@@ -157,7 +170,7 @@ export function createSpfHandoffPeer({
     // Negotiate on silent tracks so neither receiver buffers human speech
     // before the caller has frozen intake.
     const silentStream = new MediaStream();
-    for (const track of stream.getAudioTracks()) {
+    for (const track of liveTracks) {
       const silence = track.clone();
       silence.enabled = false;
       const outgoing = { track, silence };

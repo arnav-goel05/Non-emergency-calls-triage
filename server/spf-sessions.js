@@ -142,6 +142,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         source: dashboard.handoff.source,
         fallback: dashboard.handoff.fallback,
         cutoffPending: dashboard.handoff.cutoffPending,
+        activationPending: dashboard.handoff.activationPending,
       };
       const freshStart = !callerSpeaking && interruption?.boundary !== undefined &&
         interruption.outputStart >= Math.max(interruption.boundary, interruption.afterOutput, latestCallerEndMs)
