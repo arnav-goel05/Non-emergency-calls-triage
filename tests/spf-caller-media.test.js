@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfCallerVoice } from '../public/spf-voice.js';
 
-function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio), deferBrowserStart = false, browserSpeakError = false } = {}) {
+function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio), deferBrowserStart = false, browserSpeakError = false, onScenarioOutput } = {}) {
   const posts = [];
   const errors = [];
   const statuses = [];
@@ -44,6 +44,9 @@ function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio)
     createMediaStreamSource(stream) { return node(() => levels[stream.tracks[0].source]); }
     createAnalyser() {
       return { getFloatTimeDomainData(values) { values.fill(this.input.level()); } };
+    }
+    createConstantSource() {
+      return Object.assign(node(() => 0), { offset: { value: 0 }, start() {} });
     }
     createGain() {
       const gain = { value: 1 };
@@ -145,7 +148,7 @@ function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio)
     },
     replayTransport: speechAudio ? () => ({ speech: speechAudio, upload: async body => uploads.push(body) }) : undefined,
     remoteAudio: audio, disclosureAudio: new Audio(),
-    onStatus: value => statuses.push(value), onError: value => errors.push(value),
+    onStatus: value => statuses.push(value), onError: value => errors.push(value), onScenarioOutput,
   });
   return {
     voice, audio, errors, statuses, posts, levels, microphone, heard, uploads,
@@ -649,4 +652,28 @@ test('hangup immediately stops microphone and audio while ordered posts drain, t
   assert.equal(state.peer.closed, true);
   assert.equal(track.enabled, false);
   assert.equal(state.posts.some(({ state }) => state === 'unmuted'), false);
+});
+
+test('hangup drains measured native playback for both scenario and manual calls', async t => {
+  for (const synthetic of [true, false]) {
+    await t.test(synthetic ? 'hangup from scenario completion' : 'manual hangup', async t => {
+      const report = Promise.withResolvers();
+      const state = browser(t, { 'demo-disclosure': { ok: true }, completed: () => report.promise }, {
+        onScenarioOutput(item) {
+          if (item.channel === 'native' && item.state === 'ended') state.voice.hangup();
+        },
+      });
+      await state.voice.start({ synthetic });
+      state.tick(440, { provider: 0.025 });
+      state.tick(2320, { provider: 0 });
+      if (!synthetic) state.voice.hangup();
+      await state.flush();
+      const sequence = () => state.posts.filter(({ id, route }) => id === 'provider-1' || route === 'hangup')
+        .map(({ state, route }) => state ?? route);
+      assert.deepEqual(sequence(), ['started', 'completed']);
+      report.resolve();
+      await state.flush();
+      assert.deepEqual(sequence(), ['started', 'completed', 'hangup']);
+    });
+  }
 });

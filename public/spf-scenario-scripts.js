@@ -2,7 +2,6 @@ const clip = (scenario, name) => `/assets/spf-scenarios/${scenario}/${name}.mp3`
 const caller = (scenario, name) => ({ speak }) => speak(clip(scenario, name));
 const played = (output, id) => output.some(item => item.id === id && item.state === 'ended');
 const finished = id => ({ output }) => played(output, id);
-const isReview = /^scam-report-review-\d+(?::|$)/;
 const firstAmount = /\b(?:480|four hundred(?: and)? eighty)\b(?![- ]five)/i;
 const correctedAmount = /\b(?:485|four hundred(?: and)? eighty[- ]five)\b/i;
 const mrtReply = /^lost-property:\d+:(?:smrt|clarify-theft|clarify-operator)(?::|$)/;
@@ -11,8 +10,9 @@ const correctedMrtReply = /^lost-property:\d+:sbs-transit(?::|$)/;
 function scamReadback(amount) {
   return ({ output, snapshot }) => {
     const currentReview = snapshot?.nextSteps?.find(step => step.title === 'Draft awaiting confirmation');
-    return amount.test(currentReview?.text ?? '') &&
-      output.some(item => isReview.test(item.id) && amount.test(item.text ?? '') && item.state === 'ended');
+    if (!Number.isInteger(currentReview?.draftRevision) || !amount.test(currentReview.text ?? '')) return false;
+    const readbackId = `scam-report-review-${currentReview.draftRevision}`;
+    return output.some(item => item.state === 'ended' && item.id.split(':', 1)[0] === readbackId && amount.test(item.text ?? ''));
   };
 }
 
@@ -57,11 +57,13 @@ export const scenarioScripts = {
       },
       {
         expect: 'Atlas to finish reading the $480 draft',
+        live: true,
         until: scamReadback(firstAmount),
         run: caller('recent-scam-transfer', 'correct-amount'),
       },
       {
         expect: 'Atlas to finish reading the corrected $485 draft',
+        live: true,
         until: scamReadback(correctedAmount),
         run: caller('recent-scam-transfer', 'confirm-draft'),
       },

@@ -522,6 +522,10 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   call.say('Can you help me prepare a police report summary?');
   const review = await call.speech();
   assert.match(review.text, /S\$480 ten minutes ago via PayNow/);
+  const draftStep = state => state.nextSteps.find(({ title }) => title.startsWith('Draft awaiting'));
+  const originalDraft = draftStep(await call.state());
+  assert.equal(originalDraft.title, 'Draft awaiting readback');
+  assert.equal(review.id, 'scam-report-review-' + originalDraft.draftRevision);
   // An early yes while the readback is still playing has no effect.
   await call.playback(review.id, 'started');
   call.say('Yes.');
@@ -532,6 +536,10 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   assert.notEqual(corrected.id, review.id);
   assert.match(corrected.text, /S\$485/);
   const revisedState = await call.state();
+  const correctedDraft = draftStep(revisedState);
+  assert.equal(correctedDraft.title, 'Draft awaiting readback');
+  assert.equal(corrected.id, 'scam-report-review-' + correctedDraft.draftRevision);
+  assert.ok(correctedDraft.draftRevision > originalDraft.draftRevision);
   const revisedRows = scamRows(revisedState);
   for (const [label, excerpt] of [['Transfer amount', 'S$485'], ['Bank account or card', 'OTP']]) {
     assert.deepEqual(revisedRows.find(row => row.label === label).evidence.map(({ eventId, text }) => [eventId, text]),
@@ -542,6 +550,8 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   call.clock.tick(80);
   const browserEnd = call.clock.now();
   await call.playback(corrected.id, 'completed', browserEnd);
+  assert.equal(draftStep(await call.state()).title, 'Draft awaiting confirmation');
+  assert.equal(draftStep(await call.state()).draftRevision, correctedDraft.draftRevision);
   await call.media('speech_started', browserEnd + 1);
   call.fragment('Yes');
   call.clock.tick(50);

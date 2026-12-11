@@ -830,7 +830,9 @@ export function createScamIntake(ledger) {
         'needs-correction': 'Draft needs correction', 'awaiting-confirmation': 'Draft awaiting confirmation',
         'awaiting-review': 'Draft awaiting readback',
       }[reportDraft.status];
-      nextSteps.push({ title, text: reportDraft.summary, sources: [], evidence: reportDraft.evidence });
+      nextSteps.push({
+        title, text: reportDraft.summary, sources: [], evidence: reportDraft.evidence, draftRevision: reportDraft.revision,
+      });
     } else if (next?.id === scamShieldId) {
       nextSteps.push(action(next, 'Check with ScamShield'));
     }

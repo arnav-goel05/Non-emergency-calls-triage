@@ -109,12 +109,30 @@ test('a fresh caller goodbye does not advance an acknowledgment or an in-progres
   const native = (id, state, text) => runner.observeOutput({ id, state, text, channel: 'native' });
   native('provider-1', 'playing', 'Thanks for clarifying.');
   native('provider-1', 'ended', 'Thanks for clarifying.');
-  native('provider-2', 'playing', 'Take care.');
+  native('provider-2', 'playing', 'Okay. Take care of the report at the station.');
+  native('provider-2', 'ended', 'Okay. Take care of the report at the station.');
+  native('provider-3', 'playing', 'You’re welcome.');
+  native('provider-3', 'ended', 'You’re welcome.');
   await settle();
   assert.equal(clips.length, 4);
-  native('provider-2', 'ended', 'Take care.');
+  native('provider-4', 'playing', 'You’re welcome. Take care');
+  await settle();
+  assert.equal(clips.length, 4);
+  native('provider-4', 'ended', 'You’re welcome. Take care');
   await settle();
   assert.equal(clips.at(-1), 'hangup');
+});
+
+test('the MRT closing checkpoint accepts complete goodbye variants', () => {
+  const close = mrtScenario.steps.at(-1).until;
+  const snapshot = { transcript: [{ eventId: 'goodbye', speaker: 'caller', text: 'Goodbye.' }] };
+  for (const text of ['Goodbye!', 'Good bye.', 'Bye-bye!', 'Have a nice day.']) {
+    assert.equal(close({
+      snapshot,
+      closingCallerCaptionIds: new Set(),
+      output: [{ channel: 'native', state: 'ended', startedThisTurn: true, text }],
+    }), true, text);
+  }
 });
 
 test('a paused checkpoint retains actual completion and emits a single next line on Play', async t => {
@@ -351,4 +369,59 @@ test('failed status sync closes a live synthetic call but a replaced runner leav
     assert.deepEqual(clips, replaced ? [] : ['hangup']);
     assert.equal(statuses.at(-1).status, replaced ? 'paused' : 'failed');
   }
+});
+
+test('paused scam confirmation rechecks the current completed readback before playing', async t => {
+  const corrected = scenarioScripts['recent-scam-transfer'].steps[4];
+  const loading = Promise.withResolvers();
+  const playedClips = [];
+  let loadAttempts = 0;
+  const { runner, clips, statuses } = harness({ steps: [corrected] }, {
+    async playScenarioClip(url, { beforePlay }) {
+      loadAttempts += 1;
+      await loading.promise;
+      await beforePlay();
+      playedClips.push(url.split('/').at(-1));
+    },
+  });
+  t.after(() => runner.cancel());
+  const draft = (title, draftRevision, amount) => {
+    const text = 'You reported a money transfer of S$' + amount + ' ten minutes ago.';
+    runner.observeSnapshot({ state: 'active', nextSteps: [{ title, draftRevision, text }] });
+  };
+  const readback = (revision, amount) => runner.observeOutput({
+    id: 'scam-report-review-' + revision, channel: 'local', state: 'ended',
+    text: 'Please check this report draft. You reported a money transfer of S$' + amount +
+      ' ten minutes ago. Is that correct?',
+  });
+  await runner.start();
+  draft('Draft awaiting confirmation', 2, 485);
+  readback(2, 485);
+  assert.equal(loadAttempts, 1);
+  runner.pause();
+  draft('Draft awaiting readback', 3, 486);
+  loading.resolve();
+  await settle();
+  assert.deepEqual(playedClips, []);
+  assert.equal(statuses.at(-1).status, 'paused');
+
+  runner.resume();
+  await settle();
+  assert.deepEqual(playedClips, []);
+  assert.deepEqual(clips, []);
+  assert.equal(statuses.at(-1).status, 'waiting');
+  assert.equal(statuses.at(-1).checkpoint, corrected.expect);
+
+  // A current draft for the same amount still requires the current revision's readback.
+  draft('Draft awaiting confirmation', 4, 485);
+  runner.resume();
+  await settle();
+  assert.deepEqual(playedClips, []);
+  assert.deepEqual(clips, []);
+  readback(4, 485);
+  await settle();
+  assert.equal(loadAttempts, 2);
+  assert.deepEqual(playedClips, ['confirm-draft.mp3']);
+  assert.deepEqual(clips, ['hangup']);
+  assert.equal(statuses.at(-1).status, 'completed');
 });

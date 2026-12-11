@@ -181,8 +181,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
   }
 
   function playback(current, values, text) {
+    // A scenario can hang up synchronously when it sees this completion.
+    const report = queued(current, 'media', { kind: 'playback', ...values });
     scenarioOutput(current, values, text);
-    return queued(current, 'media', { kind: 'playback', ...values }).catch(() => {});
+    return report.catch(() => {});
   }
 
   function stopLocal(run) {

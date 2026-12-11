@@ -7,7 +7,7 @@ const finished = (output, route) => output.some(({ id, state }) =>
 const clarification = /^lost-property:\d+:clarify-(?:operator|theft)(?::|$)/;
 const smrt = /^lost-property:\d+:smrt(?::|$)/;
 const sbs = /^lost-property:\d+:sbs-transit(?::|$)/;
-const farewell = /\b(?:good[ -]?bye|bye(?:[- ]bye)?|take care|have a (?:good|nice|great|lovely) (?:day|one)|(?:you(?:['’]re| are) )welcome)\b/i;
+const farewell = /^(?:good[ -]?bye|bye(?:[- ]bye)?|take care|have a (?:good|nice|great|lovely) (?:day|one))$/i;
 
 const currentGuidance = route => ({ snapshot, output }) => snapshot?.nextSteps?.some(step =>
   step.playbackStatus === 'played' && route.test(step.speechId) &&
@@ -19,7 +19,8 @@ function closed({ snapshot, output, closingCallerCaptionIds }) {
     !closingCallerCaptionIds.has(fragment.eventId)).map(fragment => fragment.text).join('');
   return /\b(?:good[ -]?bye|bye)\b/i.test(caller ?? '') &&
     output.some(({ channel, state, text, startedThisTurn }) => channel === 'native' &&
-      state === 'ended' && startedThisTurn && farewell.test(text));
+      state === 'ended' && startedThisTurn &&
+      text?.split(/[.!?;,…]/).some(clause => farewell.test(clause.trim())));
 }
 
 export const mrtScenario = {
