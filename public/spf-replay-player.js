@@ -204,6 +204,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     if (!url) return;
     setReady(false);
     player.hidden = true;
+    follow.hidden = true;
     status.textContent = 'Call recording could not be played.';
     status.hidden = false;
   });

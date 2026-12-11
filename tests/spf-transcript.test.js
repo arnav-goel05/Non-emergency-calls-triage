@@ -4,6 +4,7 @@ import { createSpfTranscript } from '../public/spf-transcript.js';
 
 test('the Operator transcript updates evidence on existing turns and focuses the selected excerpt', t => {
   const document = { createElement: tag => new Element(tag) };
+  const excerptBounds = { top: 420, bottom: 460 };
   class Element {
     children = [];
     attributes = new Map();
@@ -11,8 +12,11 @@ test('the Operator transcript updates evidence on existing turns and focuses the
     setAttribute(name, value) { this.attributes.set(name, value); }
     addEventListener(name, listener) { this.listeners.set(name, listener); }
     dataset = {};
+    scrollTop = 0;
     constructor(tag) { this.tag = tag; }
+    get parentElement() { return this.parent; }
     get firstElementChild() { return this.children.find(node => node instanceof Element); }
+    getBoundingClientRect() { return this.bounds ?? (this.tag === 'mark' ? excerptBounds : { top: 0, bottom: 0 }); }
     append(...children) {
       for (const child of children) {
         if (child instanceof Element) child.parent = this;
@@ -25,7 +29,6 @@ test('the Operator transcript updates evidence on existing turns and focuses the
     }
     closest(tag) { return this.tag === tag ? this : this.parent?.closest(tag); }
     focus() { document.activeElement = this; }
-    scrollIntoView() { this.scrolled = true; }
   }
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   Object.defineProperty(globalThis, 'document', { value: document, configurable: true });
@@ -35,10 +38,14 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   });
 
   const container = new Element('ol');
+  container.bounds = { top: 220, bottom: 500 };
+  const panel = new Element('section');
+  panel.bounds = { top: 100, bottom: 500 };
+  panel.append(container);
+  const player = { hidden: true };
   const empty = new Element('p');
-  const note = new Element('p');
   const seeks = [];
-  const view = createSpfTranscript({ container, empty, note, seek: time => seeks.push(time) });
+  const view = createSpfTranscript({ container, empty, player, seek: time => seeks.push(time) });
   const fragments = [
     { eventId: 'first', text: 'I think it was the North South Line.', speaker: 'caller', streamId: 'caller:provider', offsetMs: 2400 },
     { eventId: 'question', text: 'Which MRT line?', speaker: 'assistant', streamId: 'assistant:application', offsetMs: 4300 },
@@ -62,10 +69,15 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(document.activeElement, initial);
   assert.equal(initial.children[0].children[0].firstElementChild.textContent, 'North South Line');
 
+  container.scrollTop = 0;
   view.highlight(current.evidence);
   assert.equal(document.activeElement, corrected);
   assert.equal(corrected.children[0].children[0].firstElementChild.textContent, 'Downtown Line');
-  assert.equal(corrected.children[0].children[0].scrolled, true);
+  assert.equal(container.scrollTop, 140);
+  player.hidden = false;
+  container.scrollTop = 0;
+  view.highlight(current.evidence);
+  assert.equal(container.scrollTop, 80);
   view.render({
     transcript: fragments, details: [current],
     replay: { intervals: [{ eventId: 'first', startMs: 2000, endMs: 4000 }], unrecordedApplicationIds: ['question'] },

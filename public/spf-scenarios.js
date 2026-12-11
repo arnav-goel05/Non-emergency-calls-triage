@@ -112,12 +112,12 @@ export function createSpfScenarios({ launch, available, pause, resume, onError }
   }
 
   launcher.addEventListener('click', () => menu.showModal());
+  launcher.hidden = false;
   document.getElementById('scenario-pause').addEventListener('click', pause);
   document.getElementById('scenario-play').addEventListener('click', resume);
 
   return {
-    render({ visible, disabled }) {
-      launcher.hidden = !visible;
+    render({ disabled }) {
       launcher.disabled = disabled;
     },
   };
@@ -125,13 +125,13 @@ export function createSpfScenarios({ launch, available, pause, resume, onError }
 
 const statuses = { playing: 'Playing', paused: 'Paused', waiting: 'Waiting', completed: 'Completed', failed: 'Stopped' };
 
-export function renderScenarioStatus(run, hasControls, disabled) {
+export function renderScenarioStatus(run, { operatorView, hasControls, disabled }) {
   const title = SPF_SCENARIOS.find(scenario => scenario.id === run?.id)?.title;
   const status = run?.status ?? (run?.paused ? 'paused' : 'playing');
   const label = status === 'waiting' ? `Paused ${title}` : `${statuses[status] ?? statuses.playing} ${title}`;
   const checkpoint = status === 'waiting' ? `Waiting for ${run.checkpoint}` : run?.checkpoint;
   const message = title ? label + (checkpoint ? ` · ${checkpoint}` : '') : '';
-  document.getElementById('operator-scenario-banner').hidden = !title;
+  document.getElementById('operator-scenario-banner').hidden = !operatorView || !title;
   const caller = document.getElementById('caller-scenario-status');
   caller.hidden = !title;
   for (const label of [caller, document.getElementById('operator-scenario-status')]) {

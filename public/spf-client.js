@@ -37,7 +37,7 @@ let sessionChanging = false;
 let operatorAnswering = false;
 let renderedDetails;
 const transcript = sharedCaller ? null : createSpfTranscript({
-  container: element('messages'), empty: element('empty'), note: element('transcript-note'),
+  container: element('messages'), empty: element('empty'), player: element('replay-player'),
   seek: time => replay?.seek(time), inspect: () => replay?.inspectEvidence(),
 });
 const replay = sharedCaller ? null : createSpfReplayPlayer({
@@ -318,6 +318,22 @@ const playbackLabels = {
   pending: 'Guidance pending', playing: 'Guidance playing', played: 'Guidance played', unavailable: 'Guidance unavailable',
 };
 
+function showReferenceTooltip(link, name) {
+  const tooltip = element('reference-tooltip');
+  tooltip.textContent = name;
+  tooltip.hidden = false;
+  const anchor = link.getBoundingClientRect();
+  const { width, height } = tooltip.getBoundingClientRect();
+  const left = anchor.left + (anchor.width - width) / 2;
+  const above = anchor.top - height - 6;
+  tooltip.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
+  tooltip.style.top = `${above >= 8 ? above : anchor.bottom + 6}px`;
+}
+
+function hideReferenceTooltip() {
+  element('reference-tooltip').hidden = true;
+}
+
 function stepContent(record, spokenIds) {
   const content = document.createElement('div');
   const spokenId = record.speechId ?? record.transcriptFlag?.speechId;
@@ -325,11 +341,8 @@ function stepContent(record, spokenIds) {
   const anchors = spoken ? [{ eventId: spokenId }] : undefined;
   const instruction = record.instruction ?? record.text;
   if (instruction) content.append(evidenceValue(instruction, anchors));
-  if (record.playbackStatus && playbackLabels[record.playbackStatus]) {
-    const chip = textNode('span', playbackLabels[record.playbackStatus], 'spf-chip spf-playback-chip');
-    chip.dataset.tone = record.tone ?? (record.playbackStatus === 'unavailable' ? 'amber' : 'blue');
-    content.append(chip);
-  }
+  const references = document.createElement('span');
+  references.className = 'spf-sources';
   const sources = [record.officialSource, ...(record.sources ?? [])];
   const seen = new Set();
   for (const source of sources) {
@@ -337,11 +350,21 @@ function stepContent(record, spokenIds) {
     try { url = new URL(source?.url); } catch { continue; }
     if (url.protocol !== 'https:' || seen.has(url.href)) continue;
     seen.add(url.href);
-    const link = textNode('a', source.label ?? source.title ?? 'Official source', 'spf-source');
+    const name = source.label ?? source.title ?? 'Official source';
+    const link = textNode('a', String(seen.size), 'spf-source');
+    link.setAttribute('aria-label', `Reference ${seen.size}, ${name}`);
     link.href = url.href;
     link.rel = 'noopener noreferrer';
     link.target = '_blank';
-    content.append(link);
+    for (const event of ['pointerenter', 'focus']) link.addEventListener(event, () => showReferenceTooltip(link, name));
+    for (const event of ['pointerleave', 'blur']) link.addEventListener(event, hideReferenceTooltip);
+    references.append(link);
+  }
+  if (seen.size) content.append(references);
+  if (record.playbackStatus && playbackLabels[record.playbackStatus]) {
+    const chip = textNode('span', playbackLabels[record.playbackStatus], 'spf-chip spf-playback-chip');
+    chip.dataset.tone = record.tone ?? (record.playbackStatus === 'unavailable' ? 'amber' : 'blue');
+    content.append(chip);
   }
   return content;
 }
@@ -367,6 +390,7 @@ function renderDetails(data) {
     record.displayLabel ?? record.label ?? record.title, detailContent(record),
   )));
   element('next-steps-section').hidden = steps.length === 0;
+  hideReferenceTooltip();
   element('next-steps').replaceChildren(...steps.map(step => renderRow(
     step.title ?? step.label, stepContent(step, spokenIds),
   )));
@@ -398,8 +422,10 @@ function render() {
   }
   element('operator-view').disabled = sessionChanging || !operatorView && handoffLocksView();
   element('caller-view').disabled = sessionChanging || operatorView && handoffLocksView();
-  scenarios?.render({ visible: operatorView, disabled: sessionChanging });
-  renderScenarioStatus(scenarioStatus ?? snapshot?.scenario, Boolean(scenarioRunner), sessionChanging);
+  scenarios?.render({ disabled: sessionChanging });
+  renderScenarioStatus(scenarioStatus ?? snapshot?.scenario, {
+    operatorView: operatorView && hasSession, hasControls: Boolean(scenarioRunner), disabled: sessionChanging,
+  });
   element('copy').hidden = sharedCaller || !hasSession;
   element('operator-view').setAttribute('aria-pressed', String(operatorView));
   element('caller-view').setAttribute('aria-pressed', String(!operatorView));
@@ -436,6 +462,7 @@ function receiveSnapshot(role, data) {
 }
 
 function clearSession() {
+  hideReferenceTooltip();
   scenarioHandoff?.close();
   scenarioHandoff = undefined;
   operatorAnswering = false;
@@ -523,6 +550,7 @@ function watchLocalCaller() {
 
 async function setView(view) {
   if (!credentials || currentView === view || handoffLocksView()) return;
+  hideReferenceTooltip();
   const previous = currentView;
   currentView = view;
   if (view === 'caller') {
@@ -556,6 +584,11 @@ async function setView(view) {
 
 element('operator-view').addEventListener('click', () => void setView('operator'));
 element('caller-view').addEventListener('click', () => void setView('caller'));
+if (!sharedCaller) {
+  document.addEventListener('scroll', hideReferenceTooltip, { capture: true, passive: true });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') hideReferenceTooltip(); });
+  addEventListener('resize', hideReferenceTooltip);
+}
 async function changeSession(action) {
   if (sessionChanging) return;
   sessionChanging = true;
@@ -595,6 +628,7 @@ async function launchScenario(scenario) {
     void unlocked.catch(() => {});
     await changeSession(async () => {
       if (credentials) await resetSession();
+      currentView = 'operator';
       await startSession(scenario.id);
       const session = credentials;
       const handoff = scenario.id === 'neighbour-turns-urgent' ? createSpfScenarioHandoff({

@@ -27,6 +27,14 @@
 }
 .spf-scenario-banner p { margin: 0; }
 .spf-scenario-banner button { min-width: 68px; }
+#operator-scenario-banner {
+  position: absolute;
+  inset: 0 var(--gutter) auto;
+  block-size: var(--operator-toolbar-height);
+  padding: 0;
+}
+#operator-scenario-status { min-inline-size: 0; max-block-size: 100%; overflow: auto; overflow-wrap: anywhere; }
+#operator-scenario-banner > div { display: flex; flex: none; gap: 4px; }
 .spf .caller-workspace:has(#caller-scenario-status:not([hidden])) { gap: 12px; overflow-y: auto; }
 #caller-scenario-status { width: min(100%, 390px); }
 html:has(.spf-presenter), .spf-presenter { height: auto; overflow: visible; }

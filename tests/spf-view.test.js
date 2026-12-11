@@ -116,9 +116,27 @@ test('built-in view controls preserve live handoff audio and allow switching bef
   const [step] = document.getElementById('next-steps').children;
   const [label, value] = step.children;
   assert.equal(label.textContent, 'File a report');
-  assert.deepEqual(value.children.slice(1).map(link => [link.textContent, link.href]), [
-    [primary.label, primary.url], [secondary.label, secondary.url],
+  const [instruction, references] = value.children;
+  assert.equal(instruction.textContent, 'Visit the reporting site.');
+  assert.deepEqual(references.children.map(link => [link.textContent, link.attributes.get('aria-label'), link.href]), [
+    ['1', `Reference 1, ${primary.label}`, primary.url], ['2', `Reference 2, ${secondary.label}`, secondary.url],
   ]);
+  const tooltip = document.getElementById('reference-tooltip');
+  tooltip.style = {};
+  tooltip.getBoundingClientRect = () => ({ width: 100, height: 24 });
+  window.innerWidth = 1440;
+  const [firstReference, secondReference] = references.children;
+  firstReference.getBoundingClientRect = secondReference.getBoundingClientRect = () => ({ left: 300, top: 200, bottom: 222, width: 22 });
+  firstReference.dispatchEvent(new Event('pointerenter'));
+  assert.equal(tooltip.textContent, primary.label);
+  assert.equal(tooltip.hidden, false);
+  firstReference.dispatchEvent(new Event('pointerleave'));
+  assert.equal(tooltip.hidden, true);
+  secondReference.dispatchEvent(new Event('focus'));
+  assert.equal(tooltip.textContent, secondary.label);
+  assert.equal(tooltip.hidden, false);
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  assert.equal(tooltip.hidden, true);
 
   const answer = document.getElementById('handoff-actions').children.find(node => node.textContent === 'Answer call');
   answer.click();

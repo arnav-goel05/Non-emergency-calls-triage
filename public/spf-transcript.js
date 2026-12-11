@@ -91,7 +91,7 @@ function requestMarker(element, priority) {
   return marker;
 }
 
-export function createSpfTranscript({ container, empty, note, seek, inspect }) {
+export function createSpfTranscript({ container, empty, player, seek, inspect }) {
   const fragmentNodes = new Map();
   let evidenceAnchors = [];
   let renderedKey;
@@ -145,9 +145,12 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
       : [];
     applyHighlights();
     const first = evidenceAnchors.map(anchor => fragmentNodes.get(anchor.eventId)).find(Boolean);
-    if (first) inspect?.();
-    first?.closest('li')?.focus({ preventScroll: true });
-    first?.scrollIntoView({ block: 'nearest' });
+    if (!first) return;
+    inspect?.();
+    first.closest('li')?.focus({ preventScroll: true });
+    const viewport = (player.hidden ? container.parentElement : container).getBoundingClientRect();
+    const excerpt = (first.firstElementChild ?? first).getBoundingClientRect();
+    container.scrollTop += (excerpt.top + excerpt.bottom - viewport.top - viewport.bottom) / 2;
   }
 
   function renderTurn(group, flags, unrecorded, hasReplay, requestPriority) {
@@ -268,7 +271,6 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     }
     container.replaceChildren(...rows);
     empty.hidden = rows.length > 0;
-    note.hidden = fragments.length === 0;
     container.hidden = rows.length === 0;
     applyHighlights();
     if (focused) fragmentNodes.get(focused)?.closest('li')?.focus({ preventScroll: true });
@@ -281,7 +283,6 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     fragmentNodes.clear();
     container.replaceChildren();
     container.hidden = true;
-    note.hidden = true;
     empty.hidden = false;
     timedEvents.clear();
     activeRow = undefined;

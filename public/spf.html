@@ -34,15 +34,15 @@
       <p>Open a simulated SPF non-emergency call using fictional details.</p>
       <button class="primary" id="start" type="button">Start demo session</button>
     </section>
-    <article class="operator" id="operator" aria-label="SPF non-emergency intake" hidden>
-      <div class="spf-scenario-banner" id="operator-scenario-banner" hidden>
-        <p id="operator-scenario-status" role="status"></p>
-        <div role="group" aria-label="Scenario playback">
-          <button type="button" class="secondary" id="scenario-pause" aria-label="Pause scenario" hidden>Pause</button>
-          <button type="button" class="secondary" id="scenario-play" aria-label="Play scenario" hidden>Play</button>
-          <button type="button" class="secondary" id="scenario-reset" aria-label="Reset scenario">Reset</button>
-        </div>
+    <div class="spf-scenario-banner" id="operator-scenario-banner" hidden>
+      <p id="operator-scenario-status" role="status"></p>
+      <div role="group" aria-label="Scenario playback">
+        <button type="button" class="secondary" id="scenario-pause" aria-label="Pause scenario" hidden>Pause</button>
+        <button type="button" class="secondary" id="scenario-play" aria-label="Play scenario" hidden>Play</button>
+        <button type="button" class="secondary" id="scenario-reset" aria-label="Reset scenario">Reset</button>
       </div>
+    </div>
+    <article class="operator" id="operator" aria-label="SPF non-emergency intake" hidden>
       <div class="case-grid spf-grid">
         <section class="panel spf-map" aria-label="Singapore map">
           <div class="spf-map-tiles" id="spf-map-tiles" role="group" tabindex="0"
@@ -65,7 +65,7 @@
           </section>
           <p id="handoff-status" class="sr-only" role="status"></p>
           <div class="spf-handoff-actions" id="handoff-actions" aria-label="Operator call controls" hidden></div>
-          <section class="panel spf-captured-details" aria-labelledby="details-heading">
+          <section class="panel spf-captured-details" aria-labelledby="details-heading" tabindex="0">
             <h2 id="details-heading">Captured details</h2>
             <p id="details-empty">Waiting for caller evidence.</p>
             <ul class="spf-results" id="details" hidden></ul>
@@ -76,7 +76,10 @@
           </section>
         </aside>
         <section class="panel transcript" aria-labelledby="transcript-heading">
-          <header class="panel-heading"><h2 id="transcript-heading">Call transcript</h2></header>
+          <header class="panel-heading">
+            <h2 id="transcript-heading">Call transcript</h2>
+            <button type="button" id="replay-follow" class="secondary spf-replay-follow" hidden>Follow playback</button>
+          </header>
           <div class="spf-replay" id="replay-player" role="group" aria-label="Call replay" hidden>
             <div class="spf-replay-waveform">
               <canvas id="replay-waveform" aria-hidden="true"></canvas>
@@ -103,13 +106,11 @@
                 </select>
               </div>
             </div>
-            <button type="button" id="replay-follow" class="secondary spf-replay-follow" hidden>Follow playback</button>
             <audio id="replay-audio" preload="metadata" hidden></audio>
           </div>
           <p class="spf-replay-status" id="replay-status" role="status" hidden></p>
           <p class="panel-empty" id="empty">No conversation yet.</p>
           <ol class="turns" id="messages" aria-label="Approximate transcript with timestamps" tabindex="0" hidden></ol>
-          <p class="spf-transcript-note" id="transcript-note" hidden>Automatic transcript. Check excerpts for recognition errors.</p>
         </section>
       </div>
     </article>
@@ -149,5 +150,6 @@
       <button class="secondary" id="close-dialog" type="button">Done</button>
     </dialog>
   </main>
+  <div class="spf-reference-tooltip" id="reference-tooltip" role="tooltip" hidden></div>
 </body>
 </html>
