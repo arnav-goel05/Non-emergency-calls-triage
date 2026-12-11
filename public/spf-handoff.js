@@ -146,6 +146,7 @@ export function createSpfHandoffPeer({
     peer.addEventListener('track', async (event) => {
       if (negotiation !== current || event.track.kind !== 'audio') return;
       current.remoteTrack = event.track;
+      current.receiver = event.receiver;
       audio.srcObject = new MediaStream([event.track]);
       event.track.addEventListener('unmute', reportReady, { signal: abort.signal });
       event.track.addEventListener('ended', () => reportFailure(transferId), { signal: abort.signal });
@@ -213,6 +214,25 @@ export function createSpfHandoffPeer({
 
   return {
     update,
+    async samplePlayback(transferId) {
+      const current = negotiation;
+      const track = current?.remoteTrack;
+      const playing = () => negotiation === current && handoff?.status === 'connected' &&
+        current?.transferId === transferId && current.peer.connectionState === 'connected' &&
+        track?.readyState === 'live' && track.enabled && !track.muted &&
+        audio.srcObject?.getAudioTracks().includes(track) && !audio.paused && !audio.ended &&
+        !audio.muted && audio.volume > 0 && audio.readyState >= 2;
+      if (!playing()) return null;
+      const stats = await current.receiver.getStats();
+      if (!playing()) return null;
+      const inbound = [...stats.values()].find(report => report.type === 'inbound-rtp' && report.kind === 'audio');
+      return {
+        time: audio.currentTime,
+        packets: inbound?.packetsReceived,
+        emitted: inbound?.jitterBufferEmittedCount,
+        energy: inbound?.totalAudioEnergy,
+      };
+    },
     async answer({ simulated = false } = {}) {
       if (role !== 'operator' || answering || closed || handoff?.status !== 'waiting') return;
       const transferId = handoff.transferId;

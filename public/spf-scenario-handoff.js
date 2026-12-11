@@ -3,22 +3,54 @@ import { createSpfHandoffPeer } from './spf-handoff.js';
 const roles = ['caller', 'operator'];
 const terminal = new Set(['missed', 'failed', 'disconnected', 'completed']);
 const playoutTailMs = 500;
+const pollMs = 100;
+const stallMs = 1500;
 
-// Leave time for the local WebRTC receiver to play packets already sent by
-// the source before starting another beat or hanging up the same call.
-function letReceiverFinish(signal) {
-  return new Promise((resolve, reject) => {
-    function abort() {
-      clearTimeout(timer);
-      reject(signal.reason);
+async function readPlayback(peer, transferId, signal) {
+  signal.throwIfAborted();
+  const timeout = AbortSignal.timeout(stallMs);
+  const bounded = AbortSignal.any([signal, timeout]);
+  let abort;
+  try {
+    const sample = await Promise.race([
+      peer.samplePlayback(transferId),
+      new Promise((_, reject) => {
+        abort = () => reject(signal.aborted ? signal.reason : new Error('The simulated audio receiver stalled.'));
+        bounded.addEventListener('abort', abort, { once: true });
+      }),
+    ]);
+    if (!sample) throw new Error('The simulated audio receiver is not playing.');
+    if (!Object.values(sample).every(Number.isFinite)) throw new Error('Could not verify simulated audio receiver playback.');
+    return sample;
+  } finally {
+    bounded.removeEventListener('abort', abort);
+  }
+}
+
+async function waitForPlayout({ peer, transferId, signal, baseline, source }) {
+  let previous = baseline;
+  let lastProgress = performance.now();
+  let drainStart;
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+    const sample = await readPlayback(peer, transferId, signal);
+    const now = performance.now();
+    const advanced = sample.time > previous.time && sample.packets > previous.packets && sample.emitted > previous.emitted;
+    if (advanced) {
+      previous = sample;
+      lastProgress = now;
     }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', abort);
-      resolve();
-    }, playoutTailMs);
-    if (signal.aborted) return abort();
-    signal.addEventListener('abort', abort, { once: true });
-  });
+    if (now - lastProgress >= stallMs) throw new Error('The simulated audio receiver stalled.');
+    if (source.endedAt === undefined) continue;
+
+    // Give the receiver time to drain speech already sent by the source.
+    drainStart ??= sample.time;
+    if (advanced && (sample.time - drainStart) * 1000 >= playoutTailMs) {
+      if (sample.energy <= baseline.energy) throw new Error('The simulated audio receiver received no speech.');
+      return Math.min(1000, Math.round(now - source.endedAt));
+    }
+    if (now - source.endedAt >= stallMs + playoutTailMs) throw new Error('The simulated audio receiver did not finish playback.');
+  }
 }
 
 export function createSpfScenarioHandoff({ callerVoice, request, subscribeSignal, onPlaybackReady }) {
@@ -70,15 +102,32 @@ export function createSpfScenarioHandoff({ callerVoice, request, subscribeSignal
     async speak(url, { speaker, text, signal, beforePlay }) {
       const transfer = transfers.get('operator');
       if (!transfer || !isConnected(transfer.transferId)) throw new Error('The simulated operator audio has not connected.');
-      const active = AbortSignal.any([lifetime.signal, signal]);
+      const monitor = new AbortController();
+      const active = AbortSignal.any([lifetime.signal, monitor.signal, ...(signal ? [signal] : [])]);
+      const peer = peers[speaker === 'operator' ? 'caller' : 'operator'];
       const id = 'scenario-' + crypto.randomUUID().replaceAll('-', '');
-      const durationMs = await callerVoice.playScenarioClip(url, {
-        id, speaker, signal: active, beforePlay,
-      });
-      await letReceiverFinish(active);
-      await request('operator', 'handoff/scenario-caption', {
-        transferId: transfer.transferId, id, speaker, text, durationMs, playoutTailMs,
-      }, { signal: AbortSignal.any([active, AbortSignal.timeout(5000)]) });
+      const source = {};
+      let playout;
+      try {
+        const durationMs = await callerVoice.playScenarioClip(url, {
+          id, speaker, signal: active,
+          async beforePlay() {
+            const baseline = await readPlayback(peer, transfer.transferId, active);
+            // Keep the runner's Pause check immediately before the source starts.
+            await beforePlay?.();
+            playout = waitForPlayout({ peer, transferId: transfer.transferId, signal: active, baseline, source })
+              .catch(error => monitor.abort(error));
+          },
+        });
+        source.endedAt = performance.now();
+        const tail = await playout;
+        active.throwIfAborted();
+        await request('operator', 'handoff/scenario-caption', {
+          transferId: transfer.transferId, id, speaker, text, durationMs, playoutTailMs: tail,
+        }, { signal: AbortSignal.any([active, AbortSignal.timeout(5000)]) });
+      } finally {
+        monitor.abort();
+      }
     },
     close() {
       lifetime.abort();

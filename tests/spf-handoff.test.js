@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfHandoff, SPF_EMERGENCY_SOURCE } from '../server/spf-handoff.js';
 import { createSpfHandoffPeer } from '../public/spf-handoff.js';
+import { createSpfScenarioHandoff } from '../public/spf-scenario-handoff.js';
 
 function fixture({ closeProvider } = {}) {
   const transcript = [];
@@ -346,7 +347,7 @@ class FixtureStream {
   getAudioTracks() { return this.tracks; }
 }
 
-async function browserFixture(t) {
+async function browserFixture(t, { simulated = false } = {}) {
   const intake = fixture();
   const callerMic = new FixtureStream([new FixtureTrack()]);
   const operatorMic = new FixtureStream([new FixtureTrack()]);
@@ -356,6 +357,10 @@ async function browserFixture(t) {
   const peers = {};
   const fixtures = [];
   const events = [];
+  const captions = [];
+  const sources = [];
+  const ready = [];
+  let scenario;
 
   class FixturePeer extends EventTarget {
     iceGatheringState = 'complete';
@@ -386,7 +391,21 @@ async function browserFixture(t) {
 
     receive() {
       this.connectionState = 'connected';
-      this.dispatchEvent(Object.assign(new Event('track'), { track: new FixtureTrack() }));
+      const incoming = media[fixtures[0] === this ? 'operator' : 'caller'];
+      const receiver = { getStats: async () => {
+        if (!incoming.paused) incoming.currentTime += 0.12;
+        if (!incoming.stalled) {
+          incoming.packets += 6;
+          incoming.emitted += 5760;
+        }
+        if (incoming.speech) incoming.energy += 0.01;
+        const { packets, emitted, energy } = incoming;
+        return new Map([['audio', {
+          type: 'inbound-rtp', kind: 'audio', packetsReceived: packets,
+          jitterBufferEmittedCount: emitted, totalAudioEnergy: energy,
+        }]]);
+      } };
+      this.dispatchEvent(Object.assign(new Event('track'), { track: new FixtureTrack(), receiver }));
     }
   }
 
@@ -394,6 +413,7 @@ async function browserFixture(t) {
     RTCPeerConnection: FixturePeer,
     MediaStream: FixtureStream,
     navigator: { mediaDevices: { getUserMedia: async () => operatorMic } },
+    ...(simulated && { document: new EventTarget() }),
   })) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { value, configurable: true });
@@ -404,34 +424,67 @@ async function browserFixture(t) {
   }
 
   function deliver(role) {
+    if (scenario) return scenario.update(role, { handoff: { ...intake.updates.handoff } });
     peers[role].update({ ...intake.updates.handoff });
+  }
+
+  async function request(role, route, body) {
+    if (route === 'handoff/scenario-caption') {
+      captions.push(body);
+      return;
+    }
+    if (route === 'handoff/media') events.push(role + ':' + body.state);
+    const result = intake.policy.onRequest({ route, role, method: 'POST', body });
+    if (route === 'handoff/answer') deliver('caller');
+    if (route === 'handoff/signal') signals[role === 'operator' ? 'caller' : 'operator'](body);
+    return result;
   }
 
   const roles = ['operator', 'caller'];
   const nextTask = () => new Promise(resolve => setImmediate(resolve));
   intake.fragment('He is threatening to kill me.', 100);
   for (const role of roles) {
-    const other = role === 'operator' ? 'caller' : 'operator';
-    media[role] = { muted: true, async play() {}, pause() {} };
+    media[role] = {
+      muted: true, paused: true, volume: 1, readyState: 4,
+      currentTime: 0, packets: 0, emitted: 0, energy: 0,
+      async play() { this.paused = false; },
+      pause() { this.paused = true; },
+    };
+    if (simulated) continue;
     peers[role] = createSpfHandoffPeer({
       role,
-      async request(route, body) {
-        if (route === 'handoff/media') events.push(role + ':' + body.state);
-        const result = intake.policy.onRequest({ route, role, method: 'POST', body });
-        if (route === 'handoff/answer') deliver('caller');
-        if (route === 'handoff/signal') signals[other](body);
-        return result;
-      },
+      request: (route, body) => request(role, route, body),
       subscribe(_event, listener) { signals[role] = listener; },
       microphone: () => callerMic,
       audio: media[role],
       onCutoff() { events.push('caller:frozen'); },
     });
-    deliver(role);
     t.after(() => peers[role].close());
   }
 
-  await peers.operator.answer();
+  if (simulated) {
+    intake.updates.scenario = { id: 'neighbour-turns-urgent' };
+    const audioElements = [media.caller, media.operator];
+    document.createElement = () => audioElements.shift();
+    scenario = createSpfScenarioHandoff({
+      callerVoice: {
+        microphone: () => callerMic,
+        scenarioOperatorMicrophone: () => operatorMic,
+        async playScenarioClip(url, { beforePlay, signal }) {
+          await beforePlay();
+          signal.throwIfAborted();
+          sources.push(url);
+          return 200;
+        },
+      },
+      request,
+      subscribeSignal: (role, listener) => { signals[role] = listener; },
+      onPlaybackReady: detail => ready.push(detail),
+    });
+    t.after(() => scenario.close());
+  }
+  for (const role of roles) deliver(role);
+  await (scenario ?? peers.operator).answer();
   await nextTask();
   for (const rtc of fixtures) rtc.receive();
   await nextTask();
@@ -439,7 +492,7 @@ async function browserFixture(t) {
   await nextTask();
   assert.equal(intake.updates.handoff.cutoffPending, true);
 
-  return { intake, deliver, media, replaceGate, events, nextTask };
+  return { intake, deliver, media, replaceGate, events, nextTask, scenario, captions, sources, ready };
 }
 
 test('Operator-first updates preserve the caller cutoff and hold both receivers muted through activation', async t => {
@@ -505,4 +558,43 @@ test('replaceTrack rejection reports a failure while both receivers remain muted
   assert.ok(media.operator.muted && media.caller.muted);
   assert.equal(events.includes('operator:tracks_active'), false);
   assert.equal(events.some(event => event.endsWith(':playback_unmuted')), false);
+});
+
+test('connected scenario clips require speech and playout on the opposing receiver before captioning', async t => {
+  const { intake, deliver, media, nextTask, scenario, captions, sources, ready } = await browserFixture(t, { simulated: true });
+  deliver('caller');
+  await nextTask();
+  deliver('operator');
+  deliver('caller');
+  await nextTask();
+  assert.equal(intake.updates.handoff.status, 'connected');
+  deliver('operator');
+  deliver('caller');
+  assert.equal(ready.length, 1);
+
+  const speak = speaker => scenario.speak(speaker + '.mp3', { speaker, text: speaker });
+  media.caller.pause();
+  media.operator.pause();
+  await assert.rejects(speak('operator'), /simulated audio receiver is not playing/);
+  await assert.rejects(speak('caller'), /simulated audio receiver is not playing/);
+  assert.deepEqual(sources, []);
+  assert.deepEqual(captions, []);
+
+  // An idle or speaking-side receiver cannot stand in for the intended receiver.
+  await media.caller.play();
+  await media.operator.play();
+  media.operator.speech = true;
+  await assert.rejects(speak('operator'), /receiver received no speech/);
+  assert.deepEqual(captions, []);
+
+  media.caller.speech = true;
+  await speak('operator');
+  assert.equal(captions[0].speaker, 'operator');
+  assert.ok(captions[0].playoutTailMs >= 500);
+  await speak('caller');
+  assert.deepEqual(captions.map(({ speaker }) => speaker), ['operator', 'caller']);
+
+  media.operator.stalled = true;
+  await assert.rejects(speak('caller'), /audio receiver stalled/);
+  assert.equal(captions.length, 2);
 });
