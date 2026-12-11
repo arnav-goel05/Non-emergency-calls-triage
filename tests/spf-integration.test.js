@@ -5,6 +5,7 @@ import { createAtlasServer } from '../server/index.js';
 import { createSpfReplay, maxReplayBytes } from '../server/spf-replay.js';
 import { createSpfSpeechAudio } from '../server/spf-speech-audio.js';
 import { SPF_SCENARIOS } from '../public/spf-scenarios.js';
+import { scenarioScripts } from '../public/spf-scenario-scripts.js';
 
 function fixtureClock() {
   const timers = new Map();
@@ -2934,4 +2935,55 @@ test('SPF asks one brief clarification for intelligible ambiguity and gives GPT-
   call.say('I lost my bag on the Downtown Line. No reason to think it was stolen.');
   assert.equal((await call.state()).intent, 'MRT lost property');
   assert.match((await call.speech()).text, /SBS Transit/);
+});
+
+test('SPF scripted scam gates match the running app from bank guidance through the corrected draft', async t => {
+  const call = await scenario(t);
+  const [open, bank, offer, initial, corrected, filing] = scenarioScripts['recent-scam-transfer'].steps;
+  const clips = {
+    'open.mp3': 'I think I’ve been scammed. I transferred four hundred and eighty Singapore dollars by PayNow about ten minutes ago.',
+    'request-draft.mp3': 'I’ll contact my bank immediately. Can you help me prepare a police report summary? Someone on WhatsApp claimed to be from my bank, and I still have the transaction screenshot.',
+    'correct-amount.mp3': 'I checked the screenshot. Correction: it was four hundred and eighty-five Singapore dollars.',
+    'confirm-draft.mp3': 'Yes, that summary is accurate.',
+  };
+  const browserPlayback = [];
+  const context = async () => ({ snapshot: await call.state(), output: browserPlayback });
+  const speak = async url => {
+    const line = clips[url.split('/').at(-1)];
+    assert.ok(line, url);
+    browserPlayback.length = 0;
+    await call.media('speech_started', call.clock.now() + 1);
+    call.fragment(line);
+    call.clock.tick(90);
+    await call.media('speech_ended');
+    call.clock.tick(31);
+  };
+  async function playExpected(step) {
+    const speech = await call.speech();
+    assert.ok(speech, step.expect);
+    const output = { id: speech.id, text: speech.text, state: 'playing', channel: 'local' };
+    browserPlayback.push(output);
+    await call.playback(speech.id, 'started', call.clock.now());
+    assert.ok(!step.until(await context()), step.expect);
+    call.clock.tick(80);
+    await call.playback(speech.id, 'completed', call.clock.now());
+    output.state = 'ended';
+    assert.ok(step.until(await context()), step.expect);
+  }
+  await open.run({ speak });
+  browserPlayback.push({ id: 'early-ack', text: 'Okay.', state: 'ended', channel: 'native' });
+  assert.ok(!bank.until(await context()));
+  await playExpected(bank);
+  await playExpected(offer);
+  await offer.run({ speak });
+  await playExpected(initial);
+  await initial.run({ speak });
+  await playExpected(corrected);
+  await corrected.run({ speak });
+  await playExpected(filing);
+  const snapshot = await call.state();
+  assert.equal(snapshot.outcome.label, 'Draft ready');
+  const amount = scamRows(snapshot).find(row => row.label === 'Transfer amount');
+  assert.match(amount.value, /four hundred and eighty[ -]five/i);
+  assert.ok(amount.superseded.some(item => /four hundred and eighty\b/i.test(item.value)));
 });
