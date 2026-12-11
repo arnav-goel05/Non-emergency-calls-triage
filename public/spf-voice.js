@@ -582,6 +582,12 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       if (synthetic) {
         if (current.context.state !== 'running') throw new Error('The browser blocked the scenario audio.');
         current.syntheticInput = current.context.createMediaStreamDestination();
+        // WebRTC needs packets to prove both tracks work while the script is
+        // silent. A connected zero-valued source keeps the streams rendering.
+        current.syntheticSilence = current.context.createConstantSource();
+        current.syntheticSilence.offset.value = 0;
+        current.syntheticSilence.connect(current.syntheticInput);
+        current.syntheticSilence.start();
       } else {
         void current.context.resume().catch(() => {});
       }
@@ -758,7 +764,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
   function scenarioOperatorMicrophone() {
     if (!run?.synthetic || !run.mediaReady) throw new Error('The simulated operator audio is unavailable.');
-    run.syntheticOperator ??= run.context.createMediaStreamDestination();
+    if (!run.syntheticOperator) {
+      run.syntheticOperator = run.context.createMediaStreamDestination();
+      run.syntheticSilence.connect(run.syntheticOperator);
+    }
     return run.syntheticOperator.stream;
   }
 
