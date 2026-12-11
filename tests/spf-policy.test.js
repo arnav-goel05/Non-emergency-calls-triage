@@ -510,6 +510,48 @@ test('door impact and adjacent present damage support one danger span', () => {
   }
 });
 
+test('the captured door impact alerts during speech despite a missing possessive', () => {
+  const impact = 'My neighbour shoulder is smashing into my front door.';
+  const damage = ' The door frame is splintering right now.';
+  const captured = fixture();
+  captured.media('speech_started');
+  const captionId = captured.fragment(' ' + impact + damage + ' I am inside with the door locked');
+  assert.equal(captured.state.handoff?.priority, 'urgent');
+  assert.deepEqual(captured.state.handoff.evidence, [
+    { eventId: captionId, start: 1, end: impact.length + damage.length + 1 },
+  ]);
+
+  for (const caption of [impact.replace('neighbour', 'neighbor'), impact.replace('neighbour', 'neighbours')]) {
+    const run = fixture();
+    run.media('speech_started');
+    const impactId = run.fragment(' ' + caption);
+    assert.equal(run.state.handoff, undefined);
+    const damageId = run.fragment(damage + ' I am inside with the door locked');
+    assert.equal(run.state.handoff?.priority, 'urgent', caption);
+    assert.deepEqual(run.state.handoff.evidence, [
+      { eventId: impactId, start: 1, end: caption.length + 1 },
+      { eventId: damageId, start: 0, end: damage.length },
+    ]);
+    assert.deepEqual(run.speech.map(({ id }) => id), ['handoff-notice']);
+  }
+
+  for (const [caption, urgency] of [
+    [impact + ' The door frame is splintering from dry rot.', undefined],
+    [impact.replace('is smashing', 'is not smashing') + damage, undefined],
+    ['The actor said, “' + impact + '”' + damage, undefined],
+    ['Maybe ' + impact + damage, 'uncertain'],
+  ]) {
+    const run = fixture();
+    run.media('speech_started');
+    run.fragment(caption);
+    assert.equal(run.state.handoff, undefined, caption);
+    run.media('speech_ended');
+    run.advance(850);
+    assert.equal(run.state.handoff, undefined, caption);
+    if (urgency) assert.equal(run.state.urgency, urgency, caption);
+  }
+});
+
 test('streamed qualifiers can resolve an incomplete clause and later corrections preserve a requested handoff', () => {
   const danger = 'My neighbour is kicking my door right now';
   const qualified = fixture();

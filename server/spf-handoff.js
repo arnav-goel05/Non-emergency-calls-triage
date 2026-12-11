@@ -17,7 +17,8 @@ const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
 const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
 const forceAgainstDoor = /\bsmashing into (?:my|our) (?:front )?door\b/i;
-const bodyImpact = /\b(?:(?:his|her|their|someone's|my neighbou?r's) shoulder|someone|somebody|he|she|they|my neighbou?r)\s+(?:is|are)\s+$/i;
+// Live captions can drop the apostrophe or the whole possessive suffix before ‘shoulder’.
+const bodyImpact = /\b(?:(?:his|her|their|someone's|my neighbou?r(?:'?s)?) shoulder|someone|somebody|he|she|they|my neighbou?r)\s+(?:is|are)\s+$/i;
 const forceEvidence = /\b(?:over and over|repeatedly|(?:the (?:door )?frame|the door) is (?:splintering|breaking|giving way))\b/i;
 const adjacentDoorDamage = /^the (?:door frame|frame|door) is (?:splintering|breaking|giving way)(?: right now)?[.!;]?$/i;
 const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
