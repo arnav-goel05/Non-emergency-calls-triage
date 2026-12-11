@@ -2276,16 +2276,20 @@ for (const followup of ['I think someone is trying to break in.', 'Someone is br
   });
 }
 
-for (const urgent of [false, true]) {
-  test(`SPF switches MRT guidance to the ${urgent ? 'urgent' : 'routine'} neighbour intake on supported evidence`, async t => {
+for (const [statement, urgent] of [
+  ['Actually, my neighbour is shouting every night.', false],
+  ['Actually, the reason I’m calling is my neighbour is shouting every night.', false],
+  ['My neighbour is kicking my door right now.', true],
+]) {
+  test(`SPF switches MRT guidance to neighbour intake on supported evidence (${statement})`, async t => {
     const call = await scenario(t);
     const [opening] = call.say('I lost my bag on the Downtown Line. No reason to think someone stole it.');
     const sbs = await call.speech();
     assert.match(sbs.text, /SBS Transit/);
     if (urgent) await call.play(sbs.id);
-    const [correction] = call.say(urgent
-      ? 'My neighbour is kicking my door right now.'
-      : 'Actually, the reason I’m calling is my neighbour is shouting every night.');
+    call.say('Actually, I saw my neighbour on the train.');
+    assert.equal((await call.state()).intent, 'MRT lost property');
+    const [correction] = call.say(statement);
     const state = await call.state();
     assert.equal(state.intent, 'Neighbour complaint');
     assert.equal(state.nextSteps.length, 0);
@@ -2298,6 +2302,52 @@ for (const urgent of [false, true]) {
     assert.equal((await call.caller('/media', { attempt: call.attempt, kind: 'playback', id: sbs.id, state: 'completed' })).status, 409);
   });
 }
+
+test('SPF replaces an unrelated MRT intent on immediate danger without identifying a neighbour', async t => {
+  const call = await scenario(t);
+  const [opening] = call.say('I lost my bag on the Downtown Line. No reason to think someone stole it.');
+  const sbs = await call.speech();
+  assert.match(sbs.text, /SBS Transit/);
+  const danger = call.fragment('Someone is kicking my door right now and threatening to hurt me.');
+  const state = await call.state();
+  assert.equal(state.intent, 'Safety incident');
+  assert.equal(state.handoff.priority, 'urgent');
+  assert.equal(state.nextSteps.length, 0);
+  assert.deepEqual(state.handoff.evidenceIds, [danger.event_id]);
+  assert.equal((await call.speech()).id, 'handoff-notice');
+  assert.ok(state.transcript.some(({ eventId }) => eventId === opening.event_id));
+});
+
+test('SPF resumes a still-needed unheard scam question after a completed safety check', async t => {
+  for (const [initial, answer, expected] of [
+    ['unheard', 'No, I am safe.', 'scam-check-transfer:fallback'],
+    ['unheard', 'No, I am safe. I did not transfer any money.', 'scam-check-account'],
+    ['delivered', 'No, I am safe.', undefined],
+  ]) {
+    const call = await scenario(t);
+    call.say('I think this is a scam.');
+    const question = await call.speech();
+    assert.equal(question.id, 'scam-check-transfer');
+    if (initial === 'delivered') await call.play(question.id);
+    call.say('I think someone is trying to break in.');
+    assert.equal((await call.speech()).id, 'handoff-safety-question');
+    await call.play('handoff-safety-question');
+    call.say(answer);
+    const state = await call.state();
+    assert.equal(state.handoff, null);
+    assert.equal(state.intent, 'Suspected scam');
+    assert.equal(state.urgency, 'Routine');
+    const next = await call.speech();
+    assert.equal(next?.id, expected);
+    if (expected === 'scam-check-transfer:fallback') {
+      assert.equal(next.text, question.text);
+      assert.equal((await call.caller('/media', { attempt: call.attempt, kind: 'playback', id: question.id, state: 'started' })).status, 409);
+      await call.playback(next.id, 'stalled');
+      call.say('I am still concerned about the scam.');
+      assert.equal(await call.speech(), undefined);
+    }
+  }
+});
 
 for (const { opening, answer, id, text } of [
   { opening: 'I think this is a scam.', answer: 'I did not transfer any money.', id: 'scam-check-transfer', text: 'Did you transfer any money?' },

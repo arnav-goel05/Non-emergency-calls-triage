@@ -52,6 +52,8 @@ The current GPT-Live prompt leaves approved questions and guidance to the server
 
 **Identify.** A historical or recurring noise complaint opens a routine intake. An ongoing forced-entry attempt or direct immediate threat moves it to urgent on the supporting caller statement. Today Atlas has a general neighbour question and one safety question for plausible but ambiguous danger. If it remains plausible after that check, it escalates. The code also checks new caller fragments so an urgent turn can preempt routine speech. [Scenario](../public/spf-scenarios.js#L25) · [Neighbour prompt and priority check](../server/spf-policy.js#L17) · [Safety policy](../server/spf-handoff.js#L238)
 
+The provider sends live caption deltas with no finality flag. Atlas checks the available context as it arrives and starts handoff on a complete, explicit danger clause. When a later caption retracts a clause that started a handoff, both the original cue and the correction remain in the transcript for the operator to review.
+
 **Capture and ask.** For a routine complaint, keep what happened, timing or recurrence, and where it occurred if volunteered. Once urgent, prioritize **Incident location** and **Current danger**, including address or landmark, what is happening now, whether anyone is injured or at risk, and the caller’s stated safety. Keep observation and inference distinct. Clarify present danger once if ambiguous. On clear danger, surface critical missing details for the operator and begin handoff immediately.
 
 **Next steps**
