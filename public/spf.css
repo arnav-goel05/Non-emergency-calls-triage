@@ -1,4 +1,3 @@
-body.spf:has(.operator:not([hidden])) { background: #f0f5fe; }
 .spf {
   --dashboard-heading-size: clamp(1.25rem, 1.1rem + .35vw, 1.375rem);
   --dashboard-copy-size: clamp(.9375rem, .875rem + .2vw, 1.0625rem);
