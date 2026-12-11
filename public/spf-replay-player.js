@@ -38,9 +38,10 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     ctx.clearRect(0, 0, width, height);
     const style = getComputedStyle(waveform);
     const accent = style.getPropertyValue('--replay-accent').trim();
+    const inset = Number.parseFloat(style.getPropertyValue('--replay-seek-inset'));
     const seconds = duration();
     const progress = seconds > 0 ? Math.min(1, audio.currentTime / seconds) : 0;
-    const x = 3 + progress * (width - 6);
+    const x = inset + progress * (width - 2 * inset);
     const spacing = width / summary.waveform.length;
     const midline = height * 0.54;
     ctx.lineCap = 'round';
@@ -63,7 +64,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     ctx.stroke();
     ctx.fillStyle = accent;
     ctx.beginPath();
-    ctx.arc(x, markerTop, Math.min(5.5, height * 0.13), 0, Math.PI * 2);
+    ctx.arc(x, markerTop, Math.min(inset, height * 0.13), 0, Math.PI * 2);
     ctx.fill();
   }
 
