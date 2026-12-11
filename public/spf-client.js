@@ -22,8 +22,8 @@ const credentialPattern = /^([a-f0-9]{24})\.([a-f0-9]{64})$/;
 let credentials;
 let currentView = sharedCaller ? 'caller' : 'operator';
 let eventStream;
+let eventStreamRole;
 let localCallerStream;
-let scenarioOperatorStream;
 let scenarioRunner;
 let scenarioHandoff;
 const handoffSignals = new Map();
@@ -31,6 +31,7 @@ let scenarioStatus;
 let snapshot;
 let roleRevision = 0;
 let retainedDashboard;
+let retainedCaller;
 let localStatus = '';
 let sessionChanging = false;
 let operatorAnswering = false;
@@ -95,19 +96,21 @@ function requestAs(role, route, body, { keepalive = false, signal } = {}, sessio
 export function subscribe(eventName, callback) {
   if (!listeners.has(eventName)) {
     listeners.set(eventName, new Set());
-    if (eventStream) attachListener(eventStream, eventName);
+    if (eventStream) attachListener(eventStream, eventStreamRole, eventName);
   }
   listeners.get(eventName).add(callback);
   return () => listeners.get(eventName)?.delete(callback);
 }
 
-function attachListener(source, eventName) {
+function attachListener(source, role, eventName) {
   source.addEventListener(eventName, ({ data }) => {
     if (source !== eventStream) return;
     const payload = JSON.parse(data);
-    if (eventName === handoffSignalEvent) handoffSignals.get(currentView)?.(payload);
-    if (currentView === 'operator') scenarioRunner?.observeEvent(eventName, payload);
-    for (const callback of listeners.get(eventName) ?? []) callback(payload);
+    if (eventName === handoffSignalEvent) handoffSignals.get(role)?.(payload);
+    if (role === 'operator') scenarioRunner?.observeEvent(eventName, payload);
+    if (role === currentView) {
+      for (const callback of listeners.get(eventName) ?? []) callback(payload);
+    }
   });
 }
 
@@ -378,7 +381,8 @@ export function highlightFragments(anchors) {
 }
 
 function handoffLocksView() {
-  return operatorAnswering || snapshot?.state === 'active' && ['connecting', 'connected'].includes(snapshot?.handoff?.status);
+  const call = scenarioRunner ? retainedDashboard : snapshot;
+  return operatorAnswering || call?.state === 'active' && ['connecting', 'connected'].includes(call?.handoff?.status);
 }
 
 function render() {
@@ -404,23 +408,31 @@ function render() {
   renderTimer();
 }
 
-function applySnapshot(data) {
+function renderSnapshot(data) {
   snapshot = data;
-  scenarioHandoff?.update(currentView, data);
   clock.observe(data.serverTime);
   if (currentView === 'operator') {
-    retainedDashboard = data;
-    scenarioRunner?.observeSnapshot(data);
     renderOverview(data);
     renderDetails(data);
     transcript.render(data);
     replay.render(data);
-  } else {
-    callerVoice.update(data);
-    if (data.state === 'review') localStatus = '';
+  } else if (data.state === 'review') {
+    localStatus = '';
   }
   render();
   document.dispatchEvent(new CustomEvent('spf-snapshot', { detail: data }));
+}
+
+function receiveSnapshot(role, data) {
+  scenarioHandoff?.update(role, data);
+  if (role === 'operator') {
+    retainedDashboard = data;
+    scenarioRunner?.observeSnapshot(data);
+  } else {
+    retainedCaller = data;
+    callerVoice.update(data);
+  }
+  if (role === currentView) renderSnapshot(data);
 }
 
 function clearSession() {
@@ -430,15 +442,15 @@ function clearSession() {
   scenarioRunner?.cancel();
   scenarioRunner = undefined;
   scenarioStatus = undefined;
-  scenarioOperatorStream?.close();
-  scenarioOperatorStream = undefined;
   roleRevision += 1;
   eventStream?.close();
   eventStream = undefined;
+  eventStreamRole = undefined;
   localCallerStream?.close();
   localCallerStream = undefined;
   snapshot = undefined;
   retainedDashboard = undefined;
+  retainedCaller = undefined;
   replay?.reset();
   transcript?.reset();
   map?.reset();
@@ -456,52 +468,38 @@ function clearSession() {
   render();
 }
 
+function receiveReset() {
+  const inCaller = currentView === 'caller';
+  clearSession();
+  if (inCaller) errorText('The dashboard reset this demo session.');
+}
+
 async function openSession(initial = null) {
   const revision = ++roleRevision;
   eventStream?.close();
-  const secret = currentView === 'operator' ? credentials.operatorToken : credentials.callerToken;
+  eventStream = undefined;
+  const role = currentView;
+  const secret = role === 'operator' ? credentials.operatorToken : credentials.callerToken;
   const url = sessionUrl();
   const headers = { Authorization: 'Bearer ' + secret };
   const state = initial ?? await json(url, { headers });
   if (roleRevision !== revision) return;
-  applySnapshot(state);
+  receiveSnapshot(role, state);
   const events = new EventSource(url + '/events?token=' + encodeURIComponent(secret));
   eventStream = events;
-  for (const eventName of listeners.keys()) attachListener(events, eventName);
+  eventStreamRole = role;
+  for (const eventName of listeners.keys()) attachListener(events, role, eventName);
   events.addEventListener('snapshot', ({ data }) => {
-    if (eventStream !== events) return;
-    applySnapshot(JSON.parse(data));
+    if (eventStream === events) receiveSnapshot(role, JSON.parse(data));
   });
   events.addEventListener('reset', () => {
-    if (eventStream !== events) return;
-    const inCaller = currentView === 'caller';
-    clearSession();
-    if (inCaller) errorText('The dashboard reset this demo session.');
+    if (eventStream === events) receiveReset();
   });
   events.addEventListener('error', () => {
     if (eventStream !== events || events.readyState !== EventSource.CLOSED) return;
     clearSession();
     errorText('This demo session has expired.');
   });
-}
-
-function watchScenarioOperator() {
-  const events = new EventSource(sessionUrl('events') + '?token=' + encodeURIComponent(credentials.operatorToken));
-  scenarioOperatorStream = events;
-  events.addEventListener('snapshot', ({ data }) => {
-    if (scenarioOperatorStream !== events) return;
-    retainedDashboard = JSON.parse(data);
-    scenarioHandoff?.update('operator', retainedDashboard);
-    scenarioRunner?.observeSnapshot(retainedDashboard);
-  });
-  for (const eventName of listeners.keys()) {
-    events.addEventListener(eventName, ({ data }) => {
-      if (scenarioOperatorStream !== events) return;
-      const payload = JSON.parse(data);
-      if (eventName === handoffSignalEvent) handoffSignals.get('operator')?.(payload);
-      scenarioRunner?.observeEvent(eventName, payload);
-    });
-  }
 }
 
 function watchLocalCaller() {
@@ -512,16 +510,14 @@ function watchLocalCaller() {
   });
   events.addEventListener('snapshot', ({ data }) => {
     if (localCallerStream !== events) return;
-    const caller = JSON.parse(data);
-    callerVoice.update(caller);
-    scenarioHandoff?.update('caller', caller);
-    if (!callerVoice.active()) {
+    receiveSnapshot('caller', JSON.parse(data));
+    if (!scenarioRunner && !callerVoice.active()) {
       events.close();
       localCallerStream = undefined;
     }
   });
   events.addEventListener('reset', () => {
-    if (localCallerStream === events) clearSession();
+    if (localCallerStream === events) receiveReset();
   });
 }
 
@@ -531,20 +527,24 @@ async function setView(view) {
   currentView = view;
   if (view === 'caller') {
     replay?.reset();
-    if (retainedDashboard?.replay) {
+    if (!scenarioRunner && retainedDashboard?.replay) {
       retainedDashboard = { ...retainedDashboard, replay: undefined };
     }
   }
-  localCallerStream?.close();
-  localCallerStream = undefined;
-  scenarioOperatorStream?.close();
-  scenarioOperatorStream = undefined;
-  if (view === 'operator' && callerVoice.active()) watchLocalCaller();
-  if (view === 'caller' && scenarioRunner) watchScenarioOperator();
   snapshot = undefined;
   localStatus = '';
   errorText('');
   document.dispatchEvent(new CustomEvent('spf-view', { detail: view }));
+  if (scenarioRunner) {
+    // Both role streams stay open so switching views cannot drop a handoff offer or answer.
+    const retained = view === 'operator' ? retainedDashboard : retainedCaller;
+    if (retained) renderSnapshot(retained);
+    else render();
+    return;
+  }
+  localCallerStream?.close();
+  localCallerStream = undefined;
+  if (view === 'operator' && callerVoice.active()) watchLocalCaller();
   try {
     await openSession(view === 'operator' ? retainedDashboard : null);
   } catch (error) {
@@ -634,11 +634,10 @@ async function launchScenario(scenario) {
       scenarioRunner = runner;
       scenarioStatus = { id: scenario.id, status: 'playing' };
       runner.observeSnapshot(retainedDashboard);
+      watchLocalCaller();
       void unlocked.then(() => {
         if (scenarioRunner !== runner) return audioContext.close();
-        const starting = runner.start(audioContext);
-        if (callerVoice.active()) watchLocalCaller();
-        return starting.finally(() => {
+        return runner.start(audioContext).finally(() => {
           if (!callerVoice.active() && audioContext.state !== 'closed') void audioContext.close().catch(() => {});
         });
       }).catch(error => {

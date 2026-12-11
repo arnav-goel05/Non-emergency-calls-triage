@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { scenarioScripts } from '../public/spf-scenario-scripts.js';
 
 const id = 'a'.repeat(24);
 const credentials = { id, operatorToken: 'b'.repeat(64), callerToken: 'c'.repeat(64) };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function browserFixture(t, { saved = null } = {}) {
+function browserFixture(t, { saved = null, media } = {}) {
   class Element extends EventTarget {
     children = [];
     dataset = {};
@@ -14,6 +15,7 @@ function browserFixture(t, { saved = null } = {}) {
     replaceChildren(...nodes) { this.children = nodes; }
     after() {}
     close() {}
+    pause() {}
     setAttribute(name, value) { this.attributes.set(name, value); }
     click() { this.dispatchEvent(new Event('click')); }
   }
@@ -27,28 +29,36 @@ function browserFixture(t, { saved = null } = {}) {
   });
   class Stream extends EventTarget {
     static opened = [];
-    listeners = [];
-    constructor() {
+    constructor(url) {
       super();
+      this.role = url.endsWith(credentials.operatorToken) ? 'operator' : 'caller';
       Stream.opened.push(this);
     }
     static get current() { return Stream.opened.at(-1); }
-    addEventListener(type, callback) {
-      this.listeners.push(type);
-      super.addEventListener(type, callback);
+    close() { this.closed = true; }
+    emit(type, payload) {
+      if (!this.closed) this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(payload) }));
     }
-    close() {}
+    static broadcast(role, type, payload) {
+      for (const stream of Stream.opened) {
+        if (stream.role === role) stream.emit(type, payload);
+      }
+    }
   }
   const browser = new EventTarget();
   const bindings = {
     document,
     window: browser,
     location: { pathname: '/spf' },
-    sessionStorage: { getItem: () => JSON.stringify(saved), setItem() {} },
-    AudioContext: class { resume() { return new Promise(() => {}); } },
+    sessionStorage: { getItem: () => JSON.stringify(saved), setItem() {}, removeItem() {} },
+    AudioContext: class {
+      async resume() {}
+      async close() {}
+    },
     addEventListener: browser.addEventListener.bind(browser),
     EventSource: Stream,
     ResizeObserver: class { observe() {} },
+    ...media,
   };
   for (const [name, value] of Object.entries(bindings)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -131,30 +141,133 @@ test('built-in view controls preserve live handoff audio and allow switching bef
   await flush();
 });
 
-test('scripted handoff listens for SDP on both dashboard views with the manual answer control disabled', async t => {
-  const { document, Stream } = browserFixture(t);
-  const scenario = { id: 'neighbour-turns-urgent', status: 'playing' };
-  const snapshot = { id, state: 'active', scenario, handoff: { transferId: 'demo-scripted-transfer', status: 'waiting' } };
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (options?.method === 'POST') {
-      assert.equal(url, '/api/spf/sessions');
-      return { ok: true, json: async () => ({ ...credentials, snapshot }) };
+for (const view of ['caller', 'operator']) {
+  test(`switching to the ${view} view keeps both automatic handoff peers subscribed`, async t => {
+    const scenario = { id: 'neighbour-turns-urgent', status: 'playing' };
+    const transferId = 'demo-scripted-transfer';
+    let handoff = { transferId, priority: 'urgent', status: 'waiting' };
+    const snapshot = role => ({
+      id, state: 'active', scenario, handoff,
+      ...(role === 'operator' ? { intent: 'Operator-only details' } : { muted: true }),
+    });
+    const receivedDescriptions = [];
+    const notice = Promise.withResolvers();
+    // Control notice completion without depending on the audio device or provider.
+    const script = scenarioScripts[scenario.id];
+    const originalSteps = script.steps;
+    script.steps = [{
+      until: ({ snapshot }) => snapshot?.handoff.status === 'waiting',
+      run: async ({ answer }) => {
+        await notice.promise;
+        await answer();
+      },
+    }, {
+      expect: 'connected audio',
+      until: ({ snapshot }) => snapshot?.handoff.status === 'connected',
+    }];
+    t.after(() => { script.steps = originalSteps; notice.resolve(); });
+
+    class Track extends EventTarget {
+      readyState = 'live';
+      clone() { return new Track(); }
+      stop() {}
     }
-    return { ok: true, json: async () => snapshot };
+    class MediaStream {
+      tracks = [new Track()];
+      addTrack(track) { this.tracks.push(track); }
+      getAudioTracks() { return this.tracks; }
+      getTracks() { return this.tracks; }
+    }
+    class Peer extends EventTarget {
+      iceGatheringState = 'complete';
+      addTrack() {}
+      async createOffer() { return { type: 'offer', sdp: 'v=0 offer' }; }
+      async createAnswer() { return { type: 'answer', sdp: 'v=0 answer' }; }
+      async setLocalDescription(description) { this.localDescription = description; }
+      async setRemoteDescription(description) {
+        this.remoteDescription = description;
+        receivedDescriptions.push(description.type);
+      }
+      close() {}
+    }
+    const { document, Stream } = browserFixture(t, { media: { RTCPeerConnection: Peer, MediaStream } });
+    const response = body => ({ ok: true, json: async () => body });
+    const signals = [];
+    const callerGet = Promise.withResolvers();
+    let holdCallerGet = false;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (url === '/api/spf/sessions') return response({ ...credentials, snapshot: snapshot('operator') });
+      const role = options?.headers.Authorization.endsWith(credentials.operatorToken) ? 'operator' : 'caller';
+      if (url.endsWith('/basemap')) return response({});
+      if (url.endsWith('/handoff/answer')) {
+        assert.equal(role, 'operator');
+        assert.deepEqual(JSON.parse(options.body), { transferId, simulated: true });
+        handoff = { ...handoff, status: 'connecting' };
+        for (const role of ['operator', 'caller']) Stream.broadcast(role, 'snapshot', snapshot(role));
+        return response({});
+      }
+      if (url.endsWith('/handoff/signal')) {
+        const signal = JSON.parse(options.body);
+        signals.push([role, signal.description.type]);
+        Stream.broadcast(role === 'operator' ? 'caller' : 'operator', 'spf-handoff-signal', signal);
+        return response({});
+      }
+      if (url.endsWith('/reset')) {
+        assert.equal(role, 'operator');
+        Stream.broadcast('caller', 'reset');
+        Stream.broadcast('operator', 'reset');
+        return response({});
+      }
+      assert.equal(role, 'caller');
+      if (holdCallerGet) return callerGet.promise;
+      return response(snapshot(role));
+    });
+    const { getRole, callerVoice } = await import(`../public/spf-client.js?scripted-handoff-${view}`);
+    const option = document.getElementById('scenario-options').children.find(button => button.dataset.scenarioId === scenario.id);
+    t.mock.method(callerVoice, 'start', async () => true);
+    t.mock.method(callerVoice, 'active', () => true);
+    t.mock.method(callerVoice, 'microphone', () => new MediaStream());
+    t.mock.method(callerVoice, 'scenarioOperatorMicrophone', () => new MediaStream());
+    let presented;
+    document.addEventListener('spf-snapshot', ({ detail }) => { presented = detail; });
+    try {
+      option.click();
+      await flush();
+      const roles = ['operator', 'caller'];
+      const initialStreams = [...Stream.opened];
+      for (const role of roles) Stream.broadcast(role, 'snapshot', snapshot(role));
+      assert.equal(document.getElementById('handoff-actions').children.length, 0);
+
+      if (view === 'operator') {
+        document.getElementById('caller-view').click();
+        await flush();
+        assert.equal(getRole(), 'caller');
+      }
+      holdCallerGet = true;
+      document.getElementById(view + '-view').click();
+      notice.resolve();
+      await flush();
+
+      assert.deepEqual(signals, [['operator', 'offer'], ['caller', 'answer']]);
+      assert.deepEqual(receivedDescriptions, ['offer', 'answer']);
+      assert.equal(getRole(), view);
+      assert.equal(Stream.opened.length, initialStreams.length);
+      assert.deepEqual(initialStreams.map(stream => stream.role), roles);
+      assert.ok(initialStreams.every(stream => !stream.closed));
+      assert.equal(document.getElementById('operator').hidden, view !== 'operator');
+      assert.equal(document.getElementById('caller').hidden, view !== 'caller');
+      assert.deepEqual(presented, snapshot(view));
+      document.getElementById(view === 'operator' ? 'caller-view' : 'operator-view').click();
+      assert.equal(getRole(), view, 'the connecting handoff still locks the view');
+    } finally {
+      document.getElementById('scenario-reset').click();
+      callerGet.resolve(response(snapshot('caller')));
+      await flush();
+    }
+    assert.ok(Stream.opened.every(stream => stream.closed));
+    assert.equal(document.getElementById('views').hidden, true);
+    if (view === 'caller') {
+      assert.equal(document.getElementById('error').textContent, 'The dashboard reset this demo session.');
+    }
   });
-
-  await import('../public/spf-client.js?scripted-handoff');
-  const option = document.getElementById('scenario-options').children.find(button => button.dataset.scenarioId === scenario.id);
-  option.click();
-  await flush();
-  assert.equal(document.getElementById('handoff-actions').children.length, 0);
-
-  const signalListeners = stream => stream.listeners.filter(name => name === 'spf-handoff-signal').length;
-  assert.equal(signalListeners(Stream.current), 1, 'operator dashboard receives the SDP answer');
-
-  document.getElementById('caller-view').click();
-  await flush();
-  assert.equal(Stream.opened.length, 3);
-  assert.equal(signalListeners(Stream.opened[1]), 1, 'secondary operator stream receives the SDP answer');
-  assert.equal(signalListeners(Stream.opened[2]), 1, 'caller view receives the SDP offer');
-});
+}
