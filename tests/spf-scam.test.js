@@ -126,6 +126,48 @@ test('draft readback includes an independent transfer and a safe compromise cate
   }
 });
 
+test('a cross-clause credential is absent from transfer fields, bank speech and draft readback', () => {
+  const { ledger, scam, receive } = scenario();
+  receive('I transferred S$480 through PayNow ten minutes ago and S$987654 is the code. It was my OTP.', 100);
+  const bank = scam.decision();
+  assert.equal(bank.id, 'scam-bank-first');
+  assert.ok(scam.playback({ id: bank.id, state: 'started', offsetMs: 150 }));
+  assert.ok(scam.playback({ id: bank.id, state: 'completed', offsetMs: 200 }));
+  receive('Can you help me prepare a police report summary?', 300);
+  const review = scam.decision();
+  assert.equal(ledger.get(SCAM_FIELDS.transferAmount)?.value, 's$480');
+  assert.match(review.text, /money transfer of S\$480 ten minutes ago via PayNow/);
+  assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, bank, review, scam.snapshot()]), /987654/);
+});
+
+test('a monetary-looking disclosure cannot supply details missing from a transfer', () => {
+  const { ledger, scam, receive } = scenario();
+  receive('I transferred money and S$987654 is the code. It was my OTP.', 100);
+  assert.equal(ledger.get(SCAM_FIELDS.transferStatus)?.value, 'transferred');
+  assert.equal(ledger.get(SCAM_FIELDS.transferAmount), null);
+  assert.doesNotMatch(JSON.stringify(scam.decision()), /987654/);
+});
+
+test('an unqualified reference after a transfer does not establish its amount', () => {
+  const { ledger, receive } = scenario();
+  receive('I transferred some money today and it was S$987654.', 100);
+  assert.equal(ledger.get(SCAM_FIELDS.transferStatus)?.value, 'transferred');
+  assert.equal(ledger.get(SCAM_FIELDS.transferAmount), null);
+  assert.doesNotMatch(JSON.stringify(ledger.snapshot().fields), /987654/);
+});
+
+test('grounded coordinated transfers and an explicit amount correction remain supported', () => {
+  for (const secondTransfer of ['I paid S$240 via PayNow today', 'then paid S$240 via PayNow today']) {
+    const { ledger, receive } = scenario();
+    receive('I transferred S$480 through PayPal yesterday and ' + secondTransfer + '.', 100);
+    assert.equal(ledger.get(SCAM_FIELDS.transferAmount)?.value, 's$240');
+    assert.equal(ledger.get(SCAM_FIELDS.transferTiming)?.value, 'today');
+    assert.equal(ledger.get(SCAM_FIELDS.transferMethod)?.value, 'paynow');
+    receive('Correction, it was S$250.', 200);
+    assert.equal(ledger.get(SCAM_FIELDS.transferAmount)?.value, 's$250');
+  }
+});
+
 test('asking about or mentioning a credential does not establish a transfer or a compromise', () => {
   for (const text of [
     'Should I read my OTP aloud, 123456?',
@@ -154,7 +196,11 @@ test('the word and in a spoken transfer amount does not end the transfer clause'
 });
 
 test('credential text cannot fill a draft question that asks for a transfer amount', () => {
-  for (const answer of ['S$987654. That is my one-time password.', 'S$987654. I read my PIN aloud.']) {
+  for (const answer of [
+    'S$987654. That is my one-time password.',
+    'S$987654. I read my PIN aloud.',
+    'S$987654 is the code.',
+  ]) {
     const { ledger, scam, receive } = scenario();
     receive('I transferred money five minutes ago.', 100);
     assert.ok(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 200 }));

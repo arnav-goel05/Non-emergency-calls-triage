@@ -387,6 +387,24 @@ test('keeps transfer facts and evidence separate from adjacent credentials', () 
   }
 });
 
+test('a credential identified in a later clause stays out of bank guidance and report readback', () => {
+  const run = fixture();
+  run.fragment('I was scammed. I transferred S$480 through PayNow ten minutes ago and S$987654 is the code. It was my OTP.');
+  run.advance(850);
+  const bank = run.speech.at(-1);
+  assert.equal(bank.id, 'scam-bank-first');
+  run.playback(bank.id, 'started');
+  run.playback(bank.id, 'completed');
+  run.fragment('Can you help me prepare a police report summary?');
+  run.advance(1_700);
+  const readback = run.speech.at(-1);
+  assert.match(readback.id, /^scam-report-review-/);
+  assert.match(readback.text, /money transfer of S\$480 ten minutes ago via PayNow/);
+  const rows = scamRows(run.state);
+  assert.equal(rows.find(({ label }) => label === 'Transfer amount').value, 'S$480');
+  assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, bank, readback]), /987654/);
+});
+
 test('only a complete new answer to the audibly finished scam question establishes a transfer', () => {
   const run = fixture();
   run.fragment('Is this a scam?');
