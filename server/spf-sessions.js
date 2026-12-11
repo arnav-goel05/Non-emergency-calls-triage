@@ -1,5 +1,6 @@
 import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { SPF_SCENARIOS } from '../public/spf-scenarios.js';
 
 const makeToken = (bytes) => randomBytes(bytes).toString('hex');
 const publicFieldNames = ['intent', 'urgency', 'details', 'nextSteps', 'outcome', 'handoff', 'conversationStatus'];
@@ -27,6 +28,8 @@ const playbackReasons = new Set([
   'startup_timeout', 'sideband_lost', 'provider_closed', 'provider_failed', 'playback_timeout',
   'stale_revision', 'duplicate', 'no_response', 'no_assistance_requested',
 ]);
+const scenarioIds = new Set(SPF_SCENARIOS.map(({ id }) => id));
+const scenarioStatuses = new Set(['playing', 'paused', 'waiting', 'completed', 'failed']);
 const maxFragments = 6000;
 const maxCallMs = 20 * 60_000;
 
@@ -60,7 +63,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
   const replayMemoryLimit = 128 * 1024 * 1024;
   let replayBytes = 0;
 
-  function create() {
+  function create({ scenarioId } = {}) {
+    if (scenarioId !== undefined && !scenarioIds.has(scenarioId)) fail(400, 'Unknown scenario.');
     if (sessions.size >= 100) fail(503, 'Reset an existing demo before creating another session.');
     const id = makeToken(12);
     const callerToken = makeToken(32);
@@ -74,6 +78,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     const dashboard = {
       intent: null, urgency: null, details: [], nextSteps: [], outcome: null, handoff: null, conversationStatus: null,
     };
+    let scenario = scenarioId === undefined ? undefined
+      : { id: scenarioId, paused: false, status: 'playing', checkpoint: null };
     let state = 'ready';
     let reason = null;
     let startedAt = null;
@@ -132,6 +138,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function snapshot(role = 'operator') {
       const base = {
         id, state, reason, startedAt, endedAt, muted, serverTime: now(), providerState,
+        ...(scenario && { scenario }),
       };
       if (role === 'operator') {
         return { ...base, ...dashboard, transcript: transcript(), replay: replay?.summary };
@@ -172,6 +179,24 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function publish() {
       sse.broadcast(id, 'snapshot', snapshot);
+    }
+
+    function setScenarioPlayback({ paused, status, checkpoint = scenario?.checkpoint }) {
+      if (!scenario || state === 'reset') fail(409, 'This scenario run is no longer available.');
+      if (typeof paused !== 'boolean') fail(400, 'Invalid scenario pause state.');
+      const pauseChanged = scenario.paused !== paused;
+      status ??= pauseChanged ? (paused ? 'paused' : 'playing') : scenario.status;
+      if (!scenarioStatuses.has(status)) fail(400, 'Invalid scenario status.');
+      if (checkpoint !== null && (typeof checkpoint !== 'string' || checkpoint.length > 160 ||
+          !checkpoint.trim() || /[\u0000-\u001f\u007f]/.test(checkpoint))) {
+        fail(400, 'Invalid scenario checkpoint.');
+      }
+      if (pauseChanged || scenario.status !== status || scenario.checkpoint !== checkpoint) {
+        scenario = { ...scenario, paused, status, checkpoint };
+        if (pauseChanged) notify({ type: 'scenario-playback', paused });
+        publish();
+      }
+      return { ok: true, scenario };
     }
 
     function update(fields) {
@@ -805,7 +830,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     };
     policy = createPolicy(scoped);
     sessions.set(id, {
-      id, callerToken, operatorToken, snapshot, offer, media, finish, reset, assertAttempt,
+      id, callerToken, operatorToken, snapshot, offer, media, finish, reset, assertAttempt, setScenarioPlayback,
       replayAudio: () => replay?.wav, uploadReplay, prepareSpeech,
       customRequest: (request) => policy?.onRequest?.(request),
     });

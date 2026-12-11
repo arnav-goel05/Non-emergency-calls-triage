@@ -99,6 +99,7 @@ export function createSpfPolicy(call, {
   const ledger = createEvidenceLedger();
   const locations = createSpfLocationProjection({ resolve: resolveLocation, onChange: () => project() });
   const handoff = createSpfHandoff(call, {
+    now: clock.now,
     ...handoffSettings,
     urgentIntent: safetyIntent,
     onUrgent() {
@@ -552,6 +553,11 @@ export function createSpfPolicy(call, {
   }
 
   function onEvent(event) {
+    if (event.type === 'scenario-playback') {
+      recovery.setPlaybackPaused(event.paused);
+      handoff.setPlaybackPaused(event.paused);
+      return;
+    }
     if (event.type !== 'fragment') handoff.onEvent(event);
     if (event.type !== 'fragment') recovery.onEvent(event);
     if (event.type === 'call') {

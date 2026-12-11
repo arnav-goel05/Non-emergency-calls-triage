@@ -69,7 +69,7 @@ async function snapshots(url, token) {
 const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
 async function scenario(t, {
-  providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation,
+  providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation, scenarioId,
 } = {}) {
   const clock = fixtureClock();
   const commands = [];
@@ -104,7 +104,7 @@ async function scenario(t, {
   });
   t.after(() => app.close());
   const { url } = await app.listen(0);
-  const { data: session } = await request(url + '/api/spf/sessions', null, {});
+  const { data: session } = await request(url + '/api/spf/sessions', null, { scenarioId });
   const base = url + '/api/spf/sessions/' + session.id;
   const caller = (route = '', body) => request(base + route, session.callerToken, body);
   const operator = (route = '', body) => request(base + route, session.operatorToken, body);
@@ -1517,6 +1517,130 @@ test('SPF silence waits from playback, distinguishes mute, and gives an urgent f
   assert.equal(missed.handoff.connectedOffsetMs, undefined);
   assert.equal(missed.state, 'review');
   assert.ok(missed.transcript.some(fragment => fragment.eventId === fallback.id));
+});
+
+test('SPF scenario controls preserve both silence deadlines and let the playing check finish', async t => {
+  const call = await scenario(t, { scenarioId: 'silent-call' });
+  const route = '/scenario/playback';
+  const operatorEvents = await call.operatorEvents();
+  const callerEvents = await call.callerEvents();
+  t.after(() => Promise.all([operatorEvents.close(), callerEvents.close()]));
+  assert.deepEqual((await call.state()).scenario, { id: 'silent-call', paused: false, status: 'playing', checkpoint: null });
+  assert.equal((await call.caller(route, { paused: true })).status, 403);
+  assert.equal((await call.operator(route, { paused: 'true' })).status, 400);
+  assert.equal((await call.operator(route, { paused: true, checkpoint: 'a'.repeat(161) })).status, 400);
+  assert.equal((await request(call.url + '/api/spf/sessions', null, { scenarioId: 'unknown' })).status, 400);
+
+  call.clock.tick(2500);
+  const hold = { paused: true, status: 'waiting', checkpoint: 'Presence check' };
+  const first = await call.operator(route, hold);
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.data, { ok: true, scenario: { id: 'silent-call', ...hold } });
+  for (const events of [operatorEvents, callerEvents]) {
+    const snapshot = await events.until(snapshot => snapshot.scenario?.paused);
+    assert.deepEqual(snapshot.scenario, first.data.scenario);
+  }
+  call.clock.tick(60_000);
+  assert.equal(await call.speech(), undefined);
+  assert.deepEqual((await call.operator(route, hold)).data, first.data);
+  assert.equal((await call.operator(route, { paused: false, checkpoint: null })).status, 200);
+  call.clock.tick(5499);
+  assert.equal(await call.speech(), undefined);
+  call.clock.tick(1);
+
+  const check = await call.speech();
+  assert.equal(check.id, 'recovery-silence-check');
+  await call.playback(check.id, 'started');
+  assert.equal((await call.operator(route, { paused: true })).status, 200);
+  await call.playback(check.id, 'completed');
+  call.clock.tick(60_000);
+  assert.equal((await call.state()).conversationStatus, 'presence-check-played');
+  assert.equal((await call.operator(route, { paused: false })).status, 200);
+  call.clock.tick(500);
+  assert.equal((await call.operator(route, { paused: true })).status, 200);
+  call.clock.tick(60_000);
+  assert.equal((await call.state()).state, 'active');
+  assert.equal((await call.operator(route, { paused: false })).status, 200);
+  call.clock.tick(9499);
+  assert.equal((await call.state()).state, 'active');
+  call.clock.tick(1);
+
+  const ended = await operatorEvents.until(snapshot => snapshot.state === 'review');
+  assert.equal(ended.reason, 'no_response');
+  assert.deepEqual(ended.transcript.map(fragment => fragment.eventId), ['demo-disclosure', check.id]);
+  assert.equal((await call.operator(route, { paused: false, status: 'completed' })).status, 200);
+  assert.equal((await callerEvents.until(snapshot => snapshot.scenario.status === 'completed')).state, 'review');
+});
+
+test('SPF captures genuine caller evidence during a scenario pause and rejects an old run after reset', async t => {
+  const call = await scenario(t, { scenarioId: 'silent-call' });
+  const route = '/scenario/playback';
+  call.clock.tick(7999);
+  assert.equal((await call.operator(route, { paused: true })).status, 200);
+  const [evidence] = call.say('I lost my bag on a train.');
+  assert.ok((await call.state()).transcript.some(fragment => fragment.eventId === evidence.event_id));
+  call.clock.tick(8000);
+  assert.equal((await call.operator(route, { paused: false })).status, 200);
+  call.clock.tick(20_000);
+  assert.equal((await call.state()).outcome?.code, undefined);
+  assert.ok(!(await call.state()).transcript.some(fragment => fragment.eventId === 'recovery-silence-check'));
+
+  assert.equal((await call.operator(route, { paused: true })).status, 200);
+  assert.equal((await call.operator('/reset', {})).status, 200);
+  const { data: fresh } = await request(call.url + '/api/spf/sessions', null, { scenarioId: 'silent-call' });
+  call.clock.tick(30_000);
+  assert.equal((await call.operator(route, { paused: false })).status, 404);
+  assert.equal((await request(call.url + '/api/spf/sessions/' + fresh.id, fresh.operatorToken)).data.scenario.paused, false);
+  const { data: manual } = await request(call.url + '/api/spf/sessions', null, {});
+  assert.equal(Object.hasOwn(manual.snapshot, 'scenario'), false);
+  assert.equal((await request(call.url + '/api/spf/sessions/' + manual.id + route, manual.operatorToken, { paused: true })).status, 409);
+
+});
+
+test('SPF keeps the remaining urgent answer window, then finishes the real fallback', async t => {
+  const call = await scenario(t, { scenarioId: 'urgent-no-answer' });
+  const route = '/scenario/playback';
+  const danger = call.fragment('He is kicking my door down right now.');
+  const waiting = await call.state();
+  assert.equal(waiting.handoff.status, 'waiting');
+  assert.deepEqual(waiting.handoff.evidenceIds, [danger.event_id]);
+  call.clock.tick(40);
+  assert.equal((await call.operator(route, { paused: true })).status, 200);
+  await call.play('handoff-notice');
+  call.clock.tick(60_000);
+  const held = await call.state();
+  assert.equal(held.handoff.status, 'waiting');
+  assert.equal(held.handoff.noticePlayback, 'played');
+  assert.equal(await call.speech(), undefined);
+
+  assert.equal((await call.operator(route, { paused: false })).status, 200);
+  call.clock.tick(159);
+  assert.equal((await call.state()).handoff.status, 'waiting');
+  call.clock.tick(1);
+  assert.equal((await call.state()).handoff.status, 'missed');
+  await call.play('handoff-emergency-fallback');
+  const ended = await call.state();
+  assert.equal(ended.state, 'review');
+  assert.equal(ended.reason, 'handoff_missed');
+  assert.equal(ended.handoff.fallback.playbackStatus, 'played');
+  assert.ok(ended.transcript.some(fragment => fragment.eventId === 'handoff-emergency-fallback'));
+});
+
+test('SPF accepts a real operator answer during a pause and disarms the answer window', async t => {
+  const call = await scenario(t, { scenarioId: 'neighbour-turns-urgent' });
+  const route = '/scenario/playback';
+  assert.equal((await call.operator(route, { paused: true })).status, 200);
+  call.say('He is kicking my door down right now.');
+  call.clock.tick(1000);
+  const { status, transferId } = (await call.state()).handoff;
+  assert.equal(status, 'waiting');
+  assert.equal((await call.operator('/handoff/answer', { transferId })).status, 200);
+  assert.equal((await call.operator(route, { paused: false })).status, 200);
+  call.clock.tick(200);
+  assert.equal((await call.state()).handoff.status, 'connecting');
+  assert.equal((await call.operator('/reset', {})).status, 200);
+  call.clock.tick(20_000);
+  assert.equal((await call.operator(route, { paused: false })).status, 404);
 });
 
 test('SPF recovery hands off an unclear caller after one repetition and hears an explicit joke confirmation', async t => {

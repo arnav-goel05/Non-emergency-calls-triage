@@ -1,3 +1,4 @@
+import { createSpfDeadline } from './spf-deadline.js';
 import { latestCallerStream } from './spf-evidence.js';
 
 const PLAYBACK_SPIKE_MS = 750;
@@ -42,6 +43,7 @@ export function createSpfRecovery({
     initial: waitDuration(firstWaitMs, 8_000),
     check: waitDuration(secondWaitMs, 10_000),
   };
+  const silenceDeadline = createSpfDeadline(clock);
   const playing = new Set();
   const settledPlayback = new Set();
   const requestedPrompts = new Set();
@@ -98,7 +100,7 @@ export function createSpfRecovery({
 
   function cancelWaiting(reason) {
     if (!timer) return;
-    clock.clearTimeout(timer.handle);
+    silenceDeadline.cancel();
     call.diagnostic(`policy.silence_timer_cancelled.${reason}`, { id: timer.phase });
     timer = undefined;
   }
@@ -154,7 +156,7 @@ export function createSpfRecovery({
   }
 
   function expireWaiting(waiting) {
-    if (timer !== waiting || captionsPending) return;
+    if (timer !== waiting || captionsPending || silenceDeadline.paused) return;
     timer = undefined;
     if (!canWait()) return;
     const phase = waiting.phase;
@@ -177,18 +179,16 @@ export function createSpfRecovery({
     if (!waitPhase || timer || !canWait()) return;
     const phase = waitPhase;
     const durationMs = waits[phase];
-    const waiting = { phase, handle: undefined, expired: false };
+    const waiting = { phase, expired: false };
     timer = waiting;
     call.diagnostic('policy.silence_timer_started', { id: phase, durationMs });
-    waiting.handle = clock.setTimeout(() => {
+    silenceDeadline.start(durationMs, () => {
       // Allow microphone events and buffered captions to settle before deciding silence.
-      waiting.handle = clock.setTimeout(() => {
+      silenceDeadline.start(0, () => {
         waiting.expired = true;
         expireWaiting(waiting);
-      }, 0);
-      waiting.handle?.unref?.();
-    }, durationMs);
-    waiting.handle?.unref?.();
+      });
+    });
   }
 
   function onPlayback(event) {
@@ -403,6 +403,11 @@ export function createSpfRecovery({
   }
 
   return {
-    onEvent, canAssess, assess, resume, observeBufferedCaption, settleCaptions, stopSilence, close, hasActivePlayback: () => Boolean(pendingPrompt || playing.size),
+    onEvent, canAssess, assess, resume, observeBufferedCaption, settleCaptions, stopSilence, close,
+    setPlaybackPaused(paused) {
+      silenceDeadline.setPaused(paused);
+      if (!paused && timer?.expired) expireWaiting(timer);
+    },
+    hasActivePlayback: () => Boolean(pendingPrompt || playing.size),
   };
 }

@@ -255,7 +255,7 @@ export function createAtlasServer(options = {}) {
     try {
       // Health check
       if (pathname === '/api/spf/sessions' && method === 'POST') {
-        sendJson(res, 201, spfSessions.create());
+        sendJson(res, 201, spfSessions.create(await readJsonBody(req, 1024)));
         return;
       }
       const spfMatch = pathname.match(/^\/api\/spf\/sessions\/([a-f0-9]{24})(?:\/([a-z-]{1,50}(?:\/[a-z-]{1,50})?))?$/);
@@ -273,7 +273,7 @@ export function createAtlasServer(options = {}) {
           sse.subscribe({ sessionId: id, role, req, res, initialSnapshot: session.snapshot(role) });
           return;
         }
-        if ((['reset', 'diagnostics', 'basemap'].includes(route) || route === 'replay' && method === 'GET') && role !== 'operator') {
+        if ((['reset', 'diagnostics', 'basemap', 'scenario/playback'].includes(route) || route === 'replay' && method === 'GET') && role !== 'operator') {
           sendJson(res, 403, { error: 'Operator authorization required.' });
           return;
         }
@@ -303,6 +303,10 @@ export function createAtlasServer(options = {}) {
         }
         if (route === 'diagnostics' && method === 'GET') {
           sendJson(res, 200, observability.getSessionDiagnostics(id, { limit: url.searchParams.get('limit'), sseStats: sse.getStats(id) }));
+          return;
+        }
+        if (route === 'scenario/playback' && method === 'POST') {
+          sendJson(res, 200, session.setScenarioPlayback(await readJsonBody(req, 1024)));
           return;
         }
         if (route === 'reset' && method === 'POST') {

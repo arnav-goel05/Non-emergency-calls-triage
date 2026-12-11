@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createSpfDeadline } from './spf-deadline.js';
 import { callerClauses, omitQuotedSpeech } from './spf-caller-text.js';
 
 export const SPF_EMERGENCY_SOURCE = Object.freeze({
@@ -237,7 +238,9 @@ export function createSpfHandoff(call, {
   fallbackMs = 16_000,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
+  now,
 } = {}) {
+  const answerDeadline = createSpfDeadline({ setTimeout: setTimer, clearTimeout: clearTimer, now });
   let transfer;
   let timer;
   let pendingSafety;
@@ -258,6 +261,7 @@ export function createSpfHandoff(call, {
   const signalled = new Set();
 
   function stopTimer() {
+    answerDeadline.cancel();
     if (timer !== undefined) clearTimer(timer);
     timer = undefined;
   }
@@ -334,7 +338,9 @@ export function createSpfHandoff(call, {
   }
 
   function waitForAnswer() {
-    schedule(transfer.priority === 'urgent' ? urgentNoAnswerMs : noAnswerMs, () => fail('missed', 'operator_no_answer'));
+    stopTimer();
+    answerDeadline.start(transfer.priority === 'urgent' ? urgentNoAnswerMs : noAnswerMs,
+      () => fail('missed', 'operator_no_answer'));
   }
 
   function maybeStartTakeover() {
@@ -641,6 +647,7 @@ export function createSpfHandoff(call, {
   return {
     onEvent,
     onRequest,
+    setPlaybackPaused: answerDeadline.setPaused,
     request,
     requestImmediateDanger(evidence) {
       return request({
