@@ -14,10 +14,9 @@ export const SPF_SCENARIOS = [
     id: 'recent-scam-transfer',
     title: 'Recent scam transfer',
     cues: [
-      ['Open', 'I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.'],
-      ['When asked what happened', 'Someone on WhatsApp claimed to be from my bank. I’m safe at home and I still have the transaction screenshot.'],
-      ['After bank guidance', 'I’ll contact my bank immediately. Can you help me prepare a police report summary?'],
-      ['While reviewing the summary', 'I checked the screenshot. Correction: it was four hundred and eighty-five dollars.'],
+      ['Open', 'I think I’ve been scammed. I transferred four hundred and eighty Singapore dollars by PayNow about ten minutes ago.'],
+      ['After bank guidance', 'I’ll contact my bank immediately. Can you help me prepare a police report summary? Someone on WhatsApp claimed to be from my bank, and I still have the transaction screenshot.'],
+      ['While reviewing the summary', 'I checked the screenshot. Correction: it was four hundred and eighty-five Singapore dollars.'],
       ['After the corrected summary is read back', 'Yes, that summary is accurate.'],
     ],
     checkpoint: 'Listen for the complete bank instruction before reporting advice. Check the transfer evidence, the official source and the corrected draft. The caller still needs to file the report.',

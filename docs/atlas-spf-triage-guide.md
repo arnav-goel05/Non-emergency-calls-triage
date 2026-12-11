@@ -46,7 +46,7 @@ The current GPT-Live prompt leaves approved questions and guidance to the server
 2. If the caller wants a draft, collect the missing useful basics, read the draft back, and require fresh confirmation of the current version. A correction supersedes the prior amount and requires a fresh readback. Current code can proceed into a draft after bank guidance once it has a supported transfer or compromise. Make the proposed consent gate explicit.
 3. Direct the caller to file their report via the SPF online service or at a Neighbourhood Police Centre or Post. Ask them to preserve communications and payment evidence for the official report. For an uncertain encounter with no transfer or bank/card compromise, offer the 24/7 ScamShield helpline at **1799**. Where relevant, point to ScamShield’s account-security and platform-reporting guidance.
 
-[ScamShield post-scam steps](https://www.scamshield.gov.sg/i-have-been-scammed/) · [Official bank fraud hotlines](https://www.scamshield.gov.sg/bank-anti-scam-hotline/) · [ScamShield 1799](https://www.scamshield.gov.sg/check-for-scams/scamshield-helpline/) · [SPF Lodge Police Report](https://www.police.gov.sg/e-services/lodge-police-report)
+[ScamShield post-scam steps](https://www.scamshield.gov.sg/i-have-been-scammed/) · [Official bank fraud hotlines](https://www.scamshield.gov.sg/bank-s-anti-scam-hotline/) · [ScamShield 1799](https://www.scamshield.gov.sg/check-for-scams/scamshield-helpline/) · [SPF Lodge Police Report](https://www.police.gov.sg/e-services/lodge-police-report)
 
 ## 3. Neighbour complaint turns urgent
 
