@@ -6,6 +6,8 @@ import {
 } from './spf-lost-property.js';
 import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
+import { createSpfLocationProjection } from './spf-triage-location.js';
+import { createSpfUrgentIntake } from './spf-urgent-intake.js';
 import { createScamIntake, SCAM_FIELDS, validateScamFact } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
@@ -15,7 +17,6 @@ const lostItem = /\b(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|a|the|a
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const scamCue = /\b(?:scam(?:med|mer|mers)?|fraud|phishing)\b/i;
 const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
-const neighbourPrompt = { id: 'neighbour-intake', kind: 'question', text: 'Could you tell me what is happening now?' };
 const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
 const credentialCue = /\b(?:otp|one[- ]time (?:code|password)|pin|passcode|password|(?:bank |card |account )number|login)\b/i;
 const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
@@ -118,9 +119,12 @@ export function createSpfPolicy(call, {
   noCaptionMs = 1800,
   recovery: recoverySettings,
   handoff: handoffSettings,
+  resolveLocation,
 } = {}) {
   const ledger = createEvidenceLedger();
   const handoff = createSpfHandoff(call, handoffSettings);
+  const urgentLocations = createSpfLocationProjection({ resolve: resolveLocation, onChange: projectNeighbour });
+  const urgentIntake = createSpfUrgentIntake(ledger, urgentLocations);
   const recovery = createSpfRecovery({ call, handoff, clock, ...recoverySettings });
   const lostPlayback = createLostPropertyPlayback(ledger, (event, { guidanceId, revision, reason }) =>
     call.diagnostic(`policy.${event}`, { id: guidanceId, revision, reason }));
@@ -147,6 +151,7 @@ export function createSpfPolicy(call, {
   let pendingRecoveryAssessment;
   let projectAfterUtterance = false;
   let urgentRequested = false;
+  let neighbourIntake = false;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -250,6 +255,12 @@ export function createSpfPolicy(call, {
     return [...pending.values()].sort((first, second) => first.offsetMs - second.offsetMs || first.sequence - second.sequence);
   }
 
+  function projectNeighbour() {
+    const snapshot = call.snapshot();
+    if (snapshot.handoff?.priority !== 'urgent' && (!neighbourIntake || domain)) return;
+    call.update({ details: urgentIntake.project(snapshot.handoff, snapshot.transcript) });
+  }
+
   function checkImmediateDanger() {
     if (urgentRequested) return;
     const fragments = orderedFragments();
@@ -258,7 +269,10 @@ export function createSpfPolicy(call, {
     const clause = findImmediateDangerClause(current.text);
     if (!clause) return;
     urgentRequested = handoff.requestImmediateDanger(current.evidence(clause.start, clause.end));
-    if (urgentRequested) recovery.stopSilence('handoff');
+    if (urgentRequested) {
+      recovery.stopSilence('handoff');
+      projectNeighbour();
+    }
   }
 
   function processExcerpt() {
@@ -292,7 +306,16 @@ export function createSpfPolicy(call, {
     if (neighbour && !call.snapshot().intent) call.update({
       intent: 'Neighbour complaint', ...(handoff.hasUrgency() ? {} : { urgency: 'Routine' }),
     });
-    handoff.onEvent({ ...last, text: current.text, evidenceIds, completeExcerpt: true });
+    neighbourIntake ||= neighbour;
+    handoff.onEvent({
+      ...last, text: current.text, evidenceIds, evidenceFor: current.evidence,
+      completeExcerpt: true, micOnsetMs, speechStartMs: speechStart,
+    });
+    const urgent = call.snapshot().handoff?.priority === 'urgent';
+    if (neighbourIntake && !domain || urgent) {
+      urgentIntake.capture(current, { urgent });
+      projectNeighbour();
+    }
     if (handoff.ownsConversation()) {
       recovery.stopSilence('handoff');
       return;
@@ -354,8 +377,9 @@ export function createSpfPolicy(call, {
     } else if (domain === 'lost') {
       lostCapture(ledger, current, assertions, afterQuestion ? question.route : undefined);
       project();
-    } else if (neighbour) {
-      action(neighbourPrompt);
+    } else if (neighbourIntake) {
+      const question = urgentIntake.question();
+      if (question) action({ ...question, id: question.route, kind: 'question' });
     }
   }
 
@@ -465,7 +489,10 @@ export function createSpfPolicy(call, {
   function onEvent(event) {
     if (event.type !== 'fragment') handoff.onEvent(event);
     if (event.type !== 'fragment') recovery.onEvent(event);
-    if (event.type === 'call') active = event.state === 'active';
+    if (event.type === 'call') {
+      active = event.state === 'active';
+      if (event.state === 'reset') urgentLocations.clear();
+    }
     if (event.type === 'media') onMedia(event);
     if (event.type === 'playback') {
       onPlayback(event);

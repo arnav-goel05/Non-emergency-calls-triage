@@ -65,7 +65,7 @@ async function snapshots(url, token) {
   };
 }
 
-async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio } = {}) {
+async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, resolveLocation } = {}) {
   const clock = fixtureClock();
   const commands = [];
   let relay;
@@ -75,7 +75,7 @@ async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30,
     spfNow: clock.now,
     spfSpeechAudio: speechAudio,
     spfPolicySettings: {
-      clock, fragmentQuietMs, noCaptionMs,
+      clock, fragmentQuietMs, noCaptionMs, resolveLocation,
       recovery: { firstWaitMs: 8000, secondWaitMs: 10_000 },
       handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout, urgentNoAnswerMs: 200 },
     },
@@ -781,11 +781,97 @@ test('SPF microphone activation failure keeps the sealed intake replay and gives
   assert.equal(review.handoff.status, 'failed');
   assert.equal(review.handoff.connectedOffsetMs, undefined);
   assert.equal(review.outcome.code, 'handoff_failed');
-  assert.deepEqual(review.transcript, intake.transcript);
+  assert.deepEqual(review.transcript.slice(0, -1), intake.transcript);
+  assert.equal(review.transcript.at(-1).eventId, 'handoff-emergency-fallback');
+  assert.equal(review.transcript.at(-1).unrecorded, true);
+  assert.equal(review.nextSteps[0].playbackStatus, 'played');
   assert.equal(review.replay.intervals.at(-1).eventId, 'handoff-notice');
   assert.deepEqual(Buffer.from(await (await call.downloadReplay()).arrayBuffer()), recording.audio);
   const diagnostics = (await call.operator('/diagnostics')).data.events;
   assert.equal(diagnostics.some(entry => entry.event === 'handoff.audio_connected'), false);
+});
+
+
+test('SPF urgent handoff preserves role-specific location and safety evidence through corrections and late lookups', async t => {
+  const requests = [];
+  const call = await scenario(t, { resolveLocation: (value, kind) => new Promise((resolve, reject) =>
+    requests.push({ value, kind, resolve, reject })) });
+  const opening = call.say("I'm calling about my neighbour making noise. It is happening in Toa Payoh.");
+  const routine = await call.state();
+  assert.equal(routine.intent, 'Neighbour complaint');
+  assert.equal(routine.urgency, 'Routine');
+  assert.ok(routine.details.some(row => row.label === 'Incident location' && row.value === 'Toa Payoh'));
+  await call.play('neighbour-intake');
+
+  const danger = call.say("He's kicking my door right now. The incident address is Block 183 Toa Payoh Central. I'm at Bishan Library. I'm safe. Nobody is hurt.");
+  const urgent = await call.state();
+  const incident = snapshot => snapshot.details.find(row => row.label === 'Incident location');
+  const caller = snapshot => snapshot.details.find(row => row.label === 'Caller location');
+  const safety = snapshot => snapshot.details.find(row => row.label === 'Current danger');
+  assert.equal(urgent.handoff.status, 'waiting');
+  assert.equal(urgent.urgency, 'urgent');
+  assert.equal(incident(urgent).value, 'Block 183 Toa Payoh Central');
+  assert.equal(incident(urgent).evidence[0].eventId, danger[0].event_id);
+  assert.equal(incident(urgent).superseded[0].evidence[0].eventId, opening[0].event_id);
+  assert.equal(caller(urgent).value, 'Bishan Library');
+  assert.match(safety(urgent).value, /kicking my door right now/);
+  assert.deepEqual(safety(urgent).rows.map(row => row.value), ['Nobody is hurt', "I'm safe"]);
+  assert.deepEqual(requests.map(({ value, kind }) => [value, kind]), [
+    ['Toa Payoh', 'incident'], ['Block 183 Toa Payoh Central', 'incident'], ['Bishan Library', 'caller'],
+  ]);
+
+  const correction = call.say('Correction, the incident address is Block 85 Lorong 4 Toa Payoh.');
+  await call.state();
+  requests[2].resolve({ latitude: 1.35, longitude: 103.84, label: 'Bishan Library', precision: 'point' });
+  requests[3].resolve({ latitude: 1.33, longitude: 103.85, precision: 'point' });
+  requests[0].resolve({ latitude: 1.34, longitude: 103.85, precision: 'area' });
+  requests[1].resolve({ latitude: 1.35, longitude: 103.81, precision: 'point' });
+  const corrected = await call.state();
+  assert.equal(incident(corrected).location.latitude, 1.33);
+  assert.equal(incident(corrected).evidence[0].eventId, correction[0].event_id);
+  assert.equal(incident(corrected).superseded[0].evidence[0].eventId, danger[0].event_id);
+  assert.equal(caller(corrected).location.latitude, 1.35);
+  assert.equal(corrected.handoff.transferId, urgent.handoff.transferId);
+
+  const conflict = call.say('The incident might be in Toa Payoh or Bishan.');
+  const unresolved = await call.state();
+  assert.equal(incident(unresolved).value, 'Block 85 Lorong 4 Toa Payoh');
+  assert.equal(incident(unresolved).uncertain, true);
+  assert.equal(incident(unresolved).location, undefined);
+  assert.equal(incident(unresolved).rows[0].evidence[0].eventId, conflict[0].event_id);
+  assert.equal(caller(unresolved).location.latitude, 1.35);
+  assert.equal(unresolved.handoff.status, 'waiting');
+});
+
+test('SPF missed transfer publishes the failure before fallback and keeps playback status truthful', async t => {
+  const call = await scenario(t, { resolveLocation: () => Promise.reject(new Error('Map unavailable.')) });
+  call.say("He's kicking my door right now. It is happening in Toa Payoh.");
+  const requested = await call.state();
+  assert.ok(requested.details.find(row => row.label === 'Current danger').gaps.includes('Whether anyone is injured or at risk'));
+  assert.equal(requested.details.find(row => row.label === 'Incident location').location, undefined);
+  assert.equal(requested.handoff.noticePlayback, 'pending');
+  await call.play('handoff-notice');
+  call.clock.tick(90);
+  const ready = await call.state();
+  assert.equal(ready.handoff.status, 'missed');
+  assert.equal(ready.urgency, 'urgent');
+  assert.equal(ready.handoff.noticePlayback, 'played');
+  assert.equal(ready.handoff.failure.label, 'Operator did not answer');
+  assert.equal(ready.nextSteps[0].playbackStatus, 'pending');
+  assert.match(ready.nextSteps[0].text, /999.*70999/);
+  assert.equal(ready.nextSteps[0].speechId, 'handoff-emergency-fallback');
+  await call.playback(ready.nextSteps[0].speechId, 'started');
+  const playing = await call.state();
+  assert.equal(playing.nextSteps[0].playbackStatus, 'playing');
+  assert.ok(playing.transcript.find(fragment => fragment.eventId === ready.nextSteps[0].speechId).sequence >
+    playing.handoff.failure.afterSequence);
+  await call.playback(ready.nextSteps[0].speechId, 'stalled');
+  const review = await call.state();
+  assert.equal(review.state, 'review');
+  assert.equal(review.nextSteps[0].playbackStatus, 'unavailable');
+  assert.equal(review.handoff.transferId, requested.handoff.transferId);
+  assert.equal(review.handoff.status, 'missed');
+  assert.equal(review.handoff.connectedOffsetMs, undefined);
 });
 
 test('SPF silence waits from playback, distinguishes mute, and gives an urgent fallback', async t => {
@@ -818,6 +904,7 @@ test('SPF silence waits from playback, distinguishes mute, and gives an urgent f
   await urgent.play(fallback.id);
   const missed = await urgent.state();
   assert.equal(missed.handoff.status, 'missed');
+  assert.equal(missed.nextSteps[0].playbackStatus, 'played');
   assert.equal(missed.handoff.connectedOffsetMs, undefined);
   assert.equal(missed.state, 'review');
   assert.ok(missed.transcript.some(fragment => fragment.eventId === fallback.id));

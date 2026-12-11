@@ -193,14 +193,14 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       });
     }
 
-    function appendFragment({ eventId, speaker, text, offsetMs, endMs, streamId }) {
-      if (replayClosed) return;
+    function appendFragment({ eventId, speaker, text, offsetMs, endMs, streamId, transcriptOnly = false }) {
+      if (replayClosed && !transcriptOnly) return;
       if (fragmentCount >= maxFragments) {
         finish('playback_timeout');
         return;
       }
       const receiptMs = offset();
-      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, receiptMs, sequence: fragmentCount++ };
+      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, receiptMs, sequence: fragmentCount++, ...(transcriptOnly && { unrecorded: true }) };
       if (streamId.endsWith(':provider')) {
         let batch = transcriptBatches.at(-1);
         if (batch?.firstReceipt === undefined) {
@@ -599,7 +599,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         const body = await read(bytes, controller.signal);
         replayAllowed(attemptId);
         if (body.length !== bytes) fail(400, 'Recording is incomplete.');
-        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries), unrecordedApplicationIds);
+        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries.filter(entry => !entry.unrecorded)), unrecordedApplicationIds);
         replayBytes += replay.wav.length;
         publish();
       } finally {
@@ -735,7 +735,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           : activeSpeech?.text;
         if (text) {
           if (!disclosure && !replayClosed && body.unrecorded === true) unrecordedApplicationIds.add(id);
-          appendFragment({ eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application' });
+          appendFragment({
+            eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application',
+            transcriptOnly: replayClosed && id === 'handoff-emergency-fallback',
+          });
         }
       }
       notify({
