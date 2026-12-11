@@ -405,6 +405,57 @@ test('already-captioned retractions and fictional narration do not trigger a dan
   }
 });
 
+test('door impact and adjacent present damage support one danger span', () => {
+  const impact = 'His shoulder is smashing into my front door.';
+  const damage = ' The frame is splintering.';
+  const run = fixture();
+  const impactId = run.fragment(impact);
+  assert.equal(run.state.handoff, undefined);
+  const damageId = run.fragment(damage);
+  assert.equal(run.state.handoff?.priority, 'urgent');
+  assert.deepEqual(run.state.handoff.evidence, [
+    { eventId: impactId, start: 0, end: impact.length },
+    { eventId: damageId, start: 0, end: damage.length },
+  ]);
+
+  for (const text of [
+    'His shoulder was smashing into my front door last night.' + damage,
+    'The actor said, “' + impact + '”' + damage,
+    impact + ' The frame is splintering from dry rot.',
+    impact + ' I turned away.' + damage,
+    impact + damage + ' That was in a movie.',
+  ]) {
+    const control = fixture();
+    control.fragment(text);
+    control.advance(850);
+    assert.equal(control.state.handoff, undefined, text);
+  }
+});
+
+test('streamed qualifiers can resolve an incomplete clause and later corrections preserve a requested handoff', () => {
+  const danger = 'My neighbour is kicking my door right now';
+  const qualified = fixture();
+  qualified.media('speech_started');
+  qualified.fragment(danger);
+  assert.equal(qualified.state.handoff, undefined);
+  qualified.fragment('. That was in a movie.');
+  qualified.media('speech_ended');
+  qualified.advance(850);
+  assert.equal(qualified.state.handoff, undefined);
+
+  const urgent = fixture();
+  urgent.media('speech_started');
+  const id = urgent.fragment(danger + '.');
+  assert.equal(urgent.state.handoff?.priority, 'urgent');
+  const transferId = urgent.state.handoff.transferId;
+  const correctionId = urgent.fragment(' That was in a movie.');
+  urgent.media('speech_ended');
+  urgent.advance(850);
+  assert.equal(urgent.state.handoff.transferId, transferId);
+  assert.deepEqual(urgent.state.handoff.evidenceIds, [id]);
+  assert.ok(urgent.state.transcript.some(({ eventId }) => eventId === correctionId));
+});
+
 test('quoted training examples do not establish scam transfer facts or an MRT line', () => {
   const scam = fixture();
   scam.fragment('Is this a scam? The training video says "I transferred ');

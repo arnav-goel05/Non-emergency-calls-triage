@@ -14,6 +14,7 @@ import { createScamIntake, isScamIntake } from './spf-scam.js';
 const quietClock = { setTimeout, clearTimeout };
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
+const neighbourComplaint = /^(?:(?:my|our|the) neighbou?rs?|(?:the )?(?:people|person) next door)\s+(?:(?:is|are|was|were|keeps?|has been|have been)\s+)?(?:shouting|yelling|banging|quarrelling|making (?:a racket|noise)|playing loud music)\b/i;
 const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:the (?:(?:real|actual|main) )?reason (?:for my call|i(?:'m| am) calling) is|i(?:'m| am) (?:actually |really )?calling (?:about|because)|what i(?:'m| am) calling about is)\s+(?<topic>.+)/i;
 const intentCorrection = /^\s*(?:actually|correction|sorry|i mean)\b[, ]+/i;
 const scamDisclosure = /\b(?:i(?:'ve| have) been scammed|i was scammed|(?:this|it) is (?:a |about a )?scam)\b/i;
@@ -82,7 +83,8 @@ function correctedDomain(value) {
     if ((topic && isScamIntake(topic)) || (correcting && scamDisclosure.test(clause.text))) return 'scam';
     const lostTopic = topic ?? (correcting ? clause.text : '');
     if (identifiesMrtLoss(lostTopic)) return 'lost';
-    if (topic && neighbourCue.test(topic)) return 'neighbour';
+    const complaint = correcting && neighbourComplaint.test(clause.text.replace(intentCorrection, ''));
+    if (complaint || (topic && neighbourCue.test(topic))) return 'neighbour';
   }
 }
 
@@ -99,6 +101,7 @@ export function createSpfPolicy(call, {
   const locations = createSpfLocationProjection({ resolve: resolveLocation, onChange: () => project() });
   const handoff = createSpfHandoff(call, {
     ...handoffSettings,
+    urgentIntent: safetyIntent,
     onUrgent() {
       recovery.stopSilence('handoff');
       projectNeighbour();
@@ -253,6 +256,13 @@ export function createSpfPolicy(call, {
     return neighbourCue.test(callerAssertions(text, { omitReportedClaims: true }));
   }
 
+  function safetyIntent(transfer, transcript) {
+    if (domain === 'neighbour' || transfer?.priority === 'urgent' && hasNeighbourEvidence(transfer, transcript)) {
+      return 'Neighbour complaint';
+    }
+    return 'Safety incident';
+  }
+
   function projectNeighbour() {
     const snapshot = call.snapshot();
     if (snapshot.handoff?.priority !== 'urgent' && domain !== 'neighbour') return;
@@ -260,7 +270,7 @@ export function createSpfPolicy(call, {
       selectDomain('neighbour');
     }
     call.update({
-      ...(domain === 'neighbour' && { intent: 'Neighbour complaint' }),
+      intent: safetyIntent(snapshot.handoff, snapshot.transcript),
       ...(!handoff.ownsConversation() && { urgency: 'Routine', nextSteps: [], outcome: null }),
       details: urgentIntake.project(snapshot.handoff, snapshot.transcript),
     });
@@ -305,11 +315,17 @@ export function createSpfPolicy(call, {
     const text = assertions.trim().replace(/[’‘]/g, "'");
     const evidenceIds = fragments.map(({ eventId }) => eventId);
     const neighbour = neighbourCue.test(text) && !domain;
+    const hadUrgency = handoff.hasUrgency();
     handoff.onEvent({
       ...last, text: current.text, evidenceIds, evidenceFor: current.evidence,
       completeExcerpt: true, micOnsetMs, speechStartMs: speechStart,
     });
     const urgent = call.snapshot().handoff?.priority === 'urgent';
+    if (!hadUrgency && !urgent && handoff.hasUrgency()) {
+      lastCompletedQuestion = undefined;
+      // A question still queued behind other audio has no cancellation event.
+      if (currentSpeech) onPlayback({ id: currentSpeech.id, state: 'interrupted', reason: 'safety_check' });
+    }
     if (urgent || handoff.ownsConversation() && (neighbour || domain === 'neighbour')) {
       urgentIntake.capture(current, { urgent });
       projectNeighbour();
@@ -457,9 +473,11 @@ export function createSpfPolicy(call, {
         if (callerStream === undefined) settleCaption();
       }
     } else if (domain === 'scam') {
-      const retry = !handoffActive && next.kind === 'question' && !next.started && !next.retry && event.state === 'stalled';
+      const safetyInterruption = event.reason === 'safety_check';
+      const retry = next.kind === 'question' && !next.started && !next.retry &&
+        (safetyInterruption || !handoffActive && event.state === 'stalled');
       if (scam.playback({ ...event, questionId: next.questionId, retry }) && !handoffActive) call.update(scam.project());
-      if (retry) scheduleQuestionFallback();
+      if (retry && !handoffActive) scheduleQuestionFallback();
     } else if (!handoffActive && domain === 'neighbour' && next.route === 'neighbour-intake' &&
         !next.started && !next.retry && event.state === 'stalled') {
       neighbourRetry = true;
