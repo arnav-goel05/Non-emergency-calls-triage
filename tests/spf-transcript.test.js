@@ -9,6 +9,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
     children = [];
     attributes = new Map();
     listeners = new Map();
+    classList = { add() {}, remove() {} };
     setAttribute(name, value) { this.attributes.set(name, value); }
     addEventListener(name, listener) { this.listeners.set(name, listener); }
     dataset = {};
@@ -17,6 +18,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
     get parentElement() { return this.parent; }
     get firstElementChild() { return this.children.find(node => node instanceof Element); }
     getBoundingClientRect() { return this.bounds ?? (this.tag === 'mark' ? excerptBounds : { top: 0, bottom: 0 }); }
+    scrollTo({ top, behavior }) { this.scrollTop = top; this.scrollBehavior = behavior; }
     append(...children) {
       for (const child of children) {
         if (child instanceof Element) child.parent = this;
@@ -31,10 +33,15 @@ test('the Operator transcript updates evidence on existing turns and focuses the
     focus() { document.activeElement = this; }
   }
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const motionPreference = { matches: false };
   Object.defineProperty(globalThis, 'document', { value: document, configurable: true });
+  Object.defineProperty(globalThis, 'window', { value: { matchMedia: () => motionPreference }, configurable: true });
   t.after(() => {
     if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
     else delete globalThis.document;
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else delete globalThis.window;
   });
 
   const container = new Element('ol');
@@ -78,6 +85,29 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   container.scrollTop = 0;
   view.highlight(current.evidence);
   assert.equal(container.scrollTop, 80);
+
+  corrected.children[0].children[0].bounds = excerptBounds;
+  container.scrollTop = 0;
+  view.setPlayback('corrected', true);
+  assert.equal(container.scrollTop, 80);
+  assert.equal(container.scrollBehavior, 'smooth');
+  view.setPlayback('corrected', true);
+  assert.equal(container.scrollTop, 80);
+  view.setPlayback('corrected', false);
+  container.scrollTop = 0;
+  view.setPlayback('corrected', false);
+  assert.equal(container.scrollTop, 0);
+  view.setPlayback('corrected', true);
+  assert.equal(container.scrollTop, 80);
+  container.scrollTop = 0;
+  view.setPlayback('corrected', true, true);
+  assert.equal(container.scrollTop, 80);
+  motionPreference.matches = true;
+  container.scrollTop = 0;
+  view.setPlayback('corrected', true, true);
+  assert.equal(container.scrollTop, 80);
+  assert.equal(container.scrollBehavior, 'instant');
+
   view.render({
     transcript: fragments, details: [current],
     replay: { intervals: [{ eventId: 'first', startMs: 2000, endMs: 4000 }], unrecordedApplicationIds: ['question'] },

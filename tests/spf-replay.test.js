@@ -228,13 +228,17 @@ test('the Operator replay restores its partial audio warning after a failed star
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
   }
+  const playback = [];
   const view = createSpfReplayPlayer({
-    element, transcript: { setPlayback() {} }, load: async () => new Blob(['fixture recording']),
+    element, transcript: { setPlayback: (...state) => playback.push(state) }, load: async () => new Blob(['fixture recording']),
   });
   const status = element('replay-status');
   const audio = element('replay-audio');
   const play = element('replay-play');
-  const replay = { durationMs: 1000, waveform: [20], intervals: [] };
+  const replay = { durationMs: 1000, waveform: [20], intervals: [
+    { eventId: 'first-turn', startMs: 100, endMs: 300 },
+    { eventId: 'next-turn', startMs: 700, endMs: 900 },
+  ] };
   view.render({ id: 'first', state: 'review', replay: { ...replay, missingApplicationAudio: true } });
   await Promise.resolve();
   audio.dispatchEvent(new Event('loadedmetadata'));
@@ -243,6 +247,20 @@ test('the Operator replay restores its partial audio warning after a failed star
   assert.equal(play.disabled, false);
   view.seek(500);
   assert.equal(audio.currentTime, 0.5);
+  assert.deepEqual(playback.at(-1), ['first-turn', false, false]);
+
+  element('messages').dispatchEvent(new Event('wheel'));
+  const scrubber = element('replay-seek');
+  scrubber.value = '0.75';
+  scrubber.dispatchEvent(new Event('input'));
+  assert.equal(audio.currentTime, 0.75);
+  assert.deepEqual(playback.at(-1), ['next-turn', true, true]);
+  assert.equal(element('replay-follow').hidden, false);
+  scrubber.dispatchEvent(new Event('click'));
+  assert.deepEqual(playback.at(-1), ['next-turn', true, true]);
+  element('replay-back').dispatchEvent(new Event('click'));
+  assert.equal(audio.currentTime, 0);
+  assert.deepEqual(playback.at(-1), ['first-turn', true, true]);
 
   audio.play = async () => { throw new DOMException('Playback interrupted', 'AbortError'); };
   play.dispatchEvent(new Event('click'));
@@ -251,8 +269,18 @@ test('the Operator replay restores its partial audio warning after a failed star
   assert.equal(status.hidden, false);
 
   audio.play = async () => { audio.paused = false; };
+  element('messages').dispatchEvent(new Event('wheel'));
+  assert.equal(element('replay-follow').hidden, false);
   play.dispatchEvent(new Event('click'));
   await Promise.resolve();
+  assert.equal(element('replay-follow').hidden, true);
+  view.seek(500);
+  assert.deepEqual(playback.at(-1), ['first-turn', true, false]);
+  view.seek(750);
+  assert.deepEqual(playback.at(-1), ['next-turn', true, false]);
+  element('messages').dispatchEvent(new Event('wheel'));
+  view.seek(850);
+  assert.deepEqual(playback.at(-1), ['next-turn', false, false]);
   assert.equal(status.textContent, 'Some Atlas guidance was not recorded.');
   assert.equal(status.hidden, false);
 

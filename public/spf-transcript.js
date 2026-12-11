@@ -97,19 +97,30 @@ export function createSpfTranscript({ container, empty, player, seek, inspect })
   let renderedKey;
   let timedEvents = new Map();
   let activeRow;
+  let followedFragment;
 
-  function setPlayback(eventId, follow) {
-    const row = fragmentNodes.get(eventId)?.closest('li');
+  function centerExcerpt(excerpt, viewport = container, behavior = 'instant') {
+    const visible = viewport.getBoundingClientRect();
+    const bounds = excerpt.getBoundingClientRect();
+    const top = container.scrollTop + (bounds.top + bounds.bottom - visible.top - visible.bottom) / 2;
+    container.scrollTo({ top, behavior });
+  }
+
+  function setPlayback(eventId, follow, recenter = false) {
+    const fragment = fragmentNodes.get(eventId);
+    const row = fragment?.closest('li');
     if (activeRow !== row) {
       activeRow?.classList.remove('spf-turn-playing');
       activeRow = row;
       row?.classList.add('spf-turn-playing');
     }
-    if (!row || !follow) return;
-    const viewport = container.getBoundingClientRect();
-    const bounds = row.getBoundingClientRect();
-    if (bounds.top < viewport.top) container.scrollTop += bounds.top - viewport.top;
-    else if (bounds.bottom > viewport.bottom) container.scrollTop += Math.min(bounds.bottom - viewport.bottom, bounds.top - viewport.top);
+    const next = follow ? fragment : undefined;
+    if (followedFragment === next && !recenter) return;
+    followedFragment = next;
+    if (next) {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      centerExcerpt(next, container, reducedMotion ? 'instant' : 'smooth');
+    }
   }
 
   function applyHighlights() {
@@ -148,9 +159,7 @@ export function createSpfTranscript({ container, empty, player, seek, inspect })
     if (!first) return;
     inspect?.();
     first.closest('li')?.focus({ preventScroll: true });
-    const viewport = (player.hidden ? container.parentElement : container).getBoundingClientRect();
-    const excerpt = (first.firstElementChild ?? first).getBoundingClientRect();
-    container.scrollTop += (excerpt.top + excerpt.bottom - viewport.top - viewport.bottom) / 2;
+    centerExcerpt(first.firstElementChild ?? first, player.hidden ? container.parentElement : container);
   }
 
   function renderTurn(group, flags, unrecorded, hasReplay, requestPriority) {
@@ -286,6 +295,7 @@ export function createSpfTranscript({ container, empty, player, seek, inspect })
     empty.hidden = false;
     timedEvents.clear();
     activeRow = undefined;
+    followedFragment = undefined;
   }
 
   return { render, highlight, reset, setPlayback };

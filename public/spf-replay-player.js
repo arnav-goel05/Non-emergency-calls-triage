@@ -23,6 +23,13 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
 
   const duration = () => Number.isFinite(audio.duration) ? audio.duration : (summary?.durationMs ?? 0) / 1000;
 
+  function currentExcerpt(timeMs, reveal = false) {
+    if (!ready || (audio.ended && !reveal)) return;
+    const intervals = summary?.intervals ?? [];
+    const active = intervals.findLast(interval => interval.startMs <= timeMs && timeMs < interval.endMs);
+    return active ?? intervals.findLast(interval => interval.startMs <= timeMs) ?? (reveal ? intervals[0] : undefined);
+  }
+
   function draw() {
     if (!summary) return;
     const { width, height } = waveform.getBoundingClientRect();
@@ -69,7 +76,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     ctx.fill();
   }
 
-  function sync() {
+  function sync(reveal = false) {
     const time = audio.currentTime;
     const seconds = duration();
     const playing = !audio.paused && !audio.ended;
@@ -80,10 +87,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     control.setAttribute('aria-valuetext', timeLabel(time) + ' of ' + timeLabel(seconds));
     element('replay-elapsed').textContent = timeLabel(time);
     element('replay-duration').textContent = timeLabel(seconds);
-    const ms = time * 1000;
-    const intervals = summary?.intervals ?? [];
-    const active = ready && !audio.ended ? intervals.findLast(interval => interval.startMs <= ms && ms < interval.endMs) : undefined;
-    transcript.setPlayback(active?.eventId, following && playing);
+    transcript.setPlayback(currentExcerpt(time * 1000, reveal)?.eventId, reveal || following && playing, reveal);
     draw();
   }
 
@@ -92,10 +96,10 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     animation = !audio.paused && !audio.ended ? requestAnimationFrame(tick) : undefined;
   }
 
-  function seek(seconds) {
+  function seek(seconds, reveal = false) {
     if (!ready || !Number.isFinite(seconds)) return;
     audio.currentTime = Math.max(0, Math.min(seconds, duration()));
-    sync();
+    sync(reveal);
   }
 
   function inspect() {
@@ -126,11 +130,6 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
       url = undefined;
       audio.load();
     }
-    audio.playbackRate = 1;
-    audio.volume = 1;
-    element('replay-speed').value = '1';
-    element('replay-volume').value = '1';
-    element('replay-volume-popover').open = false;
     summary = undefined;
     sessionId = undefined;
     following = true;
@@ -172,11 +171,9 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     });
   }
 
-  control.addEventListener('input', () => seek(Number(control.value)));
-  element('replay-back').addEventListener('click', () => seek(audio.currentTime - 5));
-  element('replay-next').addEventListener('click', () => seek(audio.currentTime + 5));
-  element('replay-volume').addEventListener('input', event => { audio.volume = Number(event.target.value); });
-  element('replay-speed').addEventListener('change', event => { audio.playbackRate = Number(event.target.value); });
+  for (const event of ['input', 'click']) control.addEventListener(event, () => seek(Number(control.value), true));
+  element('replay-back').addEventListener('click', () => seek(audio.currentTime - 5, true));
+  element('replay-next').addEventListener('click', () => seek(audio.currentTime + 5, true));
   play.addEventListener('click', () => {
     if (!ready) return;
     if (!audio.paused) {
@@ -184,6 +181,8 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
       audio.pause();
       return;
     }
+    following = true;
+    follow.hidden = true;
     const attempt = startingPlayback = audio.play();
     void attempt.then(() => {
       if (startingPlayback !== attempt) return;
@@ -224,9 +223,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   follow.addEventListener('click', () => {
     following = true;
     follow.hidden = true;
-    const ms = audio.currentTime * 1000;
-    const active = summary?.intervals.findLast(interval => interval.startMs <= ms && ms < interval.endMs);
-    transcript.setPlayback(active?.eventId, true);
+    transcript.setPlayback(currentExcerpt(audio.currentTime * 1000)?.eventId, true);
   });
 
   function inspectEvidence() {
