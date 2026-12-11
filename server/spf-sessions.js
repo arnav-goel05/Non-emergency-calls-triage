@@ -101,7 +101,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let speechTimer;
     let disclosureDone = false;
     let replay;
-    let replayUpload = false;
+    let replayUpload;
     let replayClosed = false;
     const speechAudioRequests = new Map();
 
@@ -399,6 +399,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       sse.closeSession(id, cause);
       sessions.delete(id);
       fragmentCount = 0;
+      replayUpload?.cancel();
       if (replay) replayBytes -= replay.wav.length;
       replay = undefined;
       for (const { controller } of speechAudioRequests.values()) controller.abort();
@@ -578,18 +579,27 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!Number.isSafeInteger(bytes) || bytes <= 0) fail(411, 'A recording size is required.');
       if (bytes > maxReplayBytes) fail(413, 'Recording is too large.');
       if (replayBytes + bytes > replayMemoryLimit) fail(503, 'No memory is available for this recording.');
+      const controller = new AbortController();
+      const upload = { cancel: () => {
+        controller.abort();
+        release();
+      } };
+      function release() {
+        if (replayUpload !== upload) return;
+        replayBytes -= bytes;
+        replayUpload = undefined;
+      }
       replayBytes += bytes;
-      replayUpload = true;
+      replayUpload = upload;
       try {
-        const body = await read(bytes);
+        const body = await read(bytes, controller.signal);
         replayAllowed(attemptId);
         if (body.length !== bytes) fail(400, 'Recording is incomplete.');
         replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries));
         replayBytes += replay.wav.length;
         publish();
       } finally {
-        replayBytes -= bytes;
-        replayUpload = false;
+        release();
       }
     }
 

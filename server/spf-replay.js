@@ -58,62 +58,91 @@ function speechBursts(spans, gap) {
   for (const [start, end] of spans) {
     const current = bursts.at(-1);
     if (current && start - current.end <= gap) current.end = end;
-    else bursts.push({ start, end, captions: [] });
+    else bursts.push({ start, end });
   }
   return bursts;
 }
 
-function nearestBurst(bursts, time, lead, lag) {
-  let best;
-  let distance = Infinity;
-  for (const burst of bursts) {
-    if (burst.start > time + lead) break;
-    if (burst.end < time - lag) continue;
-    const gap = Math.max(burst.start - time, time - burst.end, 0);
-    if (gap >= distance) continue;
-    best = burst;
-    distance = gap;
-    if (!gap) break;
+function firstEndingAfter(spans, time, endOf) {
+  let low = 0;
+  let high = spans.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (endOf(spans[mid]) <= time) low = mid + 1;
+    else high = mid;
   }
-  return best;
+  return low;
 }
+
+const spanEnd = span => span[1];
+const burstEnd = burst => burst.end;
 
 function overlap(spans, start, end, eventId) {
   const intervals = [];
   if (end <= start) return intervals;
-  for (const [from, to] of spans) {
+  for (let index = firstEndingAfter(spans, start, spanEnd); index < spans.length; index++) {
+    const [from, to] = spans[index];
     if (from >= end) break;
-    if (to > start) intervals.push({ startMs: Math.max(start, from), endMs: Math.min(end, to), eventId });
+    intervals.push({ startMs: Math.max(start, from), endMs: Math.min(end, to), eventId });
   }
   return intervals;
 }
 
-function sourceIntervals(fragments, marks, data, { spans, activity, lead, lag, bias }) {
-  const bursts = speechBursts(spans, 420);
-  for (const fragment of fragments) {
-    const marked = marks.get(fragment.eventId);
-    const estimated = data.offerOffsetMs + fragment.receiptMs;
-    const time = (marked ?? estimated) + bias;
-    const burst = nearestBurst(bursts, time, lead, lag);
-    if (burst) burst.captions.push(fragment);
+function nearbyEnd(bursts, time, latest) {
+  const next = firstEndingAfter(bursts, time, burstEnd);
+  const before = bursts[next - 1]?.end;
+  const after = bursts[next]?.end;
+  return Math.min(250, before <= latest ? time - before : Infinity, after <= latest ? after - time : Infinity);
+}
+
+function alignFragment(fragment, receipt, bursts, previous, caller) {
+  const duration = fragment.endMs > fragment.offsetMs ? fragment.endMs - fragment.offsetMs : undefined;
+  const earliest = receipt - (caller ? 1500 + (duration ?? 0) : 900);
+  const latest = receipt + (caller ? 150 : 650);
+  const carriedStart = previous && previous.start + fragment.offsetMs - previous.offset;
+  const minimumStart = previous ? previous.start + 1 : 0;
+  const candidates = [];
+  for (let index = firstEndingAfter(bursts, earliest, burstEnd); index < bursts.length; index++) {
+    const burst = bursts[index];
+    if (burst.start > latest) break;
+    function candidate(start, continued) {
+      if (start < minimumStart || start > latest) return;
+      const end = duration === undefined ? burst.end : start + duration;
+      if (caller && duration !== undefined && end > latest) return;
+      const boundaryFit = duration === undefined ? 0 : caller
+        ? nearbyEnd(bursts, end, latest)
+        : Math.min(250, Math.abs(end - burst.end));
+      const receiptDistance = caller
+        ? Math.abs(receipt - end)
+        : Math.max(burst.start - receipt, receipt - burst.end, 0);
+      // Receipt times are a search constraint. The duration and decoded
+      // boundaries distinguish nearby sounds even when captions arrive late.
+      const score = boundaryFit + receiptDistance / 4 - (continued ? 120 : 0);
+      candidates.push({ start, end: caller && duration !== undefined ? end : Math.min(end, burst.end),
+        score, offset: fragment.offsetMs, eventId: fragment.eventId });
+    }
+    const carriesIntoBurst = carriedStart >= burst.start && carriedStart < burst.end;
+    candidate(burst.start, carriesIntoBurst && carriedStart === burst.start);
+    if (carriesIntoBurst && carriedStart > burst.start) candidate(carriedStart, true);
   }
-  return bursts.flatMap(burst => {
-    const captions = burst.captions.sort((first, second) => first.offsetMs - second.offsetMs || first.sequence - second.sequence);
-    if (!captions.length) return [];
-    // Provider timestamps establish order and spacing inside a burst. Measured
-    // decoded audio defines which part of the burst can actually be replayed.
-    const origin = captions[0].offsetMs;
-    return captions.flatMap((fragment, index) => {
-      const next = captions[index + 1];
-      const start = burst.start + fragment.offsetMs - origin;
-      const nextStart = next ? burst.start + next.offsetMs - origin : burst.end;
-      const suppliedEnd = fragment.endMs > fragment.offsetMs
-        ? burst.start + fragment.endMs - origin
-        : nextStart;
-      const end = Math.min(burst.end, suppliedEnd, nextStart);
-      return overlap(activity, start, end, fragment.eventId);
-    });
-  });
+  candidates.sort((first, second) => first.score - second.score);
+  const [best, next] = candidates;
+  // Distinct starts with similar evidence can't support a reliable seek.
+  return best && (!next || next.score - best.score >= 40 || Math.abs(best.start - next.start) <= 50) ? best : undefined;
+}
+
+function sourceIntervals(fragments, marks, data, spans, activity, caller = false) {
+  const bursts = speechBursts(spans, 280);
+  const aligned = [];
+  for (const fragment of fragments.sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence)) {
+    const receipt = marks.get(fragment.eventId) ?? data.offerOffsetMs + fragment.receiptMs;
+    const match = alignFragment(fragment, receipt, bursts, aligned.at(-1), caller);
+    if (match) aligned.push(match);
+  }
+  // Use the raw, decoded provider signal to establish timing, including
+  // muted portions. Only the heard track can contribute playable intervals.
+  return aligned.flatMap(({ start, end, eventId }, index) =>
+    overlap(activity, start, Math.min(end, aligned[index + 1]?.start ?? Infinity), eventId));
 }
 
 export function createSpfReplay(body, fragments) {
@@ -121,12 +150,10 @@ export function createSpfReplay(body, fragments) {
   const marks = new Map(data.captions);
   const local = new Map(data.local.map(([id, start, end]) => [id, [start, end]]));
   const intervals = [
-    ...sourceIntervals(fragments.filter(fragment => fragment.streamId === 'caller:provider'), marks, data, {
-      spans: data.caller, activity: data.caller, lead: 500, lag: 1500, bias: -150,
-    }),
-    ...sourceIntervals(fragments.filter(fragment => fragment.streamId === 'assistant:provider'), marks, data, {
-      spans: data.rawProvider, activity: data.provider, lead: 650, lag: 900, bias: 150,
-    }),
+    ...sourceIntervals(fragments.filter(fragment => fragment.streamId === 'caller:provider'), marks, data,
+      data.caller, data.caller, true),
+    ...sourceIntervals(fragments.filter(fragment => fragment.streamId === 'assistant:provider'), marks, data,
+      data.rawProvider, data.provider),
     ...fragments.filter(fragment => fragment.streamId === 'assistant:application').flatMap(fragment => {
       const range = local.get(fragment.eventId);
       return range ? overlap(data.application, ...range, fragment.eventId) : [];

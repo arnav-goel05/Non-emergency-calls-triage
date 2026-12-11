@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { createAtlasServer } from '../server/index.js';
+import { createSpfReplay, maxReplayBytes } from '../server/spf-replay.js';
+import { createSpfSpeechAudio } from '../server/spf-speech-audio.js';
 
 function fixtureClock() {
   const timers = new Map();
@@ -62,7 +65,7 @@ async function snapshots(url, token) {
   };
 }
 
-async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100 } = {}) {
+async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio } = {}) {
   const clock = fixtureClock();
   const commands = [];
   let relay;
@@ -70,6 +73,7 @@ async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30,
   const app = createAtlasServer({
     dbPath: ':memory:',
     spfNow: clock.now,
+    spfSpeechAudio: speechAudio,
     spfPolicySettings: {
       clock, fragmentQuietMs, noCaptionMs,
       recovery: { firstWaitMs: 8000, secondWaitMs: 10_000 },
@@ -126,7 +130,7 @@ async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30,
     return events;
   }
   return {
-    clock, commands, relay, caller, operator, playback, play, media, say, fragment, delegate,
+    url, base, clock, commands, relay, caller, operator, playback, play, media, say, fragment, delegate,
     attempt, hangup: () => caller('/hangup', { attempt }),
     downloadReplay: (token = session.operatorToken) => fetch(base + '/replay', { headers: { Authorization: 'Bearer ' + token } }),
     speechAudio: id => fetch(base + '/speech-audio', {
@@ -394,6 +398,125 @@ test('SPF replay is attempt-bound and operator-only, and excludes silence, gated
   } finally {
     await operator.close();
   }
+});
+
+test('SPF replay associates late provider captions with their decoded bursts before applying the gate', () => {
+  const fragments = [
+    { eventId: 'gated', offsetMs: 1000, endMs: 1200, receiptMs: 2700, sequence: 1 },
+    { eventId: 'heard', offsetMs: 1800, endMs: 2300, receiptMs: 3180, sequence: 2 },
+  ].map(fragment => ({ ...fragment, streamId: 'assistant:provider' }));
+  const metadata = {
+    durationMs: 4000, offerOffsetMs: 0, waveform: Array(140).fill(20),
+    caller: [], application: [], local: [], captions: [],
+    rawProvider: [[2000, 2200], [2800, 3300]], provider: [[2800, 3300]],
+  };
+  const heard = { eventId: 'heard', startMs: 2800, endMs: 3300 };
+  assert.deepEqual(createSpfReplay(replayBody(metadata).body, fragments).summary.intervals, [heard]);
+
+  metadata.rawProvider.unshift([1100, 1300]);
+  metadata.provider.unshift([1100, 1300]);
+  const prior = { eventId: 'prior', offsetMs: 100, endMs: 300, receiptMs: 1350,
+    sequence: 0, streamId: 'assistant:provider' };
+  assert.deepEqual(createSpfReplay(replayBody(metadata).body, [prior, ...fragments]).summary.intervals, [
+    { eventId: 'prior', startMs: 1100, endMs: 1300 }, heard,
+  ]);
+});
+
+test('SPF replay preserves each caller burst captioned by one late delta and leaves the pause silent', () => {
+  const media = replayBody({
+    durationMs: 4000, offerOffsetMs: 0, waveform: Array(140).fill(20),
+    caller: [[1000, 1400], [2000, 2450]], provider: [], rawProvider: [], application: [],
+    local: [], captions: [['caller', 2520]],
+  });
+  const fragment = { eventId: 'caller', offsetMs: 1000, endMs: 2450, receiptMs: 2520,
+    sequence: 0, streamId: 'caller:provider' };
+  assert.deepEqual(createSpfReplay(media.body, [fragment]).summary.intervals, [
+    { eventId: 'caller', startMs: 1000, endMs: 1400 },
+    { eventId: 'caller', startMs: 2000, endMs: 2450 },
+  ]);
+});
+
+test('SPF reset closes incomplete recording uploads and frees their shared reservation', { timeout: 4000 }, async t => {
+  const first = await scenario(t);
+  assert.equal((await first.hangup()).status, 200);
+  async function anotherCall() {
+    const { data } = await request(first.url + '/api/spf/sessions', null, {});
+    const base = `${first.url}/api/spf/sessions/${data.id}`;
+    const credentials = { attempt: first.attempt, base, token: { caller: data.callerToken, operator: data.operatorToken } };
+    assert.equal((await request(base + '/offer', data.callerToken, { attempt: first.attempt, sdp: 'v=0\r\nfixture offer' })).status, 201);
+    assert.equal((await request(base + '/hangup', data.callerToken, { attempt: first.attempt })).status, 200);
+    return credentials;
+  }
+  const second = await anotherCall();
+  const waiting = await anotherCall();
+  const reset = call => request(call.base + '/reset', call.token.operator, {});
+
+  function startPartial(call) {
+    const headers = { Authorization: 'Bearer ' + call.token.caller, 'X-SPF-Attempt': call.attempt };
+    const client = httpRequest(call.base + '/replay', {
+      method: 'POST', headers: { ...headers, 'Content-Length': maxReplayBytes },
+    });
+    const stopped = new Promise(resolve => {
+      let status;
+      client.on('response', response => {
+        status = response.statusCode;
+        client.destroy();
+      });
+      client.on('error', () => {});
+      client.on('close', () => resolve(status));
+    });
+    t.after(() => client.destroy());
+    client.write(Buffer.alloc(8192));
+    return {
+      stopped,
+      async waitForReservation() {
+        for (let tries = 0; tries < 10; tries++) {
+          const response = await fetch(call.base + '/replay', { method: 'POST', headers, body: 'probe' });
+          await response.arrayBuffer();
+          if (response.status === 409) return;
+        }
+        assert.fail('Partial upload did not reserve memory.');
+      },
+    };
+  }
+
+  const pendingFirst = startPartial(first);
+  await pendingFirst.waitForReservation();
+  const pendingSecond = startPartial(second);
+  await pendingSecond.waitForReservation();
+  assert.equal(await startPartial(waiting).stopped, 503);
+  assert.equal((await reset(first)).status, 200);
+  assert.equal(await pendingFirst.stopped, undefined);
+  const replacement = startPartial(waiting);
+  await replacement.waitForReservation();
+  for (const [call, pending] of [[second, pendingSecond], [waiting, replacement]]) {
+    assert.equal((await reset(call)).status, 200);
+    assert.equal(await pending.stopped, undefined);
+  }
+});
+
+test('SPF bank guidance and dynamic scam readback return PCM when native speech fails', async t => {
+  const fallback = createSpfSpeechAudio({ nativeSpeech: async () => { throw new Error('Voice unavailable'); } });
+  const call = await scenario(t, { speechAudio: fallback });
+  call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');
+  const bank = await call.speech();
+  const bankResponse = await call.speechAudio(bank.id);
+  await call.play(bank.id);
+  const review = await call.speech();
+  assert.match(review.text, /four hundred and eighty dollars ten minutes ago/);
+  const reviewResponse = await call.speechAudio(review.id);
+  const recordings = [];
+  for (const response of [bankResponse, reviewResponse]) {
+    assert.equal(response.headers.get('content-type'), 'audio/wav');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const wav = Buffer.from(await response.arrayBuffer());
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+    assert.equal(wav.readUInt16LE(20), 1);
+    assert.ok(wav.subarray(44).some(sample => sample !== 0));
+    recordings.push(wav);
+  }
+  assert.notDeepEqual(recordings[0], recordings[1]);
 });
 
 test('SPF urgent override retains evidence, takes both browser roles and stops provider events', async t => {

@@ -85,17 +85,30 @@ function readBearerToken(req, url, { allowQueryToken = false } = {}) {
   return '';
 }
 
-async function readBody(req, maxBytes) {
+async function readBody(req, maxBytes, signal) {
   const chunks = [];
   let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > maxBytes) {
-      throw Object.assign(new Error('Request body too large.'), { status: 413 });
-    }
-    chunks.push(chunk);
+  function abort() {
+    chunks.length = 0;
+    req.destroy();
   }
-  return Buffer.concat(chunks, total);
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    for await (const chunk of req) {
+      signal?.throwIfAborted();
+      total += chunk.length;
+      if (total > maxBytes) {
+        throw Object.assign(new Error('Request body too large.'), { status: 413 });
+      }
+      chunks.push(chunk);
+    }
+    signal?.throwIfAborted();
+    return Buffer.concat(chunks, total);
+  } finally {
+    chunks.length = 0;
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
 async function readJsonBody(req, maxBytes = 64 * 1024) {
@@ -274,7 +287,8 @@ export function createAtlasServer(options = {}) {
           if (route === 'speech-audio') {
             sendWav(res, await session.prepareSpeech(await readJsonBody(req)));
           } else {
-            await session.uploadReplay(req.headers['x-spf-attempt'], Number(req.headers['content-length']), max => readBody(req, max));
+            await session.uploadReplay(req.headers['x-spf-attempt'], Number(req.headers['content-length']),
+              (max, signal) => readBody(req, max, signal));
             sendJson(res, 201, { ok: true });
           }
           return;
@@ -675,6 +689,7 @@ export function createAtlasServer(options = {}) {
 
       serveStaticFile(res, resolved, method);
     } catch (error) {
+      if (res.destroyed || req.destroyed && !req.complete) return;
       const status = Number.isInteger(error?.status) ? error.status : 500;
       const spfError = pathname.startsWith('/api/spf/');
       const safeErrorMessage = spfError && status >= 500 && !error.spfPublic
