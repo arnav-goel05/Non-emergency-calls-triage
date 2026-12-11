@@ -493,7 +493,7 @@ export function createScamIntake(ledger) {
     return true;
   }
 
-  function playback({ id, questionId = id.replace(/:fallback$/, ''), state, offsetMs, reason }) {
+  function playback({ id, questionId = id.replace(/:fallback$/, ''), state, offsetMs, reason, retry = false }) {
     const { shouldContactBank } = refresh();
     playbackState.set(id, state);
     if (id === bankSpeechId() && bankStatus === 'pending' && shouldContactBank) {
@@ -509,7 +509,7 @@ export function createScamIntake(ledger) {
     }
 
     const reviewId = `scam-report-review-${draftRevision}`;
-    if (state === 'interrupted' && reason === 'local_interruption' &&
+    if (retry || state === 'interrupted' && reason === 'local_interruption' &&
         (questions[questionId] || questionId === offerId || questionId === reviewId)) questionRetries.add(questionId);
 
     if (state === 'completed' && draft && !review && questionId === reviewId) {

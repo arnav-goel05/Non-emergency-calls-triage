@@ -16,12 +16,17 @@ const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
 const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
+const forceAgainstDoor = /\bsmashing into (?:my|our) (?:front )?door\b/i;
+const bodyImpact = /\b(?:(?:his|her|their|someone's) shoulder|someone|somebody|he|she|they|my neighbou?r)\s+(?:is|are)\s+$/i;
+const forceEvidence = /\b(?:over and over|repeatedly|(?:the (?:door )?frame|the door) is (?:splintering|breaking|giving way))\b/i;
 const uncertainty = /\b(?:could be|might be|maybe|probably|not sure|i think|sounds? like|can(?:not|'t) tell|(?:don't|do not) know (?:if|whether))\b/i;
 const qualifiedDanger = /\b(?:i heard someone scream(?:ing)?|sounds? (?:violent|serious)|someone (?:is )?screaming|someone (?:is )?shouting for help|(?:heard|hear) (?:a |someone )?scream|(?:has |holding )?something (?:sharp|that looks like a weapon)|unsafe|dangerous)\b/i;
+const historicalQualifier = /^(?:this|that|it) (?:was|happened|took place)\s+(?:yesterday|last (?:night|week|month|year)|earlier today|in the past|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago)\b/i;
 const historic = /\b(?:yesterday|last (?:night|week|month|year)|earlier today|has (?:gone|left)|already left|no longer|(?:a |\d+ )(?:minutes?|hours?|days?|weeks?|years?) ago|in the past|in a (?:movie|film|game)|was joking)\b/i;
 const nonLiteral = /\b(?:(?:in|from|for|watching|playing|reading) (?:a|the|this|that) (?:movie|film|game|script|fictional story|novel)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical)|hypothetically|imagine if|suppose|(?:just|only) (?:kidding|joking))\b/i;
 const retraction = /^(?:(?:i(?:'m| was| am) )?(?:just|only) (?:kidding|joking)|(?:this|that|it) (?:is|was) (?:a|an|only a|just a) (?:quote|line|example|joke|prank|hypothetical))\b/i;
-const fictionalRetraction = /^(?:sorry[, ]+)?(?:i(?:'m| am) (?:just |only )?(?:quoting|(?:reading|reciting) (?:from )?(?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))|(?:this|that|it) (?:is|was) (?:just |only )?from (?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))\b/i;
+const fictionalRetraction = /^(?:sorry[, ]+)?i(?:'m| am) (?:just |only )?(?:quoting|(?:reading|reciting) (?:from )?(?:a|the|this|that) (?:movie script|film script|script|fictional story|novel))\b/i;
+const fictionalQualifier = /^(?:(?:this|that|it) (?:is|was)|(?:that|this) happened) (?:just |only )?(?:in|from|for) (?:a|the|this|that) (?:(?:movie|film)(?: script)?|game|script|fictional story|novel)\b/i;
 const fictionalQuoteIntroduction = /\b(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor) (?:says?|said|reads?|read|shows?|showed)(?:[ ,:]+(?:that|quote))?[: ,]*$/i;
 const reportedSpeech = /\b(?:quoted|quoting|pretend(?:ing)?|rehears(?:e|ing))\b/i;
 const fictionalFrame = /\b(?:(?:a|the|this|that) (?:training video|movie|film|game|script|fictional story|novel|character|actor)|hypothetically|imagine if|suppose)\b/i;
@@ -70,6 +75,11 @@ function dangerAssertion(value) {
       assertion = null;
       continue;
     }
+    // A qualifier can retract the previous assertion without framing the next one.
+    if (fictionalQualifier.test(text) || historicalQualifier.test(text)) {
+      assertion = null;
+      continue;
+    }
     if (fictionalRetraction.test(text)) {
       assertion = null;
       fictional = true;
@@ -84,7 +94,9 @@ function dangerAssertion(value) {
       continue;
     }
     if (fictional || nonLiteral.test(text) || reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text) || text.endsWith('?')) continue;
-    const cue = dangerNow.exec(text);
+    const impact = forceAgainstDoor.exec(text);
+    const forcedEntry = impact && bodyImpact.test(text.slice(0, impact.index)) && forceEvidence.test(text.slice(impact.index));
+    const cue = dangerNow.exec(text) ?? (forcedEntry ? impact : null);
     const beforeCue = cue ? text.slice(0, cue.index) : '';
     const negated = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i.test(beforeCue);
     if (cue && (negated || safeAnswer.test(text))) {
@@ -367,8 +379,8 @@ export function createSpfHandoff(call, {
       });
       const validReply = fresh && !historic.test(text) && !nonLiteral.test(text);
       const confirmedDanger = validReply && yesAnswer.test(text);
-      if (ownDanger === 'unclear' || joinedDanger === 'unclear' ||
-          confirmedDanger || validReply && uncertainty.test(text) && !safelyAnswered) {
+      if (validReply && (confirmedDanger || !safelyAnswered &&
+          (ownDanger === 'unclear' || joinedDanger === 'unclear' || uncertainty.test(text)))) {
         return escalate(evidence, confirmedDanger ? 'Caller confirmed present danger'
           : 'Plausible immediate danger remains after one safety check', [], confirmedDanger);
       }

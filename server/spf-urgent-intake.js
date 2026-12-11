@@ -12,7 +12,7 @@ const callerLocation = {
   field: 'callerLocation', label: 'Caller location', locationKind: 'caller',
 };
 const routineChecklist = [
-  { field: 'complaint', label: 'Complaint', question: neighbourQuestion, needsAnswer: () => true },
+  { field: 'complaint', label: 'Complaint', question: neighbourQuestion, needsAnswer: fields => !fields.complaintCurrent },
   { field: 'complaintTiming', label: 'Timing' },
   { ...incidentLocation, gap: undefined },
   callerLocation,
@@ -41,7 +41,9 @@ const qualifiedSafety = /\b(?:as far as i (?:can tell|know)|i (?:think|guess|bel
 const outside = /\b(?:the door|my door|outside my flat|inside my flat)\b/i;
 const injury = /\b(?:(?:someone|(?:no|every) ?one|nobody|everybody|he|she|they|i|we|my \w+) (?:is|are|am|was|were|got|has been|have been) (?:not )?(?:hurt|injured|bleeding|at risk)|there (?:are|were) no injuries)\b/i;
 const safety = /\b(?:(?:i|we) (?:am|are)|i'm|we're)\s+(?:not safe|unsafe|safe|inside(?: with (?:the|my) door locked)?|behind a locked door|locked inside(?: my flat)?)\b/i;
-const noise = /\b(?:noise|noisy|shouting|loud music|banging|quarrelling|disturbance)\b/i;
+const noise = /\b(?:noise|noisy|(?:making|made) a racket|shouting|loud music|banging|quarrelling|disturbance)\b/i;
+const currentTime = /\b(?:right now|at (?:the|this) moment|currently)\b/i;
+const noCurrentNoise = /\b(?:it(?:'s| is) (?:quiet|silent)|(?:he|she|they) (?:has|have) stopped|(?:there is|there's) no (?:noise|shouting))\b/i;
 const timing = /\b(?:(?:every|each|most) (?:day|night|evening|morning)|(?:last|this|all) (?:night|evening|morning)|(?:tonight|today|yesterday)|(?:keeps|keep) shouting)\b/i;
 const compare = value => value.toLowerCase().replace(/\bblock\b/g, 'blk').replace(/\s+/g, ' ').trim();
 
@@ -98,6 +100,11 @@ export function createSpfUrgentIntake(ledger, locations) {
       captureLocations(current, clause, urgent);
       const fields = urgent ? [['injury', injury], ['callerSafety', safety]]
         : [['complaint', noise], ['complaintTiming', timing]];
+      const statement = clause.text.trim();
+      if (!urgent && currentTime.test(statement) && (noise.test(statement) || noCurrentNoise.test(statement)) &&
+          !qualifiedSafety.test(statement)) {
+        propose('complaintCurrent', current, statement, clause.start + clause.text.indexOf(statement));
+      }
       for (const [field, cue] of fields) {
         const match = cue.exec(clause.text.replace(/[’‘]/g, "'"));
         if (!match) continue;
