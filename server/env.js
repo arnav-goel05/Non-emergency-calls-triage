@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -27,12 +28,7 @@ function duration(value) {
   return /^\d+$/.test(value ?? '') ? Number(value) : undefined;
 }
 
-export function loadEnv({
-  cwd = process.cwd(),
-  files = ['.env.local', '.env'],
-  env = process.env,
-  applyToProcess = true,
-} = {}) {
+function readEnvFiles(cwd, files) {
   const mergedFromFiles = {};
   for (const file of files) {
     const filePath = path.resolve(cwd, file);
@@ -48,7 +44,32 @@ export function loadEnv({
       // Ignore unreadable optional env files.
     }
   }
+  return mergedFromFiles;
+}
 
+function readSharedCartoKey(cwd, files) {
+  try {
+    // A linked worktree points to Git metadata in the primary checkout.
+    if (!fs.statSync(path.join(cwd, '.git'), { throwIfNoEntry: false })?.isFile()) return undefined;
+    const gitDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (path.basename(gitDir) === '.git') {
+      return readEnvFiles(path.dirname(gitDir), files).CARTO_BASEMAP_KEY;
+    }
+  } catch {
+    // Atlas also runs outside a regular Git checkout.
+  }
+  return undefined;
+}
+
+export function loadEnv({
+  cwd = process.cwd(),
+  files = ['.env.local', '.env'],
+  env = process.env,
+  applyToProcess = true,
+} = {}) {
+  const mergedFromFiles = readEnvFiles(cwd, files);
   const effective = { ...mergedFromFiles };
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined) effective[key] = value;
@@ -74,7 +95,7 @@ export function loadEnv({
       : path.resolve(cwd, 'atlas.db'),
     spfSilenceFirstMs: duration(effective.ATLAS_SPF_SILENCE_FIRST_MS),
     spfSilenceSecondMs: duration(effective.ATLAS_SPF_SILENCE_SECOND_MS),
-    cartoBasemapKey: effective.CARTO_BASEMAP_KEY || '',
+    cartoBasemapKey: effective.CARTO_BASEMAP_KEY ?? readSharedCartoKey(cwd, files) ?? '',
     openaiApiKey: effective.OPENAI_API_KEY || '',
     geminiApiKey: effective.GEMINI_API_KEY || '',
     hasGeminiApiKey: Boolean(effective.GEMINI_API_KEY),

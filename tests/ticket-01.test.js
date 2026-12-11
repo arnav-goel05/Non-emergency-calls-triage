@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -668,6 +669,46 @@ test('Environment loader reads .env.local without overriding explicit env vars',
     assert.equal(loaded.hasGeminiApiKey, true);
     assert.equal(loaded.geminiLiveModel, 'gemini-4-live');
     assert.equal(loaded.port, 9999);
+  } finally {
+    cleanupTempDir(dir);
+  }
+});
+
+test('A linked worktree uses the primary checkout CARTO key unless explicitly configured', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-t01-worktree-env-'));
+  try {
+    const primary = path.join(dir, 'primary');
+    const linked = path.join(dir, 'linked');
+    fs.mkdirSync(primary);
+    const git = (...args) => execFileSync('git', ['-C', primary, ...args], { stdio: 'pipe' });
+    git('init');
+    git('-c', 'user.name=Atlas', '-c', 'user.email=atlas@example.com',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-m', 'Fixture');
+    git('worktree', 'add', '--detach', linked);
+
+    const primaryLocal = path.join(primary, '.env.local');
+    const linkedLocal = path.join(linked, '.env.local');
+    fs.writeFileSync(primaryLocal, 'CARTO_BASEMAP_KEY=shared-carto\nOPENAI_API_KEY=primary-openai\nPORT=9999\n');
+    fs.writeFileSync(path.join(primary, '.env'), 'CARTO_BASEMAP_KEY=secondary-carto\n');
+    fs.writeFileSync(linkedLocal, 'OPENAI_API_KEY=linked-openai\n');
+    const options = { cwd: linked, env: {}, applyToProcess: false };
+
+    const shared = loadEnv(options);
+    assert.equal(shared.cartoBasemapKey, 'shared-carto');
+    assert.equal(shared.openaiApiKey, 'linked-openai');
+    assert.equal(shared.port, 8787);
+    assert.equal(loadEnv({ ...options, env: { CARTO_BASEMAP_KEY: 'process-carto' } }).cartoBasemapKey, 'process-carto');
+
+    fs.writeFileSync(linkedLocal, 'CARTO_BASEMAP_KEY=linked-carto\n');
+    assert.equal(loadEnv(options).cartoBasemapKey, 'linked-carto');
+    fs.writeFileSync(linkedLocal, 'CARTO_BASEMAP_KEY=\n');
+    assert.equal(loadEnv(options).cartoBasemapKey, '');
+
+    fs.rmSync(linkedLocal);
+    fs.rmSync(primaryLocal);
+    assert.equal(loadEnv(options).cartoBasemapKey, 'secondary-carto');
+    fs.rmSync(path.join(primary, '.env'));
+    assert.equal(loadEnv(options).cartoBasemapKey, '');
   } finally {
     cleanupTempDir(dir);
   }

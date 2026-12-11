@@ -12,7 +12,7 @@ WebRTC carries audio between the caller and OpenAI. The server connects to GPT-L
 
 Use the [SPF rehearsal guide](docs/spf-rehearsal.md) to launch a fictional scenario, set up the paired views and record live outcomes. Run `node --test tests/spf-*.test.js` for scripted provider and application checks.
 
-The dashboard shows a Singapore basemap for orientation. Set `CARTO_BASEMAP_KEY` in `.env.local` and restart Atlas to use labeled Voyager. Use a [CARTO Basemaps key](https://carto.com/basemaps/apikey) restricted to the dashboard's host because the operator's browser sends it directly to CARTO. Atlas shows OneMap GreyLite when the key is absent.
+The dashboard shows a Singapore basemap for orientation. Set `CARTO_BASEMAP_KEY` in `.env.local` and restart Atlas to use labeled Voyager. Use a [CARTO Basemaps key](https://carto.com/basemaps/apikey) restricted to the dashboard's host because the operator's browser sends it directly to CARTO. Linked Git worktrees also use the primary checkout’s key when they have no local or process setting. Atlas shows OneMap GreyLite when the key is absent.
 
 ## Gemini emergency intake demo
 
