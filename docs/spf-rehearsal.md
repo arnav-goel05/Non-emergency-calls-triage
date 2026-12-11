@@ -1,18 +1,38 @@
 # Rehearse the Atlas SPF demo
 
-Use fictional details throughout. All calls, handoffs and actions in this walkthrough are simulations. The presenter cue page contains six scripts and checkpoints.
+Use fictional details throughout. All calls, handoffs and actions in this walkthrough are simulations.
 
-## Set up two Chrome views
+## Start Atlas
 
-1. From the repository root, run `npm ci` with Node.js 22.13 or later. Set `OPENAI_API_KEY` in the ignored `.env.local` using a project with access to `gpt-live-1.1`. Run `npm run dev`.
-2. Open [Operator](http://127.0.0.1:8787/) in Chrome. In **Scenarios**, choose the rehearsal. Each choice resets the previous session and prepares a fresh one.
-3. Select **Copy caller link** and open the new link in a second Chrome window. Keep both views visible. For a narrow layout check, give the Caller window a portrait viewport around 360 × 780 CSS pixels. On that view, verify that the phone header, call status, mute and end-call controls are visible or reachable by scrolling.
-4. Open **Presenter cues** in the dashboard or use the [separate cue page](http://127.0.0.1:8787/spf-presenter.html) for the caller actor. The dashboard can open the selected script in a separate tab. The in-app **Caller** view also has cues when opened in the dashboard's own tab. A copied Caller link has only access to the call. The cues are browser content and Atlas learns the details through spoken input.
-5. The caller uses **Start call**, grants microphone access, and waits for the audible disclosure before speaking. A second person stays at the dashboard and grants microphone access when answering. Use headphones or separate rooms where possible so the other view's audio does not feed back into either microphone. Both live views must be able to reach the same origin in a secure context such as localhost.
+1. From the repository root, run `npm ci` with Node.js 22.13 or later. Set `OPENAI_API_KEY` in the ignored `.env.local` in the checkout you are running. Use a project with access to `gpt-live-1.1`.
+2. If you want labeled Voyager tiles, also set `CARTO_BASEMAP_KEY` in that checkout’s `.env.local`. Linked worktrees use the primary checkout’s key when they have no local or process setting. Atlas uses OneMap GreyLite when the key is absent.
+3. Run `npm run dev` and open [Operator](http://127.0.0.1:8787/) in Chrome.
 
-Inspect the finished transcript and diagnostics before moving to the next scenario. Copy the new Caller link after every launch. The previous link expires with the reset. Keep the Caller tab open until the audio check finishes.
+## Run automatic playback from Operator
 
-## Run the six calls
+1. Select a call in **Scenarios**. It starts a fresh session, plays the disclosure, and uses the browser’s audio output for the scripted caller and live Atlas replies. It runs without a microphone or a second window.
+2. Check the **Playing** banner and listen from the Operator tab. To check the Caller status at the same time, use **Copy caller link** and open the link in a second Chrome window. Copy a new link for each run. The previous link expires when its session is reset.
+3. Use **Pause** to let the current speaker finish and hold the next scripted turn and countdowns. Confirm **Play** resumes from that point. If playback pauses at a waiting checkpoint, note the checkpoint and the actual call state. Use **Play** to continue waiting or select the scenario again for a fresh run. **Reset** ends the run and returns to setup.
+4. Review the finished audio in **Call transcript** and inspect the transcript and diagnostics before resetting or choosing another scenario. Check that the previous Caller link expires and the next run starts with an empty transcript and no audio from the previous call.
+
+| Scenario | Check in the dashboard and audio |
+| --- | --- |
+| Lost item on the MRT | Hear the North South Line correction to Downtown Line. Open the original and updated excerpts and verify the final SBS Transit guidance and its source. |
+| Recent scam transfer | Listen for the full bank-first guidance, the correction from $480 to $485 and the caller’s confirmation of the revised draft. Check **Draft ready** and the supporting excerpts and source links. |
+| Neighbour complaint turns urgent | Observe the urgent alert and operator connection on the same call. Listen for the simulated operator and caller exchange and verify that both voices are present in replay. |
+| Silent call | Listen for one spoken check and verify **No response · unresolved**. Pause during a silence wait and confirm the countdown holds until you resume. |
+| Urgent handoff with no answer | Pause during the handoff wait and confirm the countdown holds until you resume. Check **Operator did not answer** and listen to the full emergency fallback. |
+| Unclear speech | Listen for one completed repeat request between the two hesitation clips. Check for an ordinary handoff request or record the actual outcome and waiting checkpoint if recognition takes a different path. |
+| MRT line correction during interruption | Hear the correction while Atlas is speaking. Check the interrupted turn, the original and corrected evidence, and the updated Downtown Line guidance. |
+
+## Rehearse a manual microphone call
+
+1. From the Operator setup screen, select **Start demo session**. If an automatic run is open, use its **Reset** button to return to setup.
+2. Open **Caller** in the same tab, or use **Copy caller link** and open it in a second Chrome window to keep the dashboard visible. For a narrow layout check, use a Caller viewport around 360 × 780 CSS pixels and verify that the phone header, call status, **Mute** and **End call** are reachable.
+3. For a scripted manual call, open the [separate presenter cue page](http://127.0.0.1:8787/spf-presenter.html) and choose the matching script. The cues are browser content and Atlas learns the details through spoken input.
+4. In Caller, choose **Start call**, grant microphone access and wait for the audible disclosure. A second person stays at the dashboard and grants microphone access when answering a handoff. Both views must be able to reach the same origin in a secure context such as localhost. Use headphones or separate rooms when possible to prevent feedback. Keep the Caller tab open until the audio check finishes.
+
+### Manual checkpoints
 
 | Scenario | Observe in the caller audio and dashboard |
 | --- | --- |
@@ -51,7 +71,7 @@ Summarise the number of attempts and counts for routine guidance, urgent handoff
 
 ## Automated checks and live checks
 
-Run `npm run check` for syntax and `node --test tests/spf-*.test.js` for route, evidence, playback, handoff, recovery and reset fixtures. These tests exercise the application with scripted provider and browser events. Use a live paired Chrome rehearsal to verify GPT-Live speech recognition, complete audible replies, microphone permissions, two-way audio and measured elapsed times. The table above is a recording template.
+Run `npm run check` for syntax and `node --test tests/spf-*.test.js` for route, evidence, playback, handoff, recovery and reset fixtures. These tests exercise the application with scripted provider and browser events. In live Chrome, use **Scenarios** to rehearse all seven calls with GPT-Live and listen to the dashboard audio and replay. Also make a manual call with the paired views to check microphone permissions and two-way audio. Record the tested revision and actual outcomes, including any pauses on provider deviations, in the template above.
 
 ## Independent Chrome rehearsal, 10 December 2026 SGT
 
