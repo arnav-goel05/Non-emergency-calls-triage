@@ -54,10 +54,18 @@ const JOURNEY_CAPTURES = [
 ];
 
 const ITEM_NAME = String.raw`(?<item>[\p{L}\p{N}][\p{L}\p{N}'’ -]*?)`;
+const ITEM_STILL_ON_RAIL = new RegExp(
+  String.raw`^\s*(?:(?:actually|sorry)[, ]+)?(?:(?:maybe|perhaps|possibly|i think)\s+)?(?:my|our)\s+${ITEM_NAME}\s+(?:is|was|might be|may be|could be)\s+still\s+(?:on|in|at)\s+[^,]{0,60}\b(?:mrt|train|rail|station|platform|line)\b`, 'diu',
+);
 const ITEM_MENTIONS = [
   new RegExp(String.raw`\b(?:i|we)(?:['’]ve| have| had)?\s+(?:(?:just|only|simply|maybe|possibly|might have|may have|could have)\s+)?(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|our|a|an|the)\s+${ITEM_NAME}(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|,|$)`, 'diu'),
-  new RegExp(String.raw`^\s*(?:(?:maybe|perhaps|possibly|i think)\s+)?(?:my|our)\s+${ITEM_NAME}\s+(?:is|was|might be|may be|could be)\s+still\s+(?:on|in|at)\s+[^,]{0,60}\b(?:mrt|train|rail|station|platform|line)\b`, 'diu'),
+  ITEM_STILL_ON_RAIL,
 ];
+
+export function identifiesMrtLoss(text) {
+  return TRANSPORT.test(text) && (LOSS.test(text) ||
+    callerClauses(text).some(clause => !clause.question && ITEM_STILL_ON_RAIL.test(clause.text)));
+}
 
 function lostItemMentions(text) {
   return callerClauses(text).flatMap(clause => {
@@ -209,7 +217,7 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
   const clean = normalized(value);
   switch (field) {
     case LOST_PROPERTY_FIELDS.intent:
-      return clean === 'mrt lost property' && TRANSPORT.test(exact) && LOSS.test(exact)
+      return clean === 'mrt lost property' && identifiesMrtLoss(exact)
         ? { value: 'mrt-lost-property' }
         : null;
     case LOST_PROPERTY_FIELDS.line:

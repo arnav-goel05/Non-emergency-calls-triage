@@ -223,6 +223,14 @@ test('keeps an asserted item confirmed when the route is uncertain', () => {
   assert.deepEqual(run.speech.map(({ route }) => route), ['clarify-operator', 'rail-lost-property']);
 });
 
+test('identifies a left-behind rail item before the caller discusses theft', () => {
+  const run = fixture();
+  run.fragment('My grey laptop sleeve is still on the East-West Line train.');
+  run.advance(850);
+  assert.equal(run.state.details.find(({ label }) => label === 'Lost item')?.value, 'grey laptop sleeve');
+  assert.equal(run.speech.at(-1).route, 'clarify-theft');
+});
+
 test('uses the caller’s account denial and excludes a quoted third-party transfer', () => {
   const run = fixture();
   const event = run.fragment('I think a text was a scam. My cousin forwarded “I transferred $485 by PayNow yesterday.” I did not send any money and nobody got into my bank account.');
@@ -261,6 +269,27 @@ test('uses a direct denial of financial access and keeps other or uncertain deni
     run.fragment(`It was a scam text. I did not send money. ${claim}`);
     run.advance(850);
     assert.equal(run.speech.at(-1).id, expected, claim);
+  }
+});
+
+test('keeps transfer facts and evidence separate from adjacent money-shaped passwords', () => {
+  for (const statement of [
+    'I transferred S$480 through PayNow ten minutes ago and shared my banking password S$987654.',
+    'I shared my banking password S$987654 and paid a scammer S$480 ten minutes ago.',
+    'I sent S$480 through PayNow ten minutes ago and my banking password is S$987654.',
+  ]) {
+    const run = fixture();
+    run.fragment(`It was a scam. ${statement}`);
+    run.advance(850);
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+
+    const rows = scamRows(run.state);
+    const amount = rows.find(({ label }) => label === 'Transfer amount');
+    assert.equal(amount?.value, 'S$480', statement);
+    assert.deepEqual(amount.evidence.map(({ text }) => text), ['S$480']);
+    assert.equal(rows.find(({ label }) => label === 'Transfer timing')?.value, 'ten minutes ago');
+    assert.equal(rows.find(({ label }) => label === 'Money transfer')?.value, 'Transferred');
+    assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, run.speech]), /987654/);
   }
 });
 
