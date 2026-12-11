@@ -5,10 +5,12 @@ import { createSpfScenarioHandoff } from './spf-scenario-handoff.js';
 import { createSpfScenarios, renderScenarioStatus } from './spf-scenarios.js';
 import { createSpfScenarioRunner } from './spf-scenario-runner.js';
 import { mrtScenario } from './spf-scenario-mrt.js';
+import { scenarioScripts } from './spf-scenario-scripts.js';
 import { createSpfMap } from './spf-map.js';
 import { createSpfTranscript } from './spf-transcript.js';
 import { createSpfReplayPlayer } from './spf-replay-player.js';
 
+const scriptsById = { ...scenarioScripts, 'mrt-lost-item': mrtScenario };
 const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
 const sessionKey = 'atlas-spf-session';
@@ -51,7 +53,7 @@ const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'),
 }));
 const scenarios = sharedCaller ? null : createSpfScenarios({
   launch: launchScenario,
-  available: id => id === 'mrt-lost-item',
+  available: id => Object.hasOwn(scriptsById, id),
   pause: () => scenarioRunner?.pause(),
   resume: () => scenarioRunner?.resume(),
   onError: (error) => errorText(error.message),
@@ -604,7 +606,7 @@ async function launchScenario(scenario) {
       scenarioHandoff = handoff;
       if (handoff) handoff.update('operator', retainedDashboard);
       const runner = createSpfScenarioRunner({
-        script: mrtScenario,
+        script: scriptsById[scenario.id],
         voice: callerVoice,
         answer: handoff && (async options => {
           operatorAnswering = true;
