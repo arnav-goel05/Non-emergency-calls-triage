@@ -20,7 +20,7 @@ const nounWord = String.raw`(?!(?:and|or|but|nor|that|who|am|is|are|was|were|has
 const nounPhrase = `${nounWord}(?: ${nounWord}){0,3}`;
 const determiner = '(?:my|our|your|his|her|their|the|this|that|a|an)';
 const premisesOwner = `(?:(?:${determiner} )?${nounPhrase}(?:'s|s')|${determiner})`;
-const dangerNow = new RegExp(String.raw`\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to ${premisesOwner} (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt|attack|hit|punch|kick|beat|strangle|choke)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b`, 'i');
+const dangerNow = new RegExp(String.raw`\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to (?<entryOwner>${premisesOwner}) (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt|attack|hit|punch|kick|beat|strangle|choke)|(?:smash(?:ing)?|kick(?:ing)?) (?:(?<doorOwner>${premisesOwner}) )?(?:(?:front|back) )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b`, 'i');
 // A current threat without the intended harm, or a statement of unsafety,
 // requires the safety question rather than a confirmed-danger handoff.
 const unspecifiedThreat = /\bthreatening (?:me|us|him|her|them|someone|people|(?:my|our) \w+)\b/i;
@@ -35,7 +35,15 @@ const dangerKind = cue => {
   if (/^(?:(?:immediate|real) danger|in danger)/i.test(cue)) return 'safety';
   return cue.replace(/(?:ing|s)$/, '');
 };
-const forceAgainstDoor = /\bsmashing into (?:my|our) (?:front )?door\b/i;
+// Generic articles do not identify a second premises. Keep corrections compatible
+// when the speaker gives no owner or uses another label for the same residence.
+function dangerReferent(cue) {
+  const owner = cue.groups?.entryOwner ?? cue.groups?.doorOwner;
+  if (!owner || /^(?:the|this|that|a|an)$/.test(owner)) return undefined;
+  return owner.replace(/^our$/, 'my').replace(/neighbour/g, 'neighbor');
+}
+
+const forceAgainstDoor = /\bsmashing into (?<doorOwner>my|our) (?:front )?door\b/i;
 // Live captions can drop the apostrophe or the whole possessive suffix before ‘shoulder’.
 const bodyImpact = /\b(?:(?:his|her|their|someone's|my neighbou?r(?:'?s)?) shoulder|someone|somebody|he|she|they|my neighbou?r)\s+(?:is|are)\s+$/i;
 const forceEvidence = /\b(?:over and over|repeatedly|(?:the (?:door )?frame|the door) is (?:splintering|breaking|giving way))\b/i;
@@ -60,7 +68,9 @@ const denial = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|witho
 const subjectLocation = `(?:(?:at|by|in|near|on|outside|inside|from) ${determiner} ${nounPhrase}|here|there|nearby|upstairs|downstairs|outside|inside)`;
 const negativeActor = `(?:nobody|no one)(?: (?:else|at all|${subjectLocation})){0,3}`;
 const negativeSubject = new RegExp(String.raw`\b${negativeActor}(?:'s| (?:is|was))?(?: (?:actually|currently|still|right now|in))?\s*$`, 'i');
-const positiveActor = `(?:he|she|they|i|we|someone|somebody|${determiner} ${nounPhrase})(?: ${subjectLocation})?`;
+const actorCount = String.raw`(?:[1-9][0-9]{0,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|a few|a couple of)`;
+const countedActor = `${actorCount} (?:${nounWord} ){0,2}(?:people|persons?|men|man|women|woman|guys?|neighbou?rs?|intruders?|suspects?|adults?|teenagers?|children|kids?|strangers?|officers?)`;
+const positiveActor = `(?:he|she|they|i|we|someone|somebody|${countedActor}|${determiner} ${nounPhrase})(?: ${subjectLocation})?`;
 const independentSubject = new RegExp(String.raw`^(?:${negativeActor}|${positiveActor})(?: (?:am|is|are|was|were|isn't|aren't|has|have|do|does|don't|doesn't)|'(?:m|s|re))\b`, 'i');
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
 const noCurrentDanger = /^(?:(?:yes|no|yeah|nope)[, ]+)?(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|(?:he|she|someone|everyone|my \w+|our \w+) is) not (?:in (?:immediate )?danger|at risk)\b|^(?:(?:yes|no|yeah|nope)[, ]+)?(?:he|she|someone|everyone|my \w+|our \w+) isn't in (?:immediate )?danger\b/i;
@@ -108,12 +118,15 @@ function dangerAssertion(value) {
   }
   clauses.push({ start, end: value.length, transition });
   let fictional = false;
-  const assertions = new Map();
-  const remember = (kind, assertion) => {
-    assertions.delete(kind);
-    assertions.set(kind, assertion);
+  let assertions = [];
+  const forget = (kind, referent) => {
+    assertions = assertions.filter(assertion => assertion.kind !== kind ||
+      assertion.referent && referent && assertion.referent !== referent);
   };
-  const retractLast = () => assertions.delete([...assertions.keys()].at(-1));
+  const remember = (kind, assertion) => {
+    forget(kind, assertion.referent);
+    assertions.push({ ...assertion, kind });
+  };
   let priorImpact;
   for (const clause of clauses) {
     const original = visible.slice(clause.start, clause.end);
@@ -122,16 +135,16 @@ function dangerAssertion(value) {
     priorImpact = undefined;
     if (clause.transition || returnToPresent.test(text)) fictional = false;
     if (retraction.test(text)) {
-      assertions.clear();
+      assertions = [];
       continue;
     }
     // A qualifier can retract the previous assertion without framing the next one.
     if (fictionalQualifier.test(text) || historicalQualifier.test(text)) {
-      retractLast();
+      assertions.pop();
       continue;
     }
     if (fictionalRetraction.test(text)) {
-      assertions.clear();
+      assertions = [];
       fictional = true;
       continue;
     }
@@ -158,11 +171,11 @@ function dangerAssertion(value) {
     if (cue && (denial.test(beforeCue) || negativeSubject.test(beforeCue) || safeAnswer.test(text))) {
       const denied = text.slice(cue.index);
       for (const match of denied.matchAll(new RegExp(dangerNow.source, 'gi'))) {
-        assertions.delete(dangerKind(match[0]));
+        forget(dangerKind(match[0]), dangerReferent(match));
       }
-      if (unsafeStatement.test(denied)) assertions.delete('caller-unsafe');
-      if (unspecifiedThreat.test(denied)) assertions.delete('threat');
-      if (cue === impact) assertions.delete('door-impact');
+      if (unsafeStatement.test(denied)) forget('caller-unsafe');
+      if (unspecifiedThreat.test(denied)) forget('threat');
+      if (cue === impact) forget('door-impact', dangerReferent(impact));
       continue;
     }
     if (historic.test(text) || pastLink.test(beforeCue)) continue;
@@ -171,16 +184,17 @@ function dangerAssertion(value) {
         qualifiedDanger.test(cue[0]) && !unsafeStatement.test(cue[0]))) {
       const grounded = {
         level: !clearCue || uncertainty.test(text) ? 'unclear' : 'urgent',
-        start: clause.start + original.length - original.trimStart().length, end: clause.end,
+        start: clause.start + original.length - original.trimStart().length,
+        end: clause.start + original.trimEnd().length,
         bounded,
+        referent: dangerReferent(cue),
         explicit: presentLink.test(beforeCue) || independentDanger.test(cue[0]),
       };
       if (cue === impact && !forceEvidence.test(text.slice(impact.index))) priorImpact = grounded;
       else remember(dangerKind(cue[0]), grounded);
     }
   }
-  const active = [...assertions.values()];
-  return active.findLast(assertion => assertion.level === 'urgent') ?? active.at(-1) ?? null;
+  return assertions.findLast(assertion => assertion.level === 'urgent') ?? assertions.at(-1) ?? null;
 }
 
 export function findImmediateDangerClause(value) {

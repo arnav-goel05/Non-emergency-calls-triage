@@ -2575,6 +2575,52 @@ test('SPF preserves independently asserted forced entry beside a denied door kic
   }
 });
 
+test('SPF HTTP and SSE scope entry and door-impact denials to the reported premises', async t => {
+  for (const [statement, danger] of [
+    ['Someone is breaking into my neighbour’s flat right now and nobody at all is breaking into my flat.', 'Someone is breaking into my neighbour’s flat right now'],
+    ['No one at all is kicking my door and two people are breaking into my neighbour’s flat right now.', 'two people are breaking into my neighbour’s flat right now.'],
+    ['Someone is breaking into my neighbour’s flat right now. Someone is breaking into my flat right now but nobody is breaking into my flat.', 'Someone is breaking into my neighbour’s flat right now.'],
+    ['Someone is kicking my neighbour’s door right now but nobody is kicking my door.', 'Someone is kicking my neighbour’s door right now'],
+    ['Someone is breaking into my neighbour’s flat right now and nobody at all is breaking into my neighbour’s flat.'],
+    ['Someone is breaking into my flat right now but nobody is breaking into my apartment.'],
+    ['Someone is kicking my door right now, but nobody is kicking my door.'],
+  ]) {
+    await t.test(statement, async t => {
+      const call = await scenario(t);
+      call.say('My neighbour is shouting in the corridor.');
+      assert.equal((await call.speech()).id, 'neighbour-intake');
+      const operatorSse = await call.operatorEvents();
+      t.after(operatorSse.close);
+
+      const [caption] = call.say(statement);
+      const state = await call.state();
+      assert.equal(state.handoff?.priority, danger ? 'urgent' : undefined);
+      if (!danger) {
+        const streamed = await operatorSse.until(snapshot => snapshot.transcript.some(row => row.eventId === caption.event_id));
+        for (const snapshot of [state, streamed]) {
+          assert.equal(snapshot.urgency, 'Routine');
+          assert.equal(snapshot.handoff, null);
+          assert.equal(snapshot.details.some(row => row.label === 'Current danger'), false);
+        }
+        assert.equal((await call.speech()).id, 'neighbour-intake');
+        return;
+      }
+      const streamed = await operatorSse.until(snapshot => snapshot.handoff?.priority === 'urgent' &&
+        snapshot.details.some(row => row.label === 'Current danger'));
+      for (const snapshot of [state, streamed]) {
+        assert.equal(snapshot.handoff.dangerConfirmed, true);
+        assert.deepEqual(snapshot.handoff.evidenceIds, [caption.event_id]);
+        const detail = snapshot.details.find(row => row.label === 'Current danger');
+        assert.equal(detail.value, danger);
+        const [{ eventId, start, end }] = detail.evidence;
+        assert.equal(eventId, caption.event_id);
+        assert.equal(caption.delta.slice(start, end), danger);
+      }
+      assert.equal((await call.speech()).id, 'handoff-notice');
+    });
+  }
+});
+
 test('SPF HTTP recognizes a live physical break-in at another home', async t => {
   const call = await scenario(t);
   call.say('My neighbour is shouting in the corridor.');
