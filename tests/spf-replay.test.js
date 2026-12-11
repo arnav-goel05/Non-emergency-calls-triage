@@ -74,3 +74,28 @@ test('SPF assistant replay anchors consecutive deltas in one decoded burst and c
     { eventId: 'second', startMs: 1350, endMs: 1570 },
   ]);
 });
+
+test('SPF assistant replay keeps a gated caption off later audio beyond its receipt window', () => {
+  assert.deepEqual(replayIntervals({
+    rawProvider: [[1000, 1300], [1955, 2300]], provider: [[1955, 2300]],
+  }, [['gated', 0, 1100, 1300]]), []);
+});
+
+test('SPF assistant replay keeps the played prefix of an interruption before the next caption', () => {
+  const activity = [[1000, 1300], [1700, 2300]];
+  assert.deepEqual(replayIntervals({
+    rawProvider: activity, provider: activity,
+  }, [['interrupted', 0, 1000, 1300], ['next', 1600, 2200, 2310]]), [
+    { eventId: 'interrupted', startMs: 1000, endMs: 1300 },
+    { eventId: 'next', startMs: 1700, endMs: 2300 },
+  ]);
+});
+
+test('SPF assistant replay keeps only the common prefix when a later burst could be a different reply', () => {
+  const activity = [[1000, 1300], [1700, 2300]];
+  assert.deepEqual(replayIntervals({
+    rawProvider: activity, provider: activity,
+  }, [['assistant', 0, 1000, 1300]]), [
+    { eventId: 'assistant', startMs: 1000, endMs: 1300 },
+  ]);
+});

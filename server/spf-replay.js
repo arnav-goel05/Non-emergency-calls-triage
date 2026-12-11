@@ -152,17 +152,12 @@ const onsetTolerance = 50;
 // Bound alignment work for sessions with densely overlapping caption windows.
 const maxPlacementWork = 120_000;
 const maxAlignmentCells = 500_000;
-const burstStart = burst => burst.start;
 
-function assistantRange(bursts, burst, caption, start) {
-  const { duration, receipt } = caption;
-  if (start > receipt + assistantReceiptLead) return;
-  const expectedEnd = duration === undefined ? burst.end : start + duration;
-  const boundary = bursts[firstEndingAfter(bursts, expectedEnd - 1, burstStart) - 1].end;
-  const end = Math.min(expectedEnd, boundary);
-  if (end <= receipt - assistantReceiptLag) return;
+function assistantRange(caption, start, expectedEnd, boundary, cutoff = boundary) {
+  const end = Math.min(expectedEnd, cutoff);
+  if (end <= caption.receipt - assistantReceiptLag) return;
   const boundaryPenalty = Math.min(250, Math.abs(expectedEnd - boundary));
-  const receiptPenalty = Math.max(start - receipt, receipt - end, 0) / 4;
+  const receiptPenalty = Math.max(start - caption.receipt, caption.receipt - end, 0) / 4;
   // Matching a plausible fragment is stronger evidence than receipt proximity
   // alone. A delay or truncated burst can make even a correct match imperfect.
   return { start, end, score: 460 - boundaryPenalty - receiptPenalty };
@@ -174,32 +169,40 @@ function assistantPlacements(captions, bursts) {
   for (const [row, caption] of captions.entries()) {
     const earliest = caption.receipt - assistantReceiptLag - (caption.duration ?? 0);
     for (let index = firstEndingAfter(bursts, earliest, burstEnd); index < bursts.length; index++) {
-      const burst = bursts[index];
-      if (burst.start > caption.receipt + assistantReceiptLead) break;
-      if (++work > maxPlacementWork) return;
-      const range = assistantRange(bursts, burst, caption, burst.start);
-      if (!range) continue;
-      const ranges = [range];
-      let score = range.score;
-      rows[row].push({ ranges: [...ranges], start: burst.start, end: range.end, nextRow: row + 1, score });
+      const { start: onset, end: onsetBurstEnd } = bursts[index];
+      if (onset > caption.receipt + assistantReceiptLead) break;
+      const preceding = [];
+      let prefixScore = 0;
+      for (let lastRow = row; lastRow < captions.length; lastRow++) {
+        const last = captions[lastRow];
+        const start = onset + last.offset - caption.offset;
+        if (start > last.receipt + assistantReceiptLead) break;
+        const expectedEnd = last.duration === undefined ? onsetBurstEnd : start + last.duration;
 
-      // Interior starts need an onset anchor in the same decoded burst. Offer
-      // these fragments as a single placement so the anchor cannot be skipped.
-      for (let nextRow = row + 1; nextRow < captions.length; nextRow++) {
-        const next = captions[nextRow];
-        const previous = captions[nextRow - 1];
-        const start = burst.start + next.offset - caption.offset;
-        if (start >= burst.end || start <= ranges.at(-1).start ||
-            previous.duration === undefined || next.offset < previous.offset + previous.duration - onsetTolerance) break;
-        const continued = assistantRange(bursts, burst, next, start);
-        if (!continued) break;
-        work += ranges.length + 1;
-        if (work > maxPlacementWork) return;
-        const preceding = ranges.at(-1);
-        ranges[ranges.length - 1] = { ...preceding, end: Math.min(preceding.end, start) };
-        ranges.push(continued);
-        score += continued.score;
-        rows[row].push({ ranges: [...ranges], start: burst.start, end: continued.end, nextRow: nextRow + 1, score });
+        // The fragment can end at any compatible decoded boundary. Keeping
+        // clipped alternatives allows the next fragment to claim a later burst.
+        for (let endIndex = index; endIndex < bursts.length; endIndex++) {
+          const burst = bursts[endIndex];
+          if (burst.start >= expectedEnd || burst.start > last.receipt + assistantReceiptLead) break;
+          work += preceding.length + 1;
+          if (work > maxPlacementWork) return;
+          const range = assistantRange(last, start, expectedEnd, burst.end);
+          if (range) rows[row].push({
+            ranges: [...preceding, range], start: onset, end: range.end, nextRow: lastRow + 1,
+            score: prefixScore + range.score,
+          });
+        }
+
+        // An interior caption start needs an anchor in this same burst. Bundle
+        // it with its predecessors, which must finish before that interior start.
+        const next = captions[lastRow + 1];
+        if (!next || last.duration === undefined) break;
+        const nextStart = onset + next.offset - caption.offset;
+        if (nextStart >= onsetBurstEnd || nextStart <= start || nextStart < expectedEnd - onsetTolerance) break;
+        const anchored = assistantRange(last, start, expectedEnd, onsetBurstEnd, nextStart);
+        if (!anchored) break;
+        preceding.push(anchored);
+        prefixScore += anchored.score;
       }
     }
   }
