@@ -87,6 +87,25 @@ test('volunteered credentials are absent from bank and draft evidence while the 
   }
 });
 
+test('a transfer and credential disclosure in one clause keep separate safe evidence', () => {
+  const disclosure = 'I shared my FictionalExample banking password';
+  const transfer = 'I transferred 600 dollars ten minutes ago';
+  for (const text of [`${transfer} and ${disclosure}.`, `${disclosure} and ${transfer}.`]) {
+    const { ledger, scam, receive } = scenario();
+    receive(text, 100);
+    const [transferAnchor] = ledger.get(SCAM_FIELDS.transferStatus).evidence;
+    const [accountAnchor] = ledger.get(SCAM_FIELDS.accountCompromised).evidence;
+    assert.match(transferAnchor.text, /^I transferred 600 dollars ten minutes ago/);
+    assert.equal(accountAnchor.text, 'banking password');
+    assert.equal(transferAnchor.eventId, accountAnchor.eventId);
+    const bank = scam.decision();
+    assert.doesNotMatch(JSON.stringify(bank.evidence), /FictionalExample/);
+    assert.ok(scam.playback({ id: bank.id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    assert.doesNotMatch(JSON.stringify(scam.snapshot().reportDraft.evidence), /FictionalExample/);
+  }
+});
+
 test('a caller correction invalidates the old draft, and only a new reviewed revision can become ready', () => {
   const { scam, hear, capture, discloseTransfer, receive } = scenario();
   const transfer = discloseTransfer();

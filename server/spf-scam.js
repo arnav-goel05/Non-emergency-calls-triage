@@ -293,23 +293,34 @@ function captureFacts(ledger, current, answerField) {
     }).ok;
   };
 
-  const clauses = scamClauses(text).filter(clause => clause.text.trim()).reverse();
-  for (const clause of clauses) {
-    const start = clause.start + clause.text.length - clause.text.trimStart().length;
-    if (binaryValues[SCAM_FIELDS.transferStatus].some(value =>
-      propose(SCAM_FIELDS.transferStatus, value, start, start + clause.text.trim().length))) break;
+  const clauses = scamClauses(text.replace(/[’‘]/g, "'")).filter(clause => clause.text.trim()).reverse().map(clause => {
+    const denial = noCompromise.exec(clause.text);
+    return { ...clause, exposure: denial ?? compromised.exec(clause.text), denied: Boolean(denial) };
+  });
+  const transferExcerpts = clauses.flatMap(({ text, start, exposure }) => {
+    if (!exposure?.groups.credential) return [{ text, start }];
+    // A transfer may be volunteered alongside an exposure. Keep its evidence
+    // in the adjacent assertion, outside the credential disclosure.
+    const before = { text: text.slice(0, exposure.index), start };
+    const exposureEnd = exposure.index + exposure[0].length;
+    const next = /\b(?:and|then|so)\s+(?=(?:i|we)\b)/i.exec(text.slice(exposureEnd));
+    if (!next) return [before];
+    const after = exposureEnd + next.index + next[0].length;
+    return [{ text: text.slice(after), start: start + after }, before];
+  });
+  for (const excerpt of transferExcerpts) {
+    const start = excerpt.start + excerpt.text.length - excerpt.text.trimStart().length;
+    if (excerpt.text.trim() && binaryValues[SCAM_FIELDS.transferStatus].some(value =>
+      propose(SCAM_FIELDS.transferStatus, value, start, start + excerpt.text.trim().length))) break;
   }
 
-  const accountText = text.replace(/[’‘]/g, "'");
-  for (const clause of clauses) {
+  for (const { start: offset, exposure, denied } of clauses) {
+    if (!exposure) continue;
     // Keep any volunteered credential values out of the structured evidence.
-    const asserted = accountText.slice(clause.start, clause.start + clause.text.length);
-    const span = noCompromise.exec(asserted) ?? compromised.exec(asserted);
-    if (!span) continue;
-    const end = clause.start + span.index + span[0].length;
-    const credential = span.groups.credential;
-    const start = credential ? end - credential.length : clause.start + span.index;
-    const value = noCompromise.test(asserted) ? 'not_compromised' : 'compromised';
+    const end = offset + exposure.index + exposure[0].length;
+    const credential = exposure.groups.credential;
+    const start = credential ? end - credential.length : offset + exposure.index;
+    const value = denied ? 'not_compromised' : 'compromised';
     if (propose(SCAM_FIELDS.accountCompromised, value, start, end)) break;
   }
 
