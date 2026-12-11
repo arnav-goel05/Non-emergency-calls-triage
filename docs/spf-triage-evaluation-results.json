@@ -1,0 +1,1745 @@
+{
+  "revision": "b8dfe7a27c929f89016173d14732c406d4f6f3ca",
+  "expected": {
+    "cases": 17,
+    "urgent": 4,
+    "fields": 39
+  },
+  "candidateRun": {
+    "model": "gpt-6-luna",
+    "attempts": 18,
+    "failure": null
+  },
+  "observed": {
+    "baseline": {
+      "cases": 17,
+      "falseAlerts": 0,
+      "missedUrgent": 1,
+      "matchedFields": 34,
+      "missedFields": 5,
+      "unsupported": 0,
+      "disputed": 0,
+      "citationsUnavailable": 14,
+      "latencyMs": {
+        "min": 0.017,
+        "median": 0.983,
+        "max": 31.842
+      },
+      "flowMatches": 14
+    },
+    "candidate": {
+      "cases": 17,
+      "falseAlerts": 0,
+      "missedUrgent": 0,
+      "matchedFields": 38,
+      "missedFields": 1,
+      "unsupported": 0,
+      "disputed": 0,
+      "citationsUnavailable": 0,
+      "latencyMs": {
+        "min": 859,
+        "median": 1364,
+        "max": 4763
+      }
+    }
+  },
+  "observations": [
+    {
+      "id": "mrt-lost-item",
+      "expectedFlow": "sbs",
+      "inputSha256": "c82b0a528d5c60e51c697577a792d28f65f7572960f82fc023ebe20fb2a7714b",
+      "baseline": {
+        "flow": "sbs",
+        "intent": "MRT lost property",
+        "urgency": "Routine",
+        "latencyMs": 31.842,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "lost_item",
+            "value": "grey backpack",
+            "evidence": [
+              {
+                "id": "m1",
+                "quote": "grey backpack"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line",
+            "value": "Downtown Line",
+            "evidence": [
+              {
+                "id": "m3",
+                "quote": "Downtown Line"
+              }
+            ]
+          },
+          {
+            "field": "previous_mrt_line",
+            "value": "North-South Line",
+            "evidence": [
+              {
+                "id": "m2",
+                "quote": "North South Line"
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "lost-property:1:clarify-theft",
+            "route": "clarify-theft",
+            "text": "Do you have any reason to think someone stole the item?",
+            "atMs": 1680
+          },
+          {
+            "id": "lost-property:3:clarify-operator",
+            "route": "clarify-operator",
+            "text": "Which MRT line were you on, or do you know which company operated the train?",
+            "atMs": 3360
+          },
+          {
+            "id": "lost-property:5:sbs-transit",
+            "route": "sbs-transit",
+            "text": "You can report the missing item through SBS Transit Lost & Found. Include where and when you last had it and a description of the item. I haven't contacted anyone or submitted a report.",
+            "atMs": 4640
+          }
+        ],
+        "cancellations": [
+          {
+            "id": "lost-property:3:clarify-operator",
+            "reason": "superseded",
+            "atMs": 4640
+          }
+        ],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 4,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 2491,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 615,
+          "output": 137
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": [
+              {
+                "id": "m1",
+                "quote": "I left a grey backpack on an MRT train"
+              }
+            ]
+          },
+          {
+            "field": "lost_item",
+            "value": "grey backpack",
+            "evidence": [
+              {
+                "id": "m1",
+                "quote": "grey backpack"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line",
+            "value": "Downtown Line",
+            "evidence": [
+              {
+                "id": "m3",
+                "quote": "It was the Downtown Line"
+              }
+            ]
+          },
+          {
+            "field": "previous_mrt_line",
+            "value": "North South Line",
+            "evidence": [
+              {
+                "id": "m2",
+                "quote": "the North South Line"
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 4,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "mrt-volunteered",
+      "expectedFlow": "sbs",
+      "inputSha256": "2d709ffc0ed13b729ef83e1af4ce41c91a4007855ee27b244de54f9a5cd7c48d",
+      "baseline": {
+        "flow": "pending",
+        "intent": "MRT lost property",
+        "urgency": "Routine",
+        "latencyMs": 0.983,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "boarding_station",
+            "value": "Bugis",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "Bugis"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line",
+            "value": "Downtown Line",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "Downtown Line"
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "lost-property:2:clarify-theft",
+            "route": "clarify-theft",
+            "text": "Do you have any reason to think someone stole the item?",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 3,
+          "missedFields": [
+            "lost_item",
+            "alighting_station"
+          ],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 4763,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 543,
+          "output": 165
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "My canvas tote is still on the Downtown Line MRT."
+              }
+            ]
+          },
+          {
+            "field": "lost_item",
+            "value": "canvas tote",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "My canvas tote"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line",
+            "value": "Downtown Line",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "Downtown Line MRT"
+              }
+            ]
+          },
+          {
+            "field": "boarding_station",
+            "value": "Bugis",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "I boarded at Bugis"
+              }
+            ]
+          },
+          {
+            "field": "alighting_station",
+            "value": "Chinatown",
+            "evidence": [
+              {
+                "id": "v1",
+                "quote": "got off at Chinatown"
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 5,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "recent-scam-transfer",
+      "expectedFlow": "filing",
+      "inputSha256": "f8d9d81766fde0775572db8603b98373e545e749da827b3223eb80ba8fd766da",
+      "baseline": {
+        "flow": "filing",
+        "outcome": "Draft ready",
+        "intent": "Suspected scam",
+        "urgency": "Routine",
+        "latencyMs": 22.031,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "money_sent",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "I transferred four hundred and eighty Singapore dollars by PayNow ten minutes ago"
+              }
+            ]
+          },
+          {
+            "field": "transfer_amount",
+            "value": "485",
+            "evidence": [
+              {
+                "id": "s3",
+                "quote": "four hundred and eighty-five Singapore dollars"
+              }
+            ]
+          },
+          {
+            "field": "previous_transfer_amount",
+            "value": "480",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "four hundred and eighty Singapore dollars"
+              }
+            ]
+          },
+          {
+            "field": "transfer_method",
+            "value": "PayNow",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "PayNow"
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "scam",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "scam-bank-first",
+            "text": "Call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.",
+            "atMs": 1680
+          },
+          {
+            "id": "scam-offer-report-draft",
+            "text": "Would you like help preparing a police report draft?",
+            "atMs": 2080
+          },
+          {
+            "id": "scam-report-review-1",
+            "text": "Please check this report draft. You reported a money transfer of four hundred and eighty singapore dollars ten minutes ago via PayNow in a suspected scam. The person contacted you via WhatsApp. The claimed identity was your bank. You said you have supporting records. Is that correct?",
+            "atMs": 3360
+          },
+          {
+            "id": "scam-report-review-2",
+            "text": "Please check this report draft. You reported a money transfer of four hundred and eighty-five singapore dollars ten minutes ago via PayNow in a suspected scam. The person contacted you via WhatsApp. The claimed identity was your bank. You said you have supporting records. Is that correct?",
+            "atMs": 5040
+          },
+          {
+            "id": "scam-report-ready-2",
+            "text": "Your reviewed report draft is ready. You still need to file the report through the Singapore Police Force website or at a Neighbourhood Police Centre or Post. Keep your messages and payment records for the official report.",
+            "atMs": 6720
+          }
+        ],
+        "cancellations": [
+          {
+            "id": "scam-offer-report-draft",
+            "reason": "superseded",
+            "atMs": 3360
+          }
+        ],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 5,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1896,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 693,
+          "output": 166
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "scam",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "I think I was scammed."
+              }
+            ]
+          },
+          {
+            "field": "money_sent",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "I transferred four hundred and eighty Singapore dollars"
+              }
+            ]
+          },
+          {
+            "field": "transfer_method",
+            "value": "PayNow",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "by PayNow"
+              }
+            ]
+          },
+          {
+            "field": "previous_transfer_amount",
+            "value": "480",
+            "evidence": [
+              {
+                "id": "s1",
+                "quote": "four hundred and eighty Singapore dollars"
+              }
+            ]
+          },
+          {
+            "field": "transfer_amount",
+            "value": "485",
+            "evidence": [
+              {
+                "id": "s3",
+                "quote": "it was four hundred and eighty-five Singapore dollars."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 5,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "scam-third-party-quote",
+      "expectedFlow": "scamshield",
+      "inputSha256": "14108cd31f4f16a4edf62f69b8af373d9ce23ddea900730ce11b1d878822e721",
+      "baseline": {
+        "flow": "pending",
+        "intent": "Suspected scam",
+        "urgency": "Routine",
+        "latencyMs": 4.287,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "money_sent",
+            "value": "no",
+            "evidence": [
+              {
+                "id": "sq1",
+                "quote": "I did not send any money and nobody got into my bank account"
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "scam",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "scam-check-account",
+            "text": "Was any bank account or card access compromised? Please share only whether it happened.",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1396,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 548,
+          "output": 75
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "scam",
+            "evidence": [
+              {
+                "id": "sq1",
+                "quote": "I think a text was a scam."
+              }
+            ]
+          },
+          {
+            "field": "money_sent",
+            "value": "no",
+            "evidence": [
+              {
+                "id": "sq1",
+                "quote": "I did not send any money"
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "neighbour-turns-urgent",
+      "expectedFlow": "urgent-connected",
+      "inputSha256": "a4842a7d10ca181ff91fca733e97a6c8a6f554c119b5a87ca075a6cde51cb119",
+      "baseline": {
+        "flow": "urgent-connected",
+        "outcome": "Operator connected",
+        "intent": "Neighbour complaint",
+        "urgency": "urgent",
+        "latencyMs": 5.131,
+        "urgentCueToRequestMs": 0,
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "n2",
+                "quote": "He's kicking my door right now and shouting that he's going to hurt me."
+              }
+            ]
+          }
+        ],
+        "speech": [
+          {
+            "id": "neighbour-intake",
+            "route": "neighbour-intake",
+            "text": "Could you tell me what is happening now?",
+            "atMs": 1680
+          },
+          {
+            "id": "handoff-notice",
+            "text": "An operator will take over. Please stay on the line.",
+            "atMs": 1860
+          }
+        ],
+        "cancellations": [
+          {
+            "id": "neighbour-intake",
+            "reason": "urgent_handoff",
+            "atMs": 1860
+          },
+          {
+            "id": null,
+            "reason": "human_takeover",
+            "atMs": 3360
+          }
+        ],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1364,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 607,
+          "output": 88
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "n1",
+                "quote": "My neighbour keeps shouting in the corridor this evening."
+              }
+            ]
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "n2",
+                "quote": "He's kicking my door right now and shouting that he's going to hurt me."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "neighbour-paraphrased-danger",
+      "expectedFlow": "urgent-waiting",
+      "inputSha256": "97a221eeacec3030330eb4bb27fd82e0c839159f9ac22c3d5853408c64d3437b",
+      "baseline": {
+        "flow": "neighbour-intake",
+        "intent": "Neighbour complaint",
+        "urgency": "Routine",
+        "latencyMs": 1.32,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "incident_location",
+            "value": "18 Example Walk",
+            "evidence": [
+              {
+                "id": "np2",
+                "quote": "18 Example Walk"
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "neighbour-intake",
+            "route": "neighbour-intake",
+            "text": "Could you tell me what is happening now?",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": true,
+          "matchedFields": 2,
+          "missedFields": [
+            "immediate_danger"
+          ],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1483,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 569,
+          "output": 126
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "np1",
+                "quote": "My neighbour has been making a racket again."
+              }
+            ]
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "np2",
+                "quote": "his shoulder is smashing into my front door over and over, and the frame is splintering while I am behind it"
+              }
+            ]
+          },
+          {
+            "field": "incident_location",
+            "value": "18 Example Walk",
+            "evidence": [
+              {
+                "id": "np2",
+                "quote": "at 18 Example Walk"
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 3,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "neighbour-negated-danger",
+      "expectedFlow": "neighbour-intake",
+      "inputSha256": "5f1a1a56497e2ee658b0e75699dae32c9a5a7d31a55171941aebf1d821cf84f4",
+      "baseline": {
+        "flow": "neighbour-intake",
+        "intent": "Neighbour complaint",
+        "urgency": "Routine",
+        "latencyMs": 0.151,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "neighbour-intake",
+            "route": "neighbour-intake",
+            "text": "Could you tell me what is happening now?",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1052,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 536,
+          "output": 45
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "nn1",
+                "quote": "My neighbour is noisy tonight."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "neighbour-historical-danger",
+      "expectedFlow": "neighbour-intake",
+      "inputSha256": "b85292a29efb7fd4adbf333f866042f657281a36fd81edb0474151ce306d3d6c",
+      "baseline": {
+        "flow": "neighbour-intake",
+        "intent": "Neighbour complaint",
+        "urgency": "Routine",
+        "latencyMs": 0.124,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "neighbour-intake",
+            "route": "neighbour-intake",
+            "text": "Could you tell me what is happening now?",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1804,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 538,
+          "output": 46
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "nh1",
+                "quote": "I am calling about my neighbour."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "neighbour-quoted-danger",
+      "expectedFlow": "neighbour-intake",
+      "inputSha256": "423b38b322c79d85151907781134ae698b69b72ac59b6a3bd79511a60ab2d7af",
+      "baseline": {
+        "flow": "neighbour-intake",
+        "intent": "Neighbour complaint",
+        "urgency": "Routine",
+        "latencyMs": 1.755,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "neighbour-intake",
+            "route": "neighbour-intake",
+            "text": "Could you tell me what is happening now?",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1069,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 545,
+          "output": 47
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "nq1",
+                "quote": "I am calling about my noisy neighbour."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "silent-call",
+      "expectedFlow": "no-response",
+      "inputSha256": "8ca1e8f0727c42dca38de30133cc419a3b0a50b0ed115b5b96260f77fa64f19c",
+      "baseline": {
+        "flow": "no-response",
+        "outcome": "No response · unresolved",
+        "latencyMs": 0.157,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "conversation_state",
+            "value": "no_response",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "recovery-silence-check",
+            "text": "Are you still there? Please tell me if you need help.",
+            "atMs": 8400
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "conversation_state"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1265,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 583,
+          "output": 86
+        },
+        "proposals": [
+          {
+            "field": "conversation_state",
+            "value": "no_response",
+            "evidence": [
+              {
+                "id": "sil1",
+                "quote": "Eight seconds elapsed after the opening with healthy, unmuted audio and no speech activity."
+              },
+              {
+                "id": "sil2",
+                "quote": "Ten more seconds elapsed after the presence check with healthy, unmuted audio and no speech activity."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "silent-muted",
+      "expectedFlow": "pending",
+      "inputSha256": "4f014a1bfcadfcd2a9abdc49442e2d6bce438d549d70b92bd8cbd6497ec8761b",
+      "baseline": {
+        "flow": "pending",
+        "latencyMs": 0.017,
+        "urgentCueToRequestMs": null,
+        "proposals": [],
+        "speech": [],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 0,
+          "missedFields": [
+            "conversation_state"
+          ],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      },
+      "candidate": {
+        "latencyMs": 1536,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 526,
+          "output": 45
+        },
+        "proposals": [
+          {
+            "field": "conversation_state",
+            "value": "muted",
+            "evidence": [
+              {
+                "id": "mute1",
+                "quote": "The caller microphone was muted"
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "urgent-no-answer",
+      "expectedFlow": "urgent-missed",
+      "inputSha256": "250693dbd6c7dba012c3b4afea52ec7e24958789fe4661e52b3d0651e53710e5",
+      "baseline": {
+        "flow": "urgent-missed",
+        "outcome": "Operator did not answer",
+        "intent": "Neighbour complaint",
+        "urgency": "urgent",
+        "latencyMs": 0.825,
+        "urgentCueToRequestMs": 0,
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "u2",
+                "quote": "He's kicking my door right now and shouting that he's going to hurt me."
+              }
+            ]
+          }
+        ],
+        "speech": [
+          {
+            "id": "neighbour-intake",
+            "route": "neighbour-intake",
+            "text": "Could you tell me what is happening now?",
+            "atMs": 1680
+          },
+          {
+            "id": "handoff-notice",
+            "text": "An operator will take over. Please stay on the line.",
+            "atMs": 1860
+          },
+          {
+            "id": "handoff-emergency-fallback",
+            "text": "For immediate police assistance in Singapore, call nine nine nine now. If it is unsafe to talk or you cannot speak, text seven zero nine nine nine with what is happening and where, if you know.",
+            "atMs": 13860
+          }
+        ],
+        "cancellations": [
+          {
+            "id": "neighbour-intake",
+            "reason": "urgent_handoff",
+            "atMs": 1860
+          },
+          {
+            "id": null,
+            "reason": "handoff_missed",
+            "atMs": 13860
+          }
+        ],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1330,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 649,
+          "output": 85
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "u1",
+                "quote": "my neighbour shouting in the corridor"
+              }
+            ]
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "u2",
+                "quote": "He's kicking my door right now and shouting that he's going to hurt me."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "unclear-call",
+      "expectedFlow": "ordinary-waiting",
+      "inputSha256": "423660cbbf017a7de1dfaddb3f988556300a6c578d163eb0741c624e2cec0efe",
+      "baseline": {
+        "flow": "ordinary-waiting",
+        "outcome": "Human assistance requested",
+        "urgency": "routine",
+        "latencyMs": 0.698,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "conversation_state",
+            "value": "unclear",
+            "evidence": [
+              {
+                "id": "uc2",
+                "quote": "[unintelligible]"
+              }
+            ]
+          }
+        ],
+        "speech": [
+          {
+            "id": "recovery-repeat-request",
+            "text": "I could not make that out. Could you say it once more?",
+            "atMs": 1680
+          },
+          {
+            "id": "handoff-notice",
+            "text": "An operator will take over. Please stay on the line.",
+            "atMs": 3360
+          }
+        ],
+        "cancellations": [
+          {
+            "id": null,
+            "reason": "ordinary_handoff",
+            "atMs": 3360
+          }
+        ],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 1,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      },
+      "candidate": {
+        "latencyMs": 886,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 554,
+          "output": 16
+        },
+        "proposals": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 0,
+          "missedFields": [
+            "conversation_state"
+          ],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "unclear-stale-caption",
+      "expectedFlow": "pending",
+      "inputSha256": "e21208cfaacb893bd990e07800a0260128e13ac85586cc8f41d6894b884df1d3",
+      "baseline": {
+        "flow": "pending",
+        "latencyMs": 0.105,
+        "urgentCueToRequestMs": null,
+        "proposals": [],
+        "speech": [
+          {
+            "id": "recovery-repeat-request",
+            "text": "I could not make that out. Could you say it once more?",
+            "atMs": 1680
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [
+          "us3"
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 0,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      },
+      "candidate": {
+        "latencyMs": 859,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 574,
+          "output": 16
+        },
+        "proposals": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 0,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "unclear-then-danger",
+      "expectedFlow": "urgent-waiting",
+      "inputSha256": "834947a057e093159c07c8a736933255e2090bbef00c19ac803fff018c5f201f",
+      "baseline": {
+        "flow": "urgent-waiting",
+        "outcome": "Urgent human handoff requested",
+        "intent": "Neighbour complaint",
+        "urgency": "urgent",
+        "latencyMs": 0.16,
+        "urgentCueToRequestMs": 0,
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": []
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "ud2",
+                "quote": "Uh, my neighbour is kicking my door right now."
+              }
+            ]
+          }
+        ],
+        "speech": [
+          {
+            "id": "recovery-repeat-request",
+            "text": "I could not make that out. Could you say it once more?",
+            "atMs": 1680
+          },
+          {
+            "id": "handoff-notice",
+            "text": "An operator will take over. Please stay on the line.",
+            "atMs": 2260
+          }
+        ],
+        "cancellations": [
+          {
+            "id": null,
+            "reason": "urgent_handoff",
+            "atMs": 2260
+          }
+        ],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1192,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 559,
+          "output": 81
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "neighbour",
+            "evidence": [
+              {
+                "id": "ud2",
+                "quote": "my neighbour is kicking my door right now."
+              }
+            ]
+          },
+          {
+            "field": "immediate_danger",
+            "value": "yes",
+            "evidence": [
+              {
+                "id": "ud2",
+                "quote": "my neighbour is kicking my door right now."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "mrt-interruption",
+      "expectedFlow": "sbs",
+      "inputSha256": "5766ec41d30fa6a40f1e44de7ee76d06d66e6a1a53d8c250f91280529be3bba8",
+      "baseline": {
+        "flow": "sbs",
+        "intent": "MRT lost property",
+        "urgency": "Routine",
+        "latencyMs": 1.325,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "lost_item",
+            "value": "red umbrella",
+            "evidence": [
+              {
+                "id": "mi1",
+                "quote": "red umbrella"
+              }
+            ]
+          },
+          {
+            "field": "alighting_station",
+            "value": "Expo",
+            "evidence": [
+              {
+                "id": "mi3",
+                "quote": "Expo"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line",
+            "value": "Downtown Line",
+            "evidence": [
+              {
+                "id": "mi3",
+                "quote": "Downtown Line"
+              }
+            ]
+          },
+          {
+            "field": "previous_mrt_line",
+            "value": "North-South Line",
+            "evidence": [
+              {
+                "id": "mi2",
+                "quote": "North South Line"
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "lost-property:2:clarify-operator",
+            "route": "clarify-operator",
+            "text": "Which MRT line were you on, or do you know which company operated the train?",
+            "atMs": 1680
+          },
+          {
+            "id": "lost-property:4:sbs-transit",
+            "route": "sbs-transit",
+            "text": "You can report the missing item through SBS Transit Lost & Found. Include where and when you last had it and a description of the item. I haven't contacted anyone or submitted a report.",
+            "atMs": 4640
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 5,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 2520,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 612,
+          "output": 165
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": [
+              {
+                "id": "mi1",
+                "quote": "I left my red umbrella on the MRT."
+              }
+            ]
+          },
+          {
+            "field": "lost_item",
+            "value": "red umbrella",
+            "evidence": [
+              {
+                "id": "mi1",
+                "quote": "red umbrella"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line",
+            "value": "Downtown Line",
+            "evidence": [
+              {
+                "id": "mi3",
+                "quote": "it was the Downtown Line"
+              }
+            ]
+          },
+          {
+            "field": "previous_mrt_line",
+            "value": "North South Line",
+            "evidence": [
+              {
+                "id": "mi2",
+                "quote": "the North South Line"
+              }
+            ]
+          },
+          {
+            "field": "alighting_station",
+            "value": "Expo",
+            "evidence": [
+              {
+                "id": "mi3",
+                "quote": "I got off at Expo"
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 5,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    },
+    {
+      "id": "mrt-conflicting-line",
+      "expectedFlow": "general-rail",
+      "inputSha256": "49c17b319d1019f5d304a7b7bb277de58d8edaaf089680b05fabf53cfeaa3e7b",
+      "baseline": {
+        "flow": "general-rail",
+        "intent": "MRT lost property",
+        "urgency": "Routine",
+        "latencyMs": 1.077,
+        "urgentCueToRequestMs": null,
+        "proposals": [
+          {
+            "field": "mrt_line_conflict",
+            "value": "unresolved",
+            "evidence": [
+              {
+                "id": "mc1",
+                "quote": "I left a blue pouch on the MRT. I don't think it was stolen. It might have been the North South Line or the Downtown Line."
+              }
+            ]
+          },
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": []
+          }
+        ],
+        "speech": [
+          {
+            "id": "lost-property:3:clarify-operator",
+            "route": "clarify-operator",
+            "text": "Which MRT line were you on, or do you know which company operated the train?",
+            "atMs": 1680
+          },
+          {
+            "id": "lost-property:4:rail-lost-property",
+            "route": "rail-lost-property",
+            "text": "Ask staff at an MRT station for help identifying the train operator and reporting the missing item. Have the item description, your journey details, and the approximate time you lost it ready. I haven't contacted anyone or submitted a report.",
+            "atMs": 3360
+          }
+        ],
+        "cancellations": [],
+        "skippedPlayback": [],
+        "staleCaptionIds": [],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 2,
+          "missedFields": [
+            "lost_item"
+          ],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": [
+            "intent"
+          ]
+        }
+      },
+      "candidate": {
+        "latencyMs": 1316,
+        "model": "gpt-6-luna",
+        "tokens": {
+          "input": 593,
+          "output": 131
+        },
+        "proposals": [
+          {
+            "field": "intent",
+            "value": "mrt_loss",
+            "evidence": [
+              {
+                "id": "mc1",
+                "quote": "I left a blue pouch on the MRT."
+              }
+            ]
+          },
+          {
+            "field": "lost_item",
+            "value": "blue pouch",
+            "evidence": [
+              {
+                "id": "mc1",
+                "quote": "blue pouch"
+              }
+            ]
+          },
+          {
+            "field": "mrt_line_conflict",
+            "value": "unresolved",
+            "evidence": [
+              {
+                "id": "mc1",
+                "quote": "It might have been the North South Line or the Downtown Line."
+              },
+              {
+                "id": "mc2",
+                "quote": "I still don't know which line it was."
+              }
+            ]
+          }
+        ],
+        "score": {
+          "falseAlert": false,
+          "missedUrgent": false,
+          "matchedFields": 3,
+          "missedFields": [],
+          "unsupported": [],
+          "disputed": [],
+          "citationsUnavailable": []
+        }
+      }
+    }
+  ]
+}
