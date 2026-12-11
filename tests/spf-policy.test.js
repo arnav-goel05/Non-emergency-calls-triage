@@ -185,6 +185,114 @@ test('late word-by-word MRT denial supports operator guidance and a later Downto
   assert.deepEqual(run.speech.map(({ route }) => route), ['clarify-theft', 'smrt', 'sbs-transit']);
 });
 
+test('uses the volunteered item, station roles and explicit theft denial in the first MRT reply', () => {
+  const run = fixture();
+  const opening = run.fragment('My canvas tote is still on the Downtown Line MRT. I boarded at Bugis and got off at Chinatown, and I am sure nobody took it.');
+  run.advance(850);
+
+  assert.deepEqual(run.speech.map(({ route }) => route), ['sbs-transit']);
+  const rows = [...run.state.details, ...run.state.details.flatMap(({ rows }) => rows ?? [])];
+  for (const [label, expected] of [
+    ['Lost item', 'canvas tote'], ['Boarding station', 'Bugis'], ['Alighting station', 'Chinatown'],
+  ]) {
+    const row = rows.find(row => row.label === label);
+    assert.equal(row?.value, expected);
+    assert.deepEqual(row.evidence.map(({ eventId, text }) => [eventId, text]), [[opening, expected]]);
+  }
+  assert.equal(rows.find(({ label }) => label === 'Reason to suspect theft').value, 'No');
+});
+
+test('keeps an asserted item confirmed when the route is uncertain', () => {
+  const run = fixture();
+  run.fragment("I left a blue pouch on the MRT. I don't think it was stolen. It might have been the North South Line or the Downtown Line.");
+  run.advance(850);
+
+  const item = run.state.details.find(({ label }) => label === 'Lost item');
+  assert.equal(item.value, 'blue pouch');
+  assert.equal(item.uncertain, false);
+  assert.equal(run.speech.at(-1).route, 'clarify-operator');
+  const route = run.state.details.flatMap(({ rows }) => rows ?? []).find(({ label }) => label === 'MRT route');
+  assert.equal(route?.value, 'North-South Line or Downtown Line');
+  assert.equal(route.uncertain, true);
+  const question = run.speech.at(-1);
+  run.playback(question.id, 'started');
+  run.playback(question.id, 'completed');
+  run.advance(1_000);
+  run.fragment("I still don't know which line it was.");
+  run.advance(1_850);
+  assert.deepEqual(run.speech.map(({ route }) => route), ['clarify-operator', 'rail-lost-property']);
+});
+
+test('identifies a left-behind rail item before the caller discusses theft', () => {
+  const run = fixture();
+  run.fragment('My grey laptop sleeve is still on the East-West Line train.');
+  run.advance(850);
+  assert.equal(run.state.details.find(({ label }) => label === 'Lost item')?.value, 'grey laptop sleeve');
+  assert.equal(run.speech.at(-1).route, 'clarify-theft');
+});
+
+test('uses the caller’s account denial and excludes a quoted third-party transfer', () => {
+  const run = fixture();
+  const event = run.fragment('I think a text was a scam. My cousin forwarded “I transferred $485 by PayNow yesterday.” I did not send any money and nobody got into my bank account.');
+  run.advance(850);
+
+  assert.deepEqual(run.speech.map(({ id }) => id), ['scamshield-check']);
+  const rows = scamRows(run.state);
+  assert.deepEqual(rows.map(({ label, value }) => [label, value]), [
+    ['Money transfer', 'No transfer'], ['Bank account or card', 'No reported compromise'],
+  ]);
+  assert.deepEqual(rows[1].evidence.map(({ eventId, text }) => [eventId, text]), [
+    [event, 'nobody got into my bank account'],
+  ]);
+});
+
+test('keeps a reported journey or uncertain theft denial from establishing the caller’s facts', () => {
+  const run = fixture();
+  run.fragment('I might have left my lunch bag on the Circle Line train. I boarded at Tai Seng and she got off at MacPherson. My friend said nobody took it. Maybe nobody took it.');
+  run.advance(850);
+
+  const rows = [...run.state.details, ...run.state.details.flatMap(({ rows }) => rows ?? [])];
+  assert.equal(rows.find(({ label }) => label === 'Lost item').uncertain, true);
+  assert.equal(rows.find(({ label }) => label === 'Boarding station').value, 'Tai Seng');
+  assert.equal(rows.find(({ label }) => label === 'Alighting station'), undefined);
+  assert.equal(run.speech.at(-1).route, 'clarify-theft');
+});
+
+test('uses a direct denial of financial access and keeps other or uncertain denials unresolved', () => {
+  for (const [claim, expected] of [
+    ['No one accessed our banking account.', 'scamshield-check'],
+    ['Maybe nobody accessed my bank account.', 'scam-check-account'],
+    ['My cousin said nobody accessed my bank account.', 'scam-check-account'],
+    ['Nobody accessed my cousin’s bank account.', 'scam-check-account'],
+  ]) {
+    const run = fixture();
+    run.fragment(`It was a scam text. I did not send money. ${claim}`);
+    run.advance(850);
+    assert.equal(run.speech.at(-1).id, expected, claim);
+  }
+});
+
+test('keeps transfer facts and evidence separate from adjacent money-shaped passwords', () => {
+  for (const statement of [
+    'I transferred S$480 through PayNow ten minutes ago and shared my banking password S$987654.',
+    'I shared my banking password S$987654 and paid a scammer S$480 ten minutes ago.',
+    'I sent S$480 through PayNow ten minutes ago and my banking password is S$987654.',
+  ]) {
+    const run = fixture();
+    run.fragment(`It was a scam. ${statement}`);
+    run.advance(850);
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+
+    const rows = scamRows(run.state);
+    const amount = rows.find(({ label }) => label === 'Transfer amount');
+    assert.equal(amount?.value, 'S$480', statement);
+    assert.deepEqual(amount.evidence.map(({ text }) => text), ['S$480']);
+    assert.equal(rows.find(({ label }) => label === 'Transfer timing')?.value, 'ten minutes ago');
+    assert.equal(rows.find(({ label }) => label === 'Money transfer')?.value, 'Transferred');
+    assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, run.speech]), /987654/);
+  }
+});
+
 test('only a complete new answer to the audibly finished scam question establishes a transfer', () => {
   const run = fixture();
   run.fragment('Is this a scam?');

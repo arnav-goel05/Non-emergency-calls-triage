@@ -2,7 +2,8 @@ import { createEvidenceLedger } from './spf-evidence.js';
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
 import {
-  applyLostPropertyProposal, captureLostJourney, createLostPropertyPlayback, evaluateLostProperty, projectLostProperty,
+  applyLostPropertyProposal, captureLostItem, captureLostJourney, createLostPropertyPlayback, evaluateLostProperty,
+  identifiesMrtLoss, projectLostProperty,
 } from './spf-lost-property.js';
 import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
@@ -11,9 +12,6 @@ import { createSpfUrgentIntake } from './spf-urgent-intake.js';
 import { createScamIntake, isScamIntake } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
-const lostRail = /\b(?:mrt|train|rail|station|platform|line)\b/i;
-const loss = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pickpocket(?:ed)?)\b/i;
-const lostItem = /\b(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|a|the|an)\s+([a-z -]+?)(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|[,.!?;]|$)/i;
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
 const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:the (?:(?:real|actual|main) )?reason (?:for my call|i(?:'m| am) calling) is|i(?:'m| am) (?:actually |really )?calling (?:about|because)|what i(?:'m| am) calling about is)\s+(?<topic>.+)/i;
@@ -56,7 +54,7 @@ function lostCapture(ledger, current, text, questionRoute) {
   const propose = (field, value, evidence = current.evidence()) => applyLostPropertyProposal(ledger, {
     field, value, evidence, correction: correction.test(text),
   }, options);
-  if (lostRail.test(text) && loss.test(text)) propose('intent', 'MRT lost property');
+  if (identifiesMrtLoss(text)) propose('intent', 'MRT lost property');
   // Keep alternatives as one evidenced observation, without choosing a line.
   if (ledger.get('mrtRouteUncertainty')?.status === 'uncertain' || findMrtLines(text).length > 1) {
     const observation = propose('mrtRouteUncertainty', 'route evidence');
@@ -71,12 +69,7 @@ function lostCapture(ledger, current, text, questionRoute) {
     if (propose('theftConcern', value).ok) break;
   }
   if (questionRoute === 'clarify-operator') propose('mrtRouteUnable', 'unknown');
-  const itemMatch = lostItem.exec(text);
-  const item = itemMatch?.[1]?.trim();
-  if (item) {
-    const start = text.indexOf(item, itemMatch.index);
-    propose('lostItem', item, current.evidence(start, start + item.length));
-  }
+  captureLostItem(ledger, text, current.evidence);
   captureLostJourney(ledger, text, current.evidence);
 }
 
@@ -88,7 +81,7 @@ function correctedDomain(value) {
     const correcting = intentCorrection.test(clause.text);
     if ((topic && isScamIntake(topic)) || (correcting && scamDisclosure.test(clause.text))) return 'scam';
     const lostTopic = topic ?? (correcting ? clause.text : '');
-    if (lostRail.test(lostTopic) && loss.test(lostTopic)) return 'lost';
+    if (identifiesMrtLoss(lostTopic)) return 'lost';
     if (topic && neighbourCue.test(topic)) return 'neighbour';
   }
 }
@@ -345,7 +338,7 @@ export function createSpfPolicy(call, {
     } else if (text) recovery.resume(analysis);
     const nextDomain = domain ? correctedDomain(current.text)
       : isScamIntake(text) ? 'scam'
-      : lostRail.test(text) && loss.test(text) ? 'lost'
+      : identifiesMrtLoss(text) ? 'lost'
       : neighbour ? 'neighbour' : undefined;
     selectDomain(nextDomain);
     if (!domain && text && callerClauses(text).every(clause => !clause.text.trim() || vagueAssistance.test(clause.text.trim()))) {
