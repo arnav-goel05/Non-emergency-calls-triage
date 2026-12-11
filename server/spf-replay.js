@@ -153,6 +153,45 @@ const onsetTolerance = 50;
 const maxPlacementWork = 120_000;
 const maxAlignmentCells = 500_000;
 
+function providerBursts(raw, heard) {
+  const bursts = [];
+  let epoch = 0;
+  let wasMuted = false;
+  function append(start, end, muted) {
+    if (end <= start) return;
+    if (wasMuted && !muted) epoch++;
+    const last = bursts.at(-1);
+    // A muted onset after silence can anchor a caption separately. A mute
+    // within continuous decoded activity keeps its previously played prefix.
+    const mutedOnset = muted && !wasMuted && start > last?.end;
+    if (last?.epoch === epoch && !mutedOnset && start - last.end <= 280) {
+      last.end = end;
+      last.cut ||= muted;
+    } else {
+      bursts.push({ start, end, epoch, cut: muted });
+    }
+    wasMuted = muted;
+  }
+  // Both tracks are measured on the same recording clock with the same
+  // activity threshold. Raw-only activity is evidence of a closed gate.
+  let audible = 0;
+  for (const [start, end] of raw) {
+    let cursor = start;
+    while (audible < heard.length && heard[audible][0] < end) {
+      const [from, to] = heard[audible];
+      if (to > cursor) {
+        append(cursor, from, true);
+        append(Math.max(cursor, from), Math.min(end, to), false);
+        cursor = Math.min(end, to);
+      }
+      if (to > end) break;
+      audible++;
+    }
+    append(cursor, end, true);
+  }
+  return bursts;
+}
+
 function assistantRange(caption, start, expectedEnd, boundary, cutoff = boundary) {
   const end = Math.min(expectedEnd, cutoff);
   if (end <= caption.receipt - assistantReceiptLag) return;
@@ -165,25 +204,32 @@ function assistantRange(caption, start, expectedEnd, boundary, cutoff = boundary
 
 function assistantPlacements(captions, bursts) {
   const rows = captions.map(() => []);
+  const gatedBursts = bursts.filter(burst => burst.cut);
+  // A timing-plausible cut or muted onset limits placement to its epoch or
+  // earlier. Receipt and duration scores cannot reassign it to resumed audio.
+  const lastEpochs = captions.map(({ receipt }) => {
+    const first = gatedBursts[firstEndingAfter(gatedBursts, receipt - assistantReceiptLag, burstEnd)];
+    return first?.start <= receipt + assistantReceiptLead ? first.epoch : Infinity;
+  });
   let work = 0;
   for (const [row, caption] of captions.entries()) {
     const earliest = caption.receipt - assistantReceiptLag - (caption.duration ?? 0);
     for (let index = firstEndingAfter(bursts, earliest, burstEnd); index < bursts.length; index++) {
-      const { start: onset, end: onsetBurstEnd } = bursts[index];
-      if (onset > caption.receipt + assistantReceiptLead) break;
+      const { start: onset, end: onsetBurstEnd, epoch } = bursts[index];
+      if (epoch > lastEpochs[row] || onset > caption.receipt + assistantReceiptLead) break;
       const preceding = [];
       let prefixScore = 0;
       for (let lastRow = row; lastRow < captions.length; lastRow++) {
         const last = captions[lastRow];
         const start = onset + last.offset - caption.offset;
-        if (start > last.receipt + assistantReceiptLead) break;
+        if (epoch > lastEpochs[lastRow] || start > last.receipt + assistantReceiptLead) break;
         const expectedEnd = last.duration === undefined ? onsetBurstEnd : start + last.duration;
 
         // The fragment can end at any compatible decoded boundary. Keeping
         // clipped alternatives allows the next fragment to claim a later burst.
         for (let endIndex = index; endIndex < bursts.length; endIndex++) {
           const burst = bursts[endIndex];
-          if (burst.start >= expectedEnd || burst.start > last.receipt + assistantReceiptLead) break;
+          if (burst.epoch !== epoch || burst.start >= expectedEnd || burst.start > last.receipt + assistantReceiptLead) break;
           work += preceding.length + 1;
           if (work > maxPlacementWork) return;
           const range = assistantRange(last, start, expectedEnd, burst.end);
@@ -281,7 +327,7 @@ function assistantIntervals(fragments, marks, data) {
   }));
   // Raw decoded audio includes muted output, which still occupies its place
   // in the alignment. Only the heard track contributes playable samples.
-  const rows = assistantPlacements(captions, speechBursts(data.rawProvider, 280));
+  const rows = assistantPlacements(captions, providerBursts(data.rawProvider, data.provider));
   if (!rows) return [];
   const suffixStarts = Array(rows.length + 1).fill(Infinity);
   for (let row = rows.length - 1; row >= 0; row--) {

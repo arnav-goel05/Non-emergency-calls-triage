@@ -81,6 +81,42 @@ test('SPF assistant replay keeps a gated caption off later audio beyond its rece
   }, [['gated', 0, 1100, 1300]]), []);
 });
 
+test('SPF assistant replay does not move a plausible muted caption to an audible onset', () => {
+  for (const restart of [1600, 1450, 1300]) {
+    const activity = {
+      rawProvider: restart === 1300 ? [[1000, 2600]] : [[1000, 1300], [restart, 2600]],
+      provider: [[restart, 2600]],
+    };
+    for (const [end, receipt] of [[1000, 1300], [1250, 1300], [1000, 1740], [200, 2190], [undefined, 1700]]) {
+      const gated = ['gated', 0, end, receipt];
+      assert.deepEqual(replayIntervals(activity, [gated]), [], `restart ${restart}, caption ${end}/${receipt}`);
+      assert.deepEqual(replayIntervals(activity, [gated, ['heard', 1500, 4100 - restart, 2980]]), [
+        { eventId: 'heard', startMs: restart, endMs: 2600 },
+      ]);
+    }
+    assert.deepEqual(replayIntervals(activity, [['heard', 1500, 4100 - restart, 2200]]), [
+      { eventId: 'heard', startMs: restart, endMs: 2600 },
+    ]);
+  }
+});
+
+test('SPF assistant replay keeps only the captioned part of a successor after muted activity', () => {
+  const activity = { rawProvider: [[1000, 1300], [1600, 2600]], provider: [[1600, 2600]] };
+  assert.deepEqual(replayIntervals(activity, [['gated', 0, 1000, 1300], ['heard', 1500, 2250, 2980]]), [
+    { eventId: 'heard', startMs: 1600, endMs: 2350 },
+  ]);
+});
+
+test('SPF assistant replay preserves a played prefix through a cut and leaves the restart unassigned', () => {
+  const activity = { rawProvider: [[1000, 2500]], provider: [[1000, 1250], [1550, 2500]] };
+  const interrupted = ['interrupted', 0, 1200, 1450];
+  const prefix = { eventId: 'interrupted', startMs: 1000, endMs: 1250 };
+  assert.deepEqual(replayIntervals(activity, [interrupted]), [prefix]);
+  assert.deepEqual(replayIntervals(activity, [interrupted, ['heard', 1550, 2500, 2480]]), [
+    prefix, { eventId: 'heard', startMs: 1550, endMs: 2500 },
+  ]);
+});
+
 test('SPF assistant replay keeps the played prefix of an interruption before the next caption', () => {
   const activity = [[1000, 1300], [1700, 2300]];
   assert.deepEqual(replayIntervals({
