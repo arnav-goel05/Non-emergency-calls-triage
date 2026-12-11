@@ -34,6 +34,10 @@ const reportSources = Object.freeze([SCAM_SOURCES.report, SCAM_SOURCES.reportDet
 const normalise = text => text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 const transfer = /\b(?:transferred|i did transfer\b|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money\b|(?:s?\$|sgd ?)\s*\d|\d[\d,.]* (?:(?:singapore|us|american|australian) )?dollars?\b|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
 const noTransfer = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:actually\s+|yet\s+)?(?:transfer(?:red)?|send|sent|pay|paid|lose|lost|make (?:a |the )?(?:transfer|payment))|no (?:money|payment|transfer)(?: was)? (?:sent|made|lost)|(?:transfer|payment) (?:did(?: not|n't) go through|failed))\b/;
+const conditionalTransfer = /\b(?:almost|nearly|about to|tried to|was going to|wanted to|planned to|would have)\b/i;
+const reportedTransfer = /\b(?:said|claimed|thought|assumed|told (?:me|us)|heard|read|believed)\s+(?:that\s+)?(?:i|we)\b/i;
+const payer = /\b(?:i|we)(?:\s+|'(?:ve|d)\s+)(?:(?:had|have|just|already|did|actually|might|may|could|think|i)\s+)*$/;
+const ownedPayment = /\b(?:my|our) (?:bank )?(?:account|payment|transfer|money)\b/;
 const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
 const compromised = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
 const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/i;
@@ -43,9 +47,25 @@ const amountNumber = '(?:[1-9]\\d{0,5}|[1-9]\\d{0,2}(?:,\\d{3}){1,2})(?:\\.\\d{1
 const amountExpression = new RegExp(`^(?:(?:(?:sgd|usd|aud) ?|(?:s|us|a)?\\$ ?)(?:${amountNumber})|(?:${amountNumber}) (?:(?:singapore|us|american|australian) )?dollars?|(?:${amountNumber}) (?:sgd|usd|aud))$`);
 const uncertainWords = /\b(?:might have|may have|could have|maybe|possibly|not sure|unsure|i think|i don't know|i do not know|what if|if i)\b/;
 
-const splitClauses = text => callerClauses(text).filter(clause => !clause.question).map(clause => normalise(clause.text));
+function scamClauses(text) {
+  return callerClauses(text).filter(clause => !clause.question).flatMap(clause => {
+    const clauses = [];
+    let start = 0;
+    for (const boundary of clause.text.matchAll(/,?\s+\b(?:but|however)\b[,]?\s+(?=(?:i|we)\b)/gi)) {
+      clauses.push({ start: clause.start + start, text: clause.text.slice(start, boundary.index) });
+      start = boundary.index + boundary[0].length;
+    }
+    clauses.push({ start: clause.start + start, text: clause.text.slice(start) });
+    return clauses;
+  });
+}
+
+const splitClauses = text => scamClauses(text).map(clause => normalise(clause.text));
 const sentAmount = new RegExp(`\\bi (?:have |had |just |already )*sent (?:them |the scammer )?(?:${amountNumber}) (?:(?:singapore|us|american|australian) )?dollars?\\b`);
 const correctionPhrase = /\b(?:i mean|make that)\b|(?:^|[,.;]\s*)(?:sorry|actually|correction|no(?=,))\b/i;
+const standaloneAmountCorrection = new RegExp(
+  `^(?:actually|correction|sorry|i mean|make that)[, :]+(${amountExpression.source.slice(1, -1)})[.! ]*$`,
+);
 const negatedDetail = /\b(?:not|rather than|instead of)\s+(?=(?:sgd\b|s?\$|\d|today\b|yesterday\b|last\b))/i;
 
 const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|(?:[\w]+(?: [\w]+){0,3}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\d{1,2}(?::\d{2})? ?(?:a\.?m\.?|p\.?m\.?))\b/gi;
@@ -139,7 +159,7 @@ function currencyCode(value) {
   return 'AUD';
 }
 
-export function validateScamFact({ field, value, text, context, contextRanges, uncertain = false, answerField }) {
+export function validateScamFact({ field, value, text, context, contextRanges, uncertain = false, answerField, correctingAmount = false }) {
   if (typeof value !== 'string' || typeof text !== 'string' || !text.trim()) return null;
   const { exact, conversation } = callerAssertionEvidence({ text, context, contextRanges }, { omitReportedClaims: true });
   const captured = normalise(exact);
@@ -152,12 +172,20 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
   const directDetail = pattern => openAnswer && pattern.test(candidate) &&
     clauses.findLast(clause => includesPhrase(clause, candidate) && !uncertainWords.test(clause) &&
       !/\b(?:pin|otp|password|passcode|account number|card number)\b/.test(clause));
-  const transferAssertion = clause => !otherTransfer.test(clause) && (
-    noTransfer.test(clause) ? 'not_transferred' : (transfer.test(clause) || sentAmount.test(clause)) ? 'transferred' : null
-  );
+  const transferAssertion = clause => {
+    if (otherTransfer.test(clause) || reportedTransfer.test(clause) || conditionalTransfer.test(clause)) return null;
+    if (noTransfer.test(clause)) return 'not_transferred';
+    const explicit = transfer.exec(clause);
+    if (sentAmount.test(clause) || explicit && (
+      payer.test(clause.slice(0, explicit.index)) || /^i did transfer\b/.test(explicit[0]) ||
+      /^money /.test(explicit[0]) && ownedPayment.test(clause)
+    )) return 'transferred';
+    return null;
+  };
   const transferClause = clauses.findLast(transferAssertion);
   const correctionParts = utterance.split(correctionPhrase);
   const corrected = correctionParts.at(-1).split(negatedDetail)[0];
+  const correctedAmount = correctingAmount && standaloneAmountCorrection.exec(normalise(utterance))?.[1];
   const supportedDetail = (pattern) => (
     pattern.test(candidate) && includesPhrase(captured, candidate) &&
     transferAssertion(transferClause ?? '') !== 'not_transferred' &&
@@ -185,6 +213,7 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
     }
     case SCAM_FIELDS.transferAmount: {
       const clause = supportedDetail(amountExpression) || directDetail(amountExpression) ||
+        (correctedAmount === candidate && includesPhrase(captured, candidate) ? correctedAmount : null) ||
         (openAnswer && /^[1-9]\d{0,5}(?:\.\d{1,2})?$/.test(candidate) && candidate === captured && clauses.includes(candidate)
           ? candidate : null);
       return clause ? { value: candidate, ...flags(clause), affectsRouting: false } : null;
@@ -204,7 +233,9 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       const clause = clauses.findLast(clause => [...clause.matchAll(patterns[field])].some(match => normalise(match[1] ?? match[0]) === candidate));
       if (!clause || captured !== candidate) return null;
       const transferScoped = field === SCAM_FIELDS.transferMethod || field === SCAM_FIELDS.transferCurrency;
-      if (transferScoped && transferAssertion(clause) !== 'transferred' && clause !== supportedDetail(new RegExp('^' + escapeRegExp(candidate) + '$')) &&
+      const amountCurrency = field === SCAM_FIELDS.transferCurrency && correctedAmount &&
+        [...correctedAmount.matchAll(currencyCue)].some(match => normalise(match[0]) === candidate);
+      if (transferScoped && !amountCurrency && transferAssertion(clause) !== 'transferred' && clause !== supportedDetail(new RegExp('^' + escapeRegExp(candidate) + '$')) &&
           !openAnswer && !/\b(?:the (?:amount|transfer|payment) (?:was|went through)|it was)\b/.test(clause)) return null;
       if (field === SCAM_FIELDS.contactChannel && !scamContact.test(clause)) return null;
       const value = field === SCAM_FIELDS.transferCurrency ? currencyCode(candidate) : candidate;
@@ -249,19 +280,20 @@ const offerId = 'scam-offer-report-draft';
 
 function captureFacts(ledger, current, answerField) {
   const text = callerAssertions(current.text, { omitReportedClaims: true });
+  let correctingAmount = false;
   const propose = (field, value, start, end) => {
     const evidence = current.evidence(start, end);
     const previous = confirmed(ledger, field);
     const explicitCorrection = correction.test(text);
     return ledger.propose({ field, value, evidence, correction: explicitCorrection }, input => {
-      const verified = validateScamFact({ ...input, answerField });
+      const verified = validateScamFact({ ...input, answerField, correctingAmount });
       if (!verified || previous && previous.value !== verified.value &&
           (verified.uncertain || exposureConflict.test(text))) return null;
       return verified;
     }).ok;
   };
 
-  const clauses = callerClauses(text).filter(clause => !clause.question && clause.text.trim()).reverse();
+  const clauses = scamClauses(text).filter(clause => clause.text.trim()).reverse();
   for (const clause of clauses) {
     const start = clause.start + clause.text.length - clause.text.trimStart().length;
     if (binaryValues[SCAM_FIELDS.transferStatus].some(value =>
@@ -271,7 +303,7 @@ function captureFacts(ledger, current, answerField) {
   const accountText = text.replace(/[’‘]/g, "'");
   for (const clause of clauses) {
     // Keep any volunteered credential values out of the structured evidence.
-    const asserted = accountText.slice(clause.start, clause.end);
+    const asserted = accountText.slice(clause.start, clause.start + clause.text.length);
     const span = noCompromise.exec(asserted) ?? compromised.exec(asserted);
     if (!span) continue;
     const end = clause.start + span.index + span[0].length;
@@ -301,7 +333,8 @@ function captureFacts(ledger, current, answerField) {
   scan(SCAM_FIELDS.contactChannel, contactCue);
   scan(SCAM_FIELDS.claimedIdentity, identityCue);
   scan(SCAM_FIELDS.records, recordsCue);
-  if (ledger.get(SCAM_FIELDS.transferStatus)?.value !== 'transferred') return;
+  if (confirmed(ledger, SCAM_FIELDS.transferStatus)?.value !== 'transferred') return;
+  correctingAmount = Boolean(confirmed(ledger, SCAM_FIELDS.transferAmount));
   scan(SCAM_FIELDS.transferTiming, timingCue, true);
   const amount = scan(SCAM_FIELDS.transferAmount, amountCue, true);
   if (!amount && answerField === SCAM_FIELDS.transferAmount) {
@@ -322,7 +355,7 @@ export function createScamIntake(ledger) {
   const questionRetries = new Set();
   let bankStatus = 'not-required';
   let bankAttempt = 1;
-  let interruptedBankRevision;
+  let bankInterruption;
   let bankEvidence = [];
   let consent;
   let consentEvidence = [];
@@ -330,6 +363,8 @@ export function createScamIntake(ledger) {
   let draftRevision = 0;
   let review = null;
   let readyEvidence = null;
+  let intentResumptions = 0;
+  let scamShieldId = 'scamshield-check';
 
   const bankSpeechId = () => bankAttempt === 1 ? bankId : `${bankId}:attempt-${bankAttempt}`;
   const status = id => ({
@@ -355,7 +390,7 @@ export function createScamIntake(ledger) {
       if (bankStatus === 'pending') {
         bankAttempt += 1;
         bankStatus = 'not-required';
-        interruptedBankRevision = undefined;
+        bankInterruption = undefined;
       }
     }
 
@@ -399,13 +434,9 @@ export function createScamIntake(ledger) {
 
   function decision() {
     const { transferFact, account, shouldContactBank, reportQuestion } = refresh();
-    const { fields, revision: evidenceRevision, routingRevision: revision } = ledger.snapshot();
+    const { fields, routingRevision: revision } = ledger.snapshot();
     if (shouldContactBank && bankStatus !== 'completed') {
-      if (interruptedBankRevision !== undefined) {
-        if (interruptedBankRevision === evidenceRevision) return null;
-        bankAttempt += 1;
-        interruptedBankRevision = undefined;
-      }
+      if (bankInterruption) return null;
       return { kind: 'guidance', id: bankSpeechId(), revision, text: bankText, evidence: bankEvidence, sources: bankSources, ruleVersion };
     }
 
@@ -439,7 +470,7 @@ export function createScamIntake(ledger) {
     const evidence = evidenceFrom(transferFact ?? fields[SCAM_FIELDS.transferStatus], account ?? fields[SCAM_FIELDS.accountCompromised]);
     if (next) return question(next.route, next.text, evidence, revision);
     return {
-      kind: 'guidance', id: 'scamshield-check', revision,
+      kind: 'guidance', id: scamShieldId, revision,
       text: 'You can call the ScamShield Helpline on 1799 for advice or to check whether this was a scam.',
       evidence, sources: [SCAM_SOURCES.helpline], ruleVersion,
     };
@@ -447,25 +478,27 @@ export function createScamIntake(ledger) {
 
   function question(id, text, evidence, revision, sources = []) {
     const retry = questionRetries.has(id);
+    const attemptId = retry ? `${id}:fallback` : id;
     return {
-      kind: 'question', id: retry ? `${id}:fallback` : id, questionId: id, retry,
+      kind: 'question', id: intentResumptions ? `${attemptId}:resume-${intentResumptions}` : attemptId,
+      questionId: id, retry,
       revision, text, evidence, sources, ruleVersion,
     };
   }
 
   function repeatBankGuidance() {
-    if (bankStatus !== 'pending' || interruptedBankRevision === undefined) return false;
+    if (bankStatus !== 'pending' || !bankInterruption) return false;
     bankAttempt += 1;
-    interruptedBankRevision = undefined;
+    bankInterruption = undefined;
     return true;
   }
 
-  function playback({ id, state, offsetMs, reason }) {
+  function playback({ id, questionId = id.replace(/:fallback$/, ''), state, offsetMs, reason }) {
     const { shouldContactBank } = refresh();
     playbackState.set(id, state);
     if (id === bankSpeechId() && bankStatus === 'pending' && shouldContactBank) {
-      if (state === 'interrupted' && reason === 'local_interruption') {
-        interruptedBankRevision = ledger.snapshot().revision;
+      if (state === 'interrupted' || state === 'stalled') {
+        bankInterruption = { byCaller: reason === 'local_interruption' };
         return true;
       }
       if (state === 'completed') {
@@ -477,16 +510,16 @@ export function createScamIntake(ledger) {
 
     const reviewId = `scam-report-review-${draftRevision}`;
     if (state === 'interrupted' && reason === 'local_interruption' &&
-        (questions[id] || id === offerId || id === reviewId)) questionRetries.add(id);
+        (questions[questionId] || questionId === offerId || questionId === reviewId)) questionRetries.add(questionId);
 
-    if (state === 'completed' && draft && !review && (id === reviewId || id === `${reviewId}:fallback`)) {
+    if (state === 'completed' && draft && !review && questionId === reviewId) {
       review = {
         offsetMs,
         priorEventIds: new Set(ledger.snapshot().fragments.map(fragment => fragment.eventId)),
       };
       return true;
     }
-    return id === 'scamshield-check' || id === `scam-report-ready-${draftRevision}`;
+    return id === scamShieldId || id === `scam-report-ready-${draftRevision}`;
   }
 
   function confirmDraft({ revision, evidence, speechStartMs }) {
@@ -531,11 +564,13 @@ export function createScamIntake(ledger) {
       return true;
     }
 
+    const priorRevision = ledger.snapshot().revision;
     if (!reply) captureFacts(ledger, current, answerField);
     const draftAtReply = draftRevision;
     if (canConfirmDraft && questionId === `scam-report-review-${draftAtReply}` &&
         confirmDraft({ revision: draftAtReply, evidence, speechStartMs })) return true;
-    if (bankRepeatRequest.test(text)) repeatBankGuidance();
+    if (bankRepeatRequest.test(text) || bankInterruption?.byCaller &&
+        correctionPhrase.test(text) && ledger.snapshot().revision !== priorRevision) repeatBankGuidance();
     return Boolean(currentOffer && optedIn);
   }
 
@@ -588,11 +623,11 @@ export function createScamIntake(ledger) {
         'awaiting-review': 'Draft awaiting readback',
       }[reportDraft.status];
       nextSteps.push({ title, text: reportDraft.summary, sources: [], evidence: reportDraft.evidence });
-    } else if (next?.id === 'scamshield-check') {
+    } else if (next?.id === scamShieldId) {
       nextSteps.push(action(next, 'Check with ScamShield'));
     }
 
-    const guidancePlayed = bank.status === 'advice-delivered' || next?.id === 'scamshield-check' && status(next.id) === 'played';
+    const guidancePlayed = bank.status === 'advice-delivered' || next?.id === scamShieldId && status(next.id) === 'played';
     return {
       intent: 'Suspected scam', urgency: 'Routine', details, nextSteps,
       outcome: ready ? { status: 'draft-ready', label: 'Draft ready', reportSubmitted: false }
@@ -600,5 +635,16 @@ export function createScamIntake(ledger) {
     };
   }
 
-  return { decision, playback, confirmDraft, repeatBankGuidance, receive, snapshot, project };
+  function deactivate(speech) {
+    intentResumptions += 1;
+    questionRetries.clear();
+    if (speech?.id === bankSpeechId() && bankStatus === 'pending') {
+      bankAttempt += 1;
+      bankInterruption = undefined;
+    }
+    if (speech?.id === scamShieldId) scamShieldId = `scamshield-check:resume-${intentResumptions}`;
+    if (!readyEvidence && review && !review.rejected) review = null;
+  }
+
+  return { decision, playback, confirmDraft, repeatBankGuidance, receive, snapshot, project, deactivate };
 }

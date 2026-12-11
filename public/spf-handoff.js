@@ -1,4 +1,4 @@
-const terminalStates = new Set(['missed', 'failed', 'disconnected']);
+const terminalStates = new Set(['missed', 'failed', 'disconnected', 'completed']);
 
 function abortError() {
   return new DOMException('Handoff audio was closed.', 'AbortError');

@@ -1110,6 +1110,8 @@ test('SPF neighbour escalation orders exact caller evidence, spoken notice and c
   const review = await updates.until(data => data.state === 'review');
   assert.equal(review.handoff.connectedOffsetMs, connected.handoff.connectedOffsetMs);
   assert.equal(review.outcome.code, 'handoff_completed');
+  assert.equal(review.handoff.status, 'completed');
+  assert.equal(review.handoff.failure, undefined);
 });
 
 test('SPF microphone activation failure keeps the sealed intake replay and gives urgent fallback', async t => {
@@ -1764,4 +1766,214 @@ test('SPF asks for a repeat when only the first of two grouped microphone bursts
   assert.equal(await call.speech(), undefined);
   call.clock.tick(1);
   assert.equal((await call.speech()).id, 'recovery-repeat-request');
+});
+
+test('review regression: explicit routine intent correction replaces active guidance and keeps transcript evidence', async t => {
+  const call = await scenario(t);
+  const [lost] = call.say('I lost my bag on the East-West Line. I have no reason to think it was stolen.');
+  const mrt = await call.speech();
+  assert.match(mrt.text, /SMRT/);
+  await call.playback(mrt.id, 'started');
+  call.say('I heard about scams on the train too.');
+  assert.equal((await call.state()).intent, 'MRT lost property');
+  const [scam] = call.say('Actually I found my bag. The real reason for my call is a scam. I transferred S$480 today.');
+  const state = await call.state();
+  assert.equal(state.intent, 'Suspected scam');
+  assert.equal(state.nextSteps[0].title, 'Contact your bank first');
+  assert.equal(scamRows(state).find(row => row.label === 'Transfer amount').evidence[0].eventId, scam.event_id);
+  assert.ok(state.transcript.some(row => row.eventId === lost.event_id));
+  assert.equal((await call.speech()).id, 'scam-bank-first');
+});
+
+for (const phrase of ['I almost transferred S$480 today.', 'Someone told me I had transferred S$480 today.']) {
+  test(`review regression: scam parser rejects ${phrase}`, async t => {
+    const call = await scenario(t);
+    call.say('I think this is a scam. ' + phrase);
+    const state = await call.state();
+    assert.equal((await call.speech()).id, 'scam-check-transfer');
+    assert.equal(state.nextSteps.length, 0);
+    assert.equal(scamRows(state).find(row => row.label === 'Money transfer')?.value, undefined);
+  });
+}
+
+test('review regression: a direct conflicting payment statement confirms the actual transfer', async t => {
+  const call = await scenario(t);
+  call.say('This is a scam. I did not transfer anything, but I paid S$485 today.');
+  assert.equal((await call.speech()).id, 'scam-bank-first');
+  assert.equal(scamRows(await call.state()).find(row => row.label === 'Transfer amount').value, 'S$485');
+});
+
+for (const answer of ['Yes, my child.', 'Yes, I am.']) {
+  test(`review regression: the audible safety question accepts ${answer}`, async t => {
+    const call = await scenario(t);
+    call.say('I heard someone screaming.');
+    await call.play('handoff-safety-question');
+    const [confirmation] = call.say(answer);
+    const state = await call.state();
+    assert.equal(state.handoff?.priority, 'urgent');
+    assert.ok(state.handoff.evidenceIds.includes(confirmation.event_id));
+  });
+}
+
+test('review regression: safety timeout refreshes urgent details without a new caption', async t => {
+  const call = await scenario(t);
+  call.say("I’m calling about my neighbour making noise. The noise is at Bedok Mall.");
+  assert.ok((await call.state()).details.some(row => row.label === 'Complaint'));
+  call.say('I heard someone screaming.');
+  await call.play('handoff-safety-question');
+  call.clock.tick(10_000);
+  const state = await call.state();
+  assert.equal(state.handoff?.priority, 'urgent');
+  assert.equal(state.details.find(row => row.label === 'Incident location')?.value, 'Bedok Mall');
+  assert.match(state.details.find(row => row.label === 'Current danger')?.value, /screaming/);
+  assert.equal(state.details.some(row => row.label === 'Complaint'), false);
+});
+
+test('review regression: equivalent MRT evidence preserves playing and completed guidance', async t => {
+  const call = await scenario(t);
+  call.say('I lost my bag on the East-West Line. I have no reason to think it was stolen.');
+  const before = await call.speech();
+  assert.match(before.text, /SMRT/);
+  await call.playback(before.id, 'started');
+  call.clock.tick(10);
+  const [operator] = call.say('It was operated by SMRT.');
+  const playing = await call.state();
+  assert.equal((await call.speech()).id, before.id);
+  assert.equal(playing.nextSteps[0].playbackStatus, 'playing');
+  assert.ok(playing.nextSteps[0].evidence.some(evidence => evidence.eventId === operator.event_id));
+  await call.playback(before.id, 'completed');
+  const played = await call.state();
+  assert.equal(played.nextSteps[0].speechId, before.id);
+  assert.equal(played.nextSteps[0].playbackStatus, 'played');
+  assert.equal(await call.speech(), undefined);
+});
+
+test('review regression: stalled bank guidance waits for a requested repeat and completed playback', async t => {
+  const call = await scenario(t);
+  call.say('This is a scam. I transferred S$480 today.');
+  const original = await call.speech();
+  await call.playback(original.id, 'stalled');
+  assert.equal((await call.state()).nextSteps[0].playbackStatus, 'unavailable');
+  call.say('I transferred the money using PayNow.');
+  assert.equal(await call.speech(), undefined);
+  call.say('Could you please repeat the bank advice?');
+  const repeat = await call.speech();
+  assert.notEqual(repeat?.id, original.id);
+  assert.equal(repeat?.text, original.text);
+  call.say('Could you please say that again?');
+  assert.equal((await call.speech()).id, repeat.id);
+  await call.play(repeat.id);
+  assert.equal((await call.speech()).id, 'scam-offer-report-draft');
+});
+
+test('review regression: standalone corrected amount replaces an older readback', async t => {
+  const call = await scenario(t);
+  call.say('I was scammed. I transferred S$480 today. Please help me prepare a police report.');
+  await call.play('scam-bank-first');
+  const original = await call.speech();
+  assert.match(original.text, /S\$480/);
+  await call.play(original.id);
+  const [correction] = call.say('Actually, S$485.');
+  const updated = await call.speech();
+  assert.notEqual(updated?.id, original.id);
+  assert.match(updated?.text, /S\$485/);
+  const amount = scamRows(await call.state()).find(row => row.label === 'Transfer amount');
+  assert.equal(amount.evidence[0].eventId, correction.event_id);
+  assert.equal(amount.superseded[0].value, 'S$480');
+});
+
+test('review regression: qualified safety details keep the uncertainty and the gaps', async t => {
+  const call = await scenario(t);
+  call.say('He is attacking my neighbour. I think I’m safe. There are no injuries as far as I can tell.');
+  const danger = (await call.state()).details.find(row => row.label === 'Current danger');
+  assert.ok(danger.rows.find(row => row.label === 'Caller safety').uncertain);
+  assert.ok(danger.rows.find(row => row.label === 'Injury or risk').uncertain);
+  assert.ok(danger.gaps.includes('Whether anyone is injured or at risk'));
+  assert.ok(danger.gaps.includes('Whether the caller is safe'));
+});
+
+test('review regression: a curated landmark maps under the caller’s stated roles', async t => {
+  const call = await scenario(t);
+  call.say('Someone is attacking a person. The fight is at Bugis Junction. I’m at Bugis Junction.');
+  const state = await call.state();
+  for (const role of ['Incident location', 'Caller location']) {
+    const row = state.details.find(row => row.label === role);
+    assert.equal(row?.value, 'Bugis Junction');
+    assert.match(row?.location?.label, /Bugis Junction/);
+    assert.equal(row.location.precision, 'point');
+  }
+  assert.ok(state.details.find(row => row.label === 'Current danger').gaps.includes('Whether anyone is injured or at risk'));
+});
+
+test('review regression: an urgent caller inside at a block retains a separate location from the incident', async t => {
+  const call = await scenario(t, { resolveLocation: () => null });
+  call.say('I am calling about a neighbour who keeps shouting in the corridor. It has been noisy this evening.');
+  call.say('Wait. He is kicking my door right now and shouting that he is going to hurt me. I am inside with the door locked, at block 18 Marine Terrace.');
+  const location = (state, role) => state.details.find(row => row.label === role);
+  const first = await call.state();
+  assert.equal(location(first, 'Caller location').value, 'block 18 Marine Terrace');
+  assert.equal(location(first, 'Incident location').value, undefined);
+  assert.ok(location(first, 'Incident location').gaps.includes('Address or landmark'));
+  call.say('The incident is at Block 18 Marine Terrace.');
+  const updated = await call.state();
+  assert.equal(location(updated, 'Incident location').value, 'Block 18 Marine Terrace');
+  assert.equal(location(updated, 'Caller location').value, 'block 18 Marine Terrace');
+});
+
+test('review regression: City Hall MRT maps from the curated station data without geocoder results', async t => {
+  const call = await scenario(t, { mapFetcher: async () => {
+    throw new Error('Geocoder unavailable.');
+  } });
+  call.say('I lost my bag on an East-West Line train. I boarded at City Hall MRT. No reason to think it was stolen.');
+  const journey = (await call.state()).details.find(row => row.displayLabel === 'Journey');
+  const boarding = journey.rows.find(row => row.label === 'Boarding station');
+  assert.equal(boarding.value, 'City Hall MRT');
+  assert.equal(boarding.location.label, 'City Hall MRT');
+  assert.equal(boarding.location.precision, 'point');
+  assert.ok(Math.abs(boarding.location.latitude - 1.293206) < 0.000001);
+  assert.ok(Math.abs(boarding.location.longitude - 103.852441) < 0.000001);
+});
+
+test('review regression: the safety answer needs fresh audible context and a present assertion', async t => {
+  const call = await scenario(t);
+  call.say('I heard someone screaming.');
+  call.say('Yes, my child.');
+  assert.equal((await call.state()).handoff, null);
+  await call.playback('handoff-safety-question', 'started');
+  call.clock.tick(100);
+  call.fragment('Yes, I am.');
+  await call.playback('handoff-safety-question', 'completed');
+  call.clock.tick(31);
+  assert.equal((await call.state()).handoff, null);
+  call.say('Yes, my child was in danger last night, but everyone is safe now.');
+  call.clock.tick(10_000);
+  assert.equal((await call.state()).handoff, null);
+  assert.equal((await call.state()).urgency, 'routine');
+});
+
+test('review regression: revisiting either corrected routine topic can ask an unanswered question', async t => {
+  const call = await scenario(t);
+  call.say('I left my bag on an MRT train.');
+  const lost = await call.speech();
+  await call.play(lost.id);
+  call.say('Actually, I am calling about a scam.');
+  const scam = await call.speech();
+  assert.equal(scam.id, 'scam-check-transfer');
+  await call.play(scam.id);
+  call.say('Actually, I am calling because I lost my bag on an MRT train.');
+  const returned = await call.speech();
+  assert.equal(returned.text, lost.text);
+  assert.notEqual(returned.id, lost.id);
+  call.say('The real reason for my call is a scam.');
+  const retried = await call.speech();
+  assert.equal(retried.text, scam.text);
+  assert.notEqual(retried.id, scam.id);
+});
+
+test('review regression: caller microphone loss is recorded separately from an intentional hangup', async t => {
+  const call = await scenario(t);
+  assert.equal((await call.caller('/hangup', { attempt: call.attempt, reason: 'track_ended' })).status, 200);
+  const review = await call.state();
+  assert.equal(review.state, 'review');
+  assert.equal(review.reason, 'track_ended');
 });

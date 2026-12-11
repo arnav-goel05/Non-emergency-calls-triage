@@ -320,7 +320,8 @@ export function createAtlasServer(options = {}) {
           if (route === 'media') sendJson(res, 200, session.media(body));
           if (route === 'hangup') {
             session.assertAttempt(body);
-            session.finish();
+            const cause = ['track_ended', 'audio_unavailable', 'page_closed'].includes(body.reason) ? body.reason : 'hangup';
+            session.finish(cause);
             sendJson(res, 200, { ok: true });
           }
           return;

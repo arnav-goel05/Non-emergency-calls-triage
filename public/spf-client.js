@@ -151,7 +151,7 @@ function stateLabel(state, reason) {
     if (reason === 'no_response') return 'No response · unresolved';
     if (reason === 'provider_failed') return 'GPT-Live connection failed';
     if (reason === 'startup_timeout') return 'Call connection timed out';
-    if (['sideband_lost', 'provider_closed', 'track_ended', 'media_stall', 'audio_unavailable'].includes(reason)) return 'Call disconnected';
+    if (['sideband_lost', 'provider_closed', 'track_ended', 'media_stall', 'audio_unavailable', 'page_closed'].includes(reason)) return 'Call disconnected';
     return 'Call ended';
   }
   return { ready: 'Ready to call', joining: 'Connecting…', active: 'Connected', reset: 'Session reset' }[state] ?? 'Waiting for session…';
@@ -181,7 +181,9 @@ function renderStatus() {
   element('end-voice').hidden = !active || !callerVoice.active();
   element('phone-actions').hidden = snapshot?.state !== 'active' || !callerVoice.active();
   element('mute').setAttribute('aria-pressed', String(Boolean(snapshot?.muted)));
-  const status = localStatus || snapshot?.handoff?.status || stateLabel(snapshot?.state, snapshot?.reason);
+  const handoffStatus = snapshot?.handoff?.status;
+  const status = localStatus || (handoffStatus === 'completed' ? 'Call ended after handoff'
+    : handoffStatus || stateLabel(snapshot?.state, snapshot?.reason));
   element('call-status').textContent = status;
   element('status').textContent = currentView === 'caller' ? status : stateLabel(snapshot?.state, snapshot?.reason);
 }
@@ -217,7 +219,7 @@ function renderOverview(data) {
   const active = ['joining', 'active'].includes(data.state);
   const handoffFailed = ['missed', 'failed', 'disconnected'].includes(data.handoff?.status);
   const connectionProblem = data.state === 'review' && ['provider_failed', 'startup_timeout', 'sideband_lost', 'provider_closed', 'track_ended',
-      'media_stall', 'audio_unavailable', 'no_response'].includes(data.reason);
+      'media_stall', 'audio_unavailable', 'page_closed', 'no_response'].includes(data.reason);
   const unclearAssistance = data.handoff?.priority === 'ordinary' && data.conversationStatus === 'unclear-after-repeat';
   const conversationLabel = data.state === 'active' && (unclearAssistance && data.handoff.status === 'waiting'
     ? 'Unclear speech · ordinary assistance requested' : !requested && conversationLabels[data.conversationStatus]);

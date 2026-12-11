@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { omitQuotedSpeech } from './spf-caller-text.js';
+import { callerClauses, omitQuotedSpeech } from './spf-caller-text.js';
 
 export const SPF_EMERGENCY_SOURCE = Object.freeze({
   name: 'Singapore Police Force emergency contact numbers',
@@ -30,8 +30,9 @@ const conditional = /\b(?:if|whether)\b/i;
 const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
 const independentDanger = /^(?:has|got|cannot|can't)\b/i;
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
-const yesAnswer = /^(?:yes|yeah|yep|i am|we are)[.!?,\s]*$/i;
-const terminalStates = new Set(['missed', 'failed', 'disconnected']);
+const noCurrentDanger = /^(?:(?:yes|no|yeah|nope)[, ]+)?(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|(?:he|she|someone|everyone|my \w+|our \w+) is) not (?:in (?:immediate )?danger|at risk)\b|^(?:(?:yes|no|yeah|nope)[, ]+)?(?:he|she|someone|everyone|my \w+|our \w+) isn't in (?:immediate )?danger\b/i;
+const yesAnswer = /^(?:(?:yes|yeah|yep)(?:[,]? (?:i am|we are|(?:my|our) (?:child(?:ren)?|son|daughter|partner|friend|neighbou?r)|someone|he is|she is|they are))?|i am|we are)[.!,\s]*$/i;
+const terminalStates = new Set(['missed', 'failed', 'disconnected', 'completed']);
 const callerUnavailable = new Set(['disconnected', 'ended', 'lost', 'closed', 'failed']);
 const terminalLabels = { missed: 'Operator did not answer', failed: 'Operator audio connection failed', disconnected: 'Handoff disconnected' };
 
@@ -128,6 +129,7 @@ export function createSpfHandoff(call, {
   urgentNoAnswerMs = 12_000,
   connectionMs = 15_000,
   safetyMs = 10_000,
+  onUrgent,
   fallbackMs = 16_000,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -269,7 +271,7 @@ export function createSpfHandoff(call, {
     });
   }
 
-  function request({ priority, reason, evidenceIds = [], evidence = [] }) {
+  function request({ priority, reason, evidenceIds = [], evidence = [], dangerConfirmed }) {
     if (closed || !callActive || !['urgent', 'ordinary'].includes(priority)) return false;
     if (pendingSafety && priority !== 'urgent') return false;
     if (transfer && (terminalStates.has(transfer.status) || transfer.status === 'connected' || transfer.priority === 'urgent' || priority !== 'urgent')) return false;
@@ -291,9 +293,10 @@ export function createSpfHandoff(call, {
       outcome: { status: 'handoff', label: priority === 'urgent' ? 'Urgent human handoff requested' : 'Human assistance requested', code: 'handoff_requested' },
     }, {
       noticePlayback: transfer.noticePlayback ?? 'pending',
-      priority, reason, evidenceIds: supportedIds, evidence: supportedEvidence,
+      priority, reason, evidenceIds: supportedIds, evidence: supportedEvidence, dangerConfirmed,
       requestedAfterSequence, source: priority === 'urgent' ? SPF_EMERGENCY_SOURCE : null,
     });
+    if (priority === 'urgent') onUrgent?.();
     // The same notification survives an ordinary-to-urgent update.
     if (!upgrading && call.speak({ id: noticeId, text: HANDOFF_NOTICE, priority: 'urgent' }) === false) {
       setNoticePlayback('unavailable');
@@ -302,8 +305,11 @@ export function createSpfHandoff(call, {
     return true;
   }
 
-  function escalate(ids, reason = 'Caller disclosed credible immediate danger', evidence = []) {
-    return request({ priority: 'urgent', reason, evidenceIds: ids, evidence });
+  function escalate(ids, reason, evidence = [], dangerConfirmed = false) {
+    return request({
+      priority: 'urgent', reason: reason ?? 'Caller disclosed credible immediate danger',
+      evidenceIds: ids, evidence, dangerConfirmed,
+    });
   }
 
   function setNoticePlayback(status) {
@@ -314,7 +320,8 @@ export function createSpfHandoff(call, {
 
   function safetyReplyIsFresh(fragment) {
     if (!pendingSafety.completed) return false;
-    const { browserTimeMs, offsetMs } = pendingSafety.completed;
+    const { browserTimeMs, offsetMs, priorIds } = pendingSafety.completed;
+    if ((fragment.evidenceIds ?? [fragment.eventId]).some(id => priorIds.has(id))) return false;
     if (browserTimeMs !== undefined || fragment.micOnsetMs !== undefined) return fragment.micOnsetMs > browserTimeMs;
     return offsetMs === undefined || (fragment.speechStartMs ?? fragment.offsetMs) >= offsetMs;
   }
@@ -347,16 +354,25 @@ export function createSpfHandoff(call, {
     const ids = joinedDanger ? joinedIds : currentIds;
     if (ownDanger === 'urgent' || joinedDanger === 'urgent') {
       const evidence = ownAssertion && fragment.evidenceFor?.(ownAssertion.start, ownAssertion.end);
-      return escalate(ids, undefined, evidence);
+      return escalate(ids, undefined, evidence, true);
     }
     if (pendingSafety) {
       const evidence = [...pendingSafety.ids, ...currentIds];
       const fresh = safetyReplyIsFresh(fragment);
+      const latestReply = text.split(/\b(?:but|however)\b[, ]*/).at(-1);
+      const safelyAnswered = callerClauses(latestReply).some(clause => {
+        const assertion = clause.text.trim();
+        return !clause.question && (safeAnswer.test(assertion) || noCurrentDanger.test(assertion)) &&
+          !historic.test(assertion) && !uncertainty.test(assertion) && !nonLiteral.test(assertion);
+      });
+      const validReply = fresh && !historic.test(text) && !nonLiteral.test(text);
+      const confirmedDanger = validReply && yesAnswer.test(text);
       if (ownDanger === 'unclear' || joinedDanger === 'unclear' ||
-          fresh && (yesAnswer.test(text) || uncertainty.test(text) && !safeAnswer.test(text))) {
-        return escalate(evidence, 'Caller confirmed danger or it remains plausible');
+          confirmedDanger || validReply && uncertainty.test(text) && !safelyAnswered) {
+        return escalate(evidence, confirmedDanger ? 'Caller confirmed present danger'
+          : 'Plausible immediate danger remains after one safety check', [], confirmedDanger);
       }
-      if (fresh && safeAnswer.test(text)) {
+      if (fresh && safelyAnswered) {
         pendingSafety = null;
         stopTimer();
         call.update({ urgency: 'routine' });
@@ -383,7 +399,7 @@ export function createSpfHandoff(call, {
           const connected = transfer.status === 'connected';
           const completedHandoff = connected && event.reason === 'hangup';
           const needsFallback = transfer.priority === 'urgent' && !connected;
-          publish('disconnected', event.reason ?? 'call_ended', {
+          publish(completedHandoff ? 'completed' : 'disconnected', event.reason ?? 'call_ended', {
             ...(needsFallback && { nextSteps: [fallbackAction('unavailable')] }),
             outcome: completedHandoff
               ? { status: 'transferred', label: 'Call ended after handoff', code: 'handoff_completed' }
@@ -421,7 +437,9 @@ export function createSpfHandoff(call, {
           queueMicrotask(maybeStartTakeover);
         }
       } else if (event.id === safetyId && pendingSafety && status && event.state !== 'started') {
-        if (event.state === 'completed') pendingSafety.completed = event;
+        if (event.state === 'completed') pendingSafety.completed = {
+          ...event, priorIds: new Set((call.snapshot().transcript ?? []).map(fragment => fragment.eventId)),
+        };
         schedule(safetyMs, () => escalate(pendingSafety.ids, 'Plausible immediate danger remains after one safety check'));
       } else if (event.id === fallbackId && transfer?.fallback && status &&
         ['pending', 'playing'].includes(transfer.fallback.playbackStatus)) {
@@ -512,7 +530,7 @@ export function createSpfHandoff(call, {
     requestImmediateDanger(evidence) {
       return request({
         priority: 'urgent', reason: 'Caller disclosed credible immediate danger',
-        evidenceIds: evidence.map(({ eventId }) => eventId), evidence,
+        evidenceIds: evidence.map(({ eventId }) => eventId), evidence, dangerConfirmed: true,
       });
     },
     ownsConversation: () => Boolean(transfer || pendingSafety),
