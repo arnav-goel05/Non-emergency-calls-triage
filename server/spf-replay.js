@@ -311,7 +311,57 @@ function gateAmbiguities(rows, startRow, height, columns) {
   return { cutOrigins, audibleRows };
 }
 
-function confidentlyPlaced(rows, startRow, endRow, matches) {
+// A Fenwick tree over audio boundaries stores the best coverage ending at
+// or before a boundary. Reversing the columns gives the same lookup for suffixes.
+function coverageFrontier(width) {
+  const best = new Int32Array(width + 1);
+  return {
+    include(column, coverage) {
+      for (let i = column + 1; i <= width; i += i & -i) best[i] = Math.max(best[i], coverage);
+    },
+    at(column) {
+      let coverage = 0;
+      for (let i = column + 1; i > 0; i -= i & -i) coverage = Math.max(coverage, best[i]);
+      return coverage;
+    },
+  };
+}
+
+function keepMaxCoveragePlacements(rows, startRow, endRow, columns) {
+  const endingAt = Array.from({ length: endRow - startRow + 1 }, () => []);
+  const prefix = coverageFrontier(columns.size);
+  const coverageThrough = new Map();
+  let maximum = 0;
+  // Publish a path only once it has finished on the caption axis. The
+  // frontier query then checks that it has also finished on the audio axis.
+  for (let row = startRow; row < endRow; row++) {
+    for (const placement of endingAt[row - startRow]) {
+      prefix.include(columns.get(placement.end), coverageThrough.get(placement));
+    }
+    for (const placement of rows[row]) {
+      const covered = prefix.at(columns.get(placement.start)) + placement.ranges.length;
+      coverageThrough.set(placement, covered);
+      endingAt[placement.nextRow - startRow].push(placement);
+      maximum = Math.max(maximum, covered);
+    }
+  }
+
+  const suffix = coverageFrontier(columns.size);
+  const reversed = time => columns.size - 1 - columns.get(time);
+  const coverageAfter = new Map();
+  for (let row = endRow; row > startRow; row--) {
+    for (const placement of endingAt[row - startRow]) {
+      coverageAfter.set(placement, suffix.at(reversed(placement.end)));
+    }
+    rows[row - 1] = rows[row - 1].filter(placement => {
+      const continuation = coverageAfter.get(placement);
+      suffix.include(reversed(placement.start), continuation + placement.ranges.length);
+      return coverageThrough.get(placement) + continuation === maximum;
+    });
+  }
+}
+
+function confidentlyPlaced(rows, startRow, endRow, matches, requireCoverage) {
   const boundaries = new Set();
   for (let row = startRow; row < endRow; row++) {
     for (const placement of rows[row]) {
@@ -322,14 +372,24 @@ function confidentlyPlaced(rows, startRow, endRow, matches) {
   const columns = new Map([...boundaries].sort((a, b) => a - b).map((time, column) => [time, column]));
   const height = endRow - startRow + 1;
   const width = columns.size;
-  if (!width || height * width > maxAlignmentCells) return;
+  if (!width) return;
   const hasCut = rows.slice(startRow, endRow).some(placements =>
     placements.some(placement => placement.ranges.some(range => range.cut)));
+  if (height * width > maxAlignmentCells) {
+    // A historical cut can connect unrelated turns with placements that
+    // cannot be part of a maximum-coverage path. Keep every viable origin
+    // and split again before spending any time on the dense tables.
+    if (hasCut && !requireCoverage) {
+      keepMaxCoveragePlacements(rows, startRow, endRow, columns);
+      matchAssistantRows(rows, matches, startRow, endRow, true);
+    }
+    return;
+  }
   const gate = hasCut ? gateAmbiguities(rows, startRow, height, columns) : undefined;
   // Preserve coverage when a delayed cut has less timing evidence than
   // nearby audible placements. Timing only ranks paths of the same coverage.
   const coverageWeight = height * assistantMatchScore + alignmentMargin;
-  const value = hasCut
+  const value = hasCut || requireCoverage
     ? placement => coverageWeight * placement.ranges.length + Math.max(0, placement.score)
     : placement => placement.score;
   const { before, after } = alignmentTables(rows, startRow, height, columns, value);
@@ -361,6 +421,29 @@ function confidentlyPlaced(rows, startRow, endRow, matches) {
   }
 }
 
+function matchAssistantRows(rows, matches, startRow, endRow, requireCoverage = false) {
+  const suffixStarts = Array(endRow - startRow + 1).fill(Infinity);
+  for (let row = endRow - 1; row >= startRow; row--) {
+    const index = row - startRow;
+    suffixStarts[index] = rows[row].reduce((start, placement) => Math.min(start, placement.start), suffixStarts[index + 1]);
+  }
+  // Independent windows can be solved separately. This keeps the matrix
+  // local even when the call has many unrelated turns.
+  let firstRow = startRow;
+  let lastEnd = -Infinity;
+  let nextRow = startRow;
+  for (let row = startRow; row < endRow; row++) {
+    for (const placement of rows[row]) {
+      lastEnd = Math.max(lastEnd, placement.end);
+      nextRow = Math.max(nextRow, placement.nextRow);
+    }
+    if (row + 1 < nextRow || lastEnd > suffixStarts[row + 1 - startRow]) continue;
+    confidentlyPlaced(rows, firstRow, row + 1, matches, requireCoverage);
+    firstRow = row + 1;
+    lastEnd = -Infinity;
+  }
+}
+
 function assistantIntervals(fragments, marks, data) {
   if (!data.provider.length) return [];
   const captions = fragments.sort(captionOrder).map(fragment => ({
@@ -373,26 +456,8 @@ function assistantIntervals(fragments, marks, data) {
   // in the alignment. Only the heard track contributes playable samples.
   const rows = assistantPlacements(captions, providerBursts(data.rawProvider, data.provider));
   if (!rows) return [];
-  const suffixStarts = Array(rows.length + 1).fill(Infinity);
-  for (let row = rows.length - 1; row >= 0; row--) {
-    suffixStarts[row] = rows[row].reduce((start, placement) => Math.min(start, placement.start), suffixStarts[row + 1]);
-  }
-  // Independent windows can be solved separately. This keeps the matrix
-  // local even when the call has many unrelated turns.
   const matches = [];
-  let startRow = 0;
-  let lastEnd = -Infinity;
-  let nextRow = 0;
-  for (const [row, placements] of rows.entries()) {
-    for (const placement of placements) {
-      lastEnd = Math.max(lastEnd, placement.end);
-      nextRow = Math.max(nextRow, placement.nextRow);
-    }
-    if (row + 1 < nextRow || lastEnd > suffixStarts[row + 1]) continue;
-    confidentlyPlaced(rows, startRow, row + 1, matches);
-    startRow = row + 1;
-    lastEnd = -Infinity;
-  }
+  matchAssistantRows(rows, matches, 0, rows.length);
   return matches.flatMap(({ start, end }, row) => {
     const { eventId, receipt } = captions[row];
     // An old cut can disprove another origin without providing a seek itself.

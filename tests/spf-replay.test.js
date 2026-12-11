@@ -2,26 +2,26 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { createSpfReplay } from '../server/spf-replay.js';
 
-function replayIntervals({ rawProvider, provider }, captions) {
+function replayIntervals({ rawProvider, provider, durationMs = 4000 }, captions) {
   const fragments = captions.map(([eventId, offsetMs, endMs, receiptMs], sequence) => ({
     eventId, offsetMs, endMs, receiptMs, sequence, streamId: 'assistant:provider',
   }));
-  const durationMs = 4000;
+  const sampleRate = 8000;
   const metadata = Buffer.from(JSON.stringify({
     durationMs, offerOffsetMs: 0, waveform: Array(140).fill(20),
     caller: [], application: [], local: [], captions: [], rawProvider, provider,
   }));
   const header = Buffer.alloc(4);
   header.writeUInt32LE(metadata.length);
-  const wav = Buffer.alloc(44 + durationMs * 16 * 2);
+  const wav = Buffer.alloc(44 + durationMs * sampleRate / 1000 * 2);
   wav.write('RIFF', 0);
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.write('WAVEfmt ', 8);
   wav.writeUInt32LE(16, 16);
   wav.writeUInt16LE(1, 20);
   wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(16000, 24);
-  wav.writeUInt32LE(32000, 28);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
   wav.writeUInt16LE(2, 32);
   wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
@@ -137,6 +137,27 @@ test('SPF assistant replay keeps a very late caption off a much newer audible bu
     rawProvider: [[500, 800], [2700, 3700]], provider: [[2700, 3700]],
   }, [['gated', 0, 1000, 3500]]), []);
 });
+
+for (const { description, earlyRaw, earlyHeard, earlyCaption } of [
+  {
+    description: 'a captioned gate cut',
+    earlyRaw: [[500, 800]], earlyHeard: [], earlyCaption: ['gated', 500, 800, 800],
+  },
+  {
+    description: 'an ambiguous played prefix and restart',
+    earlyRaw: [[1000, 2500]], earlyHeard: [[1000, 1250], [1550, 2500]],
+    earlyCaption: ['interrupted', 0, 1200, 1450],
+  },
+]) {
+  test(`SPF assistant replay preserves isolated seeks late in a long call after ${description}`, () => {
+    const provider = Array.from({ length: 499 }, (_, index) => [4000 + index * 2200, 4300 + index * 2200]);
+    const heard = provider.map(([startMs, endMs], index) => [`heard-${index}`, startMs, endMs, endMs + 80]);
+    assert.deepEqual(replayIntervals({
+      rawProvider: [...earlyRaw, ...provider], provider: [...earlyHeard, ...provider],
+      durationMs: provider.at(-1)[1] + 2200,
+    }, [earlyCaption, ...heard]), heard.map(([eventId, startMs, endMs]) => ({ eventId, startMs, endMs })));
+  });
+}
 
 test('SPF assistant replay keeps only the captioned part of a successor after muted activity', () => {
   const activity = { rawProvider: [[1000, 1300], [1600, 2600]], provider: [[1600, 2600]] };
