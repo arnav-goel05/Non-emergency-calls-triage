@@ -15,7 +15,9 @@ const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
 const sessionKey = 'atlas-spf-session';
 const clock = createCallClock();
-const listeners = new Map();
+const handoffSignalEvent = 'spf-handoff-signal';
+// Scripted calls use dedicated peers even when the handoff view only displays status.
+const listeners = new Map([[handoffSignalEvent, new Set()]]);
 const credentialPattern = /^([a-f0-9]{24})\.([a-f0-9]{64})$/;
 let credentials;
 let currentView = sharedCaller ? 'caller' : 'operator';
@@ -103,7 +105,7 @@ function attachListener(source, eventName) {
   source.addEventListener(eventName, ({ data }) => {
     if (source !== eventStream) return;
     const payload = JSON.parse(data);
-    if (eventName === 'spf-handoff-signal') handoffSignals.get(currentView)?.(payload);
+    if (eventName === handoffSignalEvent) handoffSignals.get(currentView)?.(payload);
     if (currentView === 'operator') scenarioRunner?.observeEvent(eventName, payload);
     for (const callback of listeners.get(eventName) ?? []) callback(payload);
   });
@@ -496,7 +498,7 @@ function watchScenarioOperator() {
     events.addEventListener(eventName, ({ data }) => {
       if (scenarioOperatorStream !== events) return;
       const payload = JSON.parse(data);
-      if (eventName === 'spf-handoff-signal') handoffSignals.get('operator')?.(payload);
+      if (eventName === handoffSignalEvent) handoffSignals.get('operator')?.(payload);
       scenarioRunner?.observeEvent(eventName, payload);
     });
   }
@@ -505,7 +507,7 @@ function watchScenarioOperator() {
 function watchLocalCaller() {
   const events = new EventSource(sessionUrl('events') + '?token=' + encodeURIComponent(credentials.callerToken));
   localCallerStream = events;
-  events.addEventListener('spf-handoff-signal', ({ data }) => {
+  events.addEventListener(handoffSignalEvent, ({ data }) => {
     if (localCallerStream === events) handoffSignals.get('caller')?.(JSON.parse(data));
   });
   events.addEventListener('snapshot', ({ data }) => {

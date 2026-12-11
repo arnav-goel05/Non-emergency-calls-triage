@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-test('built-in view controls preserve live handoff audio and allow switching before answer or after disconnect', async t => {
+const id = 'a'.repeat(24);
+const credentials = { id, operatorToken: 'b'.repeat(64), callerToken: 'c'.repeat(64) };
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function browserFixture(t, { saved = null } = {}) {
   class Element extends EventTarget {
     children = [];
     dataset = {};
@@ -9,6 +13,7 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     append(...nodes) { this.children.push(...nodes); }
     replaceChildren(...nodes) { this.children = nodes; }
     after() {}
+    close() {}
     setAttribute(name, value) { this.attributes.set(name, value); }
     click() { this.dispatchEvent(new Event('click')); }
   }
@@ -20,16 +25,17 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     },
     createElement() { return new Element(); },
   });
-  const id = 'a'.repeat(24);
-  const transferId = 'demo-transfer';
-  let snapshot = { id, state: 'active', handoff: { transferId, status: 'waiting' } };
-  let answerRequested = false;
-  let rejectAnswer;
   class Stream extends EventTarget {
-    static current;
+    static opened = [];
+    listeners = [];
     constructor() {
       super();
-      Stream.current = this;
+      Stream.opened.push(this);
+    }
+    static get current() { return Stream.opened.at(-1); }
+    addEventListener(type, callback) {
+      this.listeners.push(type);
+      super.addEventListener(type, callback);
     }
     close() {}
   }
@@ -38,7 +44,8 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     document,
     window: browser,
     location: { pathname: '/spf' },
-    sessionStorage: { getItem: () => JSON.stringify({ id, operatorToken: 'b'.repeat(64), callerToken: 'c'.repeat(64) }) },
+    sessionStorage: { getItem: () => JSON.stringify(saved), setItem() {} },
+    AudioContext: class { resume() { return new Promise(() => {}); } },
     addEventListener: browser.addEventListener.bind(browser),
     EventSource: Stream,
     ResizeObserver: class { observe() {} },
@@ -52,6 +59,15 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     });
   }
   t.mock.method(globalThis, 'setInterval', () => {});
+  return { document, Stream };
+}
+
+test('built-in view controls preserve live handoff audio and allow switching before answer or after disconnect', async t => {
+  const { document, Stream } = browserFixture(t, { saved: credentials });
+  const transferId = 'demo-transfer';
+  let snapshot = { id, state: 'active', handoff: { transferId, status: 'waiting' } };
+  let answerRequested = false;
+  let rejectAnswer;
   t.mock.method(globalThis, 'fetch', async url => {
     if (url.endsWith('/basemap')) return { ok: true, json: async () => ({ key: 'test-browser-basemap-key' }) };
     if (url.endsWith('/handoff/answer')) {
@@ -62,7 +78,6 @@ test('built-in view controls preserve live handoff audio and allow switching bef
   });
 
   const { getRole } = await import('../public/spf-client.js');
-  const flush = () => new Promise(resolve => setImmediate(resolve));
   const callerView = document.getElementById('caller-view');
   const operatorView = document.getElementById('operator-view');
   await flush();
@@ -114,4 +129,32 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     assert.equal(getRole(), isLive ? 'operator' : 'caller', state);
   }
   await flush();
+});
+
+test('scripted handoff listens for SDP on both dashboard views with the manual answer control disabled', async t => {
+  const { document, Stream } = browserFixture(t);
+  const scenario = { id: 'neighbour-turns-urgent', status: 'playing' };
+  const snapshot = { id, state: 'active', scenario, handoff: { transferId: 'demo-scripted-transfer', status: 'waiting' } };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options?.method === 'POST') {
+      assert.equal(url, '/api/spf/sessions');
+      return { ok: true, json: async () => ({ ...credentials, snapshot }) };
+    }
+    return { ok: true, json: async () => snapshot };
+  });
+
+  await import('../public/spf-client.js?scripted-handoff');
+  const option = document.getElementById('scenario-options').children.find(button => button.dataset.scenarioId === scenario.id);
+  option.click();
+  await flush();
+  assert.equal(document.getElementById('handoff-actions').children.length, 0);
+
+  const signalListeners = stream => stream.listeners.filter(name => name === 'spf-handoff-signal').length;
+  assert.equal(signalListeners(Stream.current), 1, 'operator dashboard receives the SDP answer');
+
+  document.getElementById('caller-view').click();
+  await flush();
+  assert.equal(Stream.opened.length, 3);
+  assert.equal(signalListeners(Stream.opened[1]), 1, 'secondary operator stream receives the SDP answer');
+  assert.equal(signalListeners(Stream.opened[2]), 1, 'caller view receives the SDP offer');
 });
