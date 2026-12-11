@@ -526,9 +526,17 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   call.say('Yes.');
   assert.notEqual((await call.state()).outcome.status, 'draft-ready');
   await call.playback(review.id, 'completed');
-  call.say('Correction, it was S$485.');
+  const [correction] = call.say('Correction, it was S$485 and I shared my OTP 987654.');
   const corrected = await call.speech();
+  assert.notEqual(corrected.id, review.id);
   assert.match(corrected.text, /S\$485/);
+  const revisedState = await call.state();
+  const revisedRows = scamRows(revisedState);
+  for (const [label, excerpt] of [['Transfer amount', 'S$485'], ['Bank account or card', 'OTP']]) {
+    assert.deepEqual(revisedRows.find(row => row.label === label).evidence.map(({ eventId, text }) => [eventId, text]),
+      [[correction.event_id, excerpt]]);
+  }
+  assert.doesNotMatch(JSON.stringify([corrected, revisedState.details, revisedState.nextSteps, revisedState.outcome]), /987654/);
   await call.playback(corrected.id, 'started');
   call.clock.tick(80);
   const browserEnd = call.clock.now();
