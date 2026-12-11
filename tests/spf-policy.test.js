@@ -350,11 +350,20 @@ test('uses a direct denial of financial access and keeps other or uncertain deni
   }
 });
 
-test('keeps transfer facts and evidence separate from adjacent money-shaped passwords', () => {
+test('keeps transfer facts and evidence separate from adjacent credentials', () => {
   for (const statement of [
     'I transferred S$480 through PayNow ten minutes ago and shared my banking password S$987654.',
     'I shared my banking password S$987654 and paid a scammer S$480 ten minutes ago.',
     'I sent S$480 through PayNow ten minutes ago and my banking password is S$987654.',
+    'I transferred S$480 and read my OTP aloud, 123456.',
+    'I transferred S$480 and my OTP code is S$987654.',
+    'I transferred S$480 and read my OTP aloud, S$987654.',
+    'I transferred S$480 and told them my one-time passcode, 123456, yesterday via SMS.',
+    'I texted 123456 as my verification code and transferred S$480 via PayNow today.',
+    'I transferred S$480 and read “my OTP was 123456” aloud.',
+    'I transferred S$480 with PayNow and did not share my one-time PIN.',
+    'I transferred S$480 through PayNow and read S$987654 aloud with my OTP.',
+    'I transferred S$480 and they asked for my OTP, 123456.',
   ]) {
     const run = fixture();
     run.fragment(`It was a scam. ${statement}`);
@@ -365,9 +374,13 @@ test('keeps transfer facts and evidence separate from adjacent money-shaped pass
     const amount = rows.find(({ label }) => label === 'Transfer amount');
     assert.equal(amount?.value, 'S$480', statement);
     assert.deepEqual(amount.evidence.map(({ text }) => text), ['S$480']);
-    assert.equal(rows.find(({ label }) => label === 'Transfer timing')?.value, 'ten minutes ago');
+    const expectedTiming = statement.includes('ten minutes ago') ? 'ten minutes ago' :
+      statement.includes('today') ? 'today' : undefined;
+    assert.equal(rows.find(({ label }) => label === 'Transfer timing')?.value, expectedTiming, statement);
+    const expectedMethod = statement.includes('PayNow') ? 'PayNow' : undefined;
+    assert.equal(rows.find(({ label }) => label === 'Method')?.value, expectedMethod, statement);
     assert.equal(rows.find(({ label }) => label === 'Money transfer')?.value, 'Transferred');
-    assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, run.speech]), /987654/);
+    assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, run.speech]), /987654|123456/, statement);
   }
 });
 

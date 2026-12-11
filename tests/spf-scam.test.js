@@ -106,6 +106,59 @@ test('a transfer and credential disclosure in one clause keep separate safe evid
   }
 });
 
+test('draft readback includes an independent transfer and a safe compromise category', () => {
+  for (const [disclosure, credential] of [
+    ['read my OTP aloud, S$987654', 'OTP'],
+    ['told them my PIN was 123456', 'PIN'],
+    ['provided the one-time passcode 123456', 'one-time passcode'],
+    ['texted 123456 as my verification code', 'verification code'],
+    ['recited 123456 from my banking password', null],
+  ]) {
+    const { ledger, scam, receive } = scenario();
+    receive('I transferred S$480 through PayNow ten minutes ago and ' + disclosure + '.', 100);
+    assert.equal(ledger.get(SCAM_FIELDS.accountCompromised)?.evidence[0].text, credential ?? undefined, disclosure);
+    const bank = scam.decision();
+    assert.ok(scam.playback({ id: bank.id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    const review = scam.decision();
+    assert.match(review.text, /money transfer of S\$480 ten minutes ago via PayNow/);
+    assert.doesNotMatch(JSON.stringify([bank, review, scam.snapshot().reportDraft]), /123456|987654/);
+  }
+});
+
+test('asking about or mentioning a credential does not establish a transfer or a compromise', () => {
+  for (const text of [
+    'Should I read my OTP aloud, 123456?',
+    'I never said my PIN was 123456.',
+    'I gave the scammer a receipt, and my OTP code is S$987654.',
+    'They said I read out my OTP 123456.',
+    'I read my OTP 123456 to myself.',
+    'I entered the shop and my card number is 123456.',
+    'I told them I would never share my OTP.',
+    'I shared a pin on the map.',
+  ]) {
+    const { scam, receive } = scenario();
+    receive(text, 100);
+    assert.equal(scam.decision().id, 'scam-check-transfer', text);
+    assert.doesNotMatch(JSON.stringify(scam.snapshot()), /123456|987654/, text);
+  }
+});
+
+test('credential text cannot fill a draft question that asks for a transfer amount', () => {
+  for (const answer of ['S$987654. That is my one-time password.', 'S$987654. I read my PIN aloud.']) {
+    const { ledger, scam, receive } = scenario();
+    receive('I transferred money five minutes ago.', 100);
+    assert.ok(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    const question = scam.decision();
+    assert.equal(question.id, 'scam-report-amount');
+    receive(answer, 500, { question });
+    assert.equal(ledger.get(SCAM_FIELDS.transferAmount), null, answer);
+    assert.equal(scam.snapshot().reportDraft, null, answer);
+    assert.doesNotMatch(JSON.stringify(scam.snapshot()), /987654/, answer);
+  }
+});
+
 test('a caller correction invalidates the old draft, and only a new reviewed revision can become ready', () => {
   const { scam, hear, capture, discloseTransfer, receive } = scenario();
   const transfer = discloseTransfer();
@@ -174,7 +227,8 @@ test('caller uncertainty, assistant claims and irrelevant text cannot authorize 
   assert.equal(scam.decision().id, 'scam-check-transfer');
 
   const noLoss = hear("I didn't send any money and I didn't share bank details.", 200);
-  assert.ok(capture(SCAM_FIELDS.transferStatus, 'not_transferred', noLoss));
+  assert.ok(capture(SCAM_FIELDS.transferStatus, 'not_transferred',
+    [{ ...noLoss[0], end: "I didn't send any money".length }]));
   assert.ok(capture(SCAM_FIELDS.accountCompromised, 'not_compromised', noLoss));
   const advice = scam.decision();
   assert.equal(advice.id, 'scamshield-check');
