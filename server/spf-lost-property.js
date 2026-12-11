@@ -28,6 +28,8 @@ const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|
 const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
 const THEFT_DENIED = /\b(?:no (?:suspected )?theft|(?:i|we) (?:didn't|did not|don't|do not) (?:have (?:any )?reason to )?(?:think|suspect|believe)|no (?:reason|sign|evidence) (?:of|to (?:think|suspect|believe))|(?:wasn't|was not|not|never|didn't get|did not get) (?:stolen|theft|taken|pickpocketed)|(?:nobody|no one) (?:took|stole|snatched))\b/i;
 const NO_ONE_TOOK_ITEM = /\b(?:nobody|no one) (?:took|stole|snatched) (?:it\b|(?:my|our)\s+\p{L})/iu;
+const HEDGED_DENIAL = /\b(?:assumed?|hoped?|not convinced)\b/i;
+const WITNESSED_THEFT = /^(?:i|we) (?:saw|have seen) (?:someone|somebody|(?:a|the) person|them) (?:take|steal|snatch) (?:it|this|my|our|the)\b/i;
 const SIMPLY_MISPLACED = /\b(?:i|we) (?:have )?(?:just|only|simply) (?:left|lost|forgot|misplaced) (?:it|the |my |our )\b/i;
 const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|suggest|mean|tell)|(?:asked|wondered)\s+(?:me\s+)?(?:if|whether)|(?:if|hypothetically|for example|in the story|in a movie|quoted|quoting))\b/i;
 const REPORTED_ASSERTION = /\b(?:said|says|claimed|claims|told (?:me|us)|heard|read)\b/i;
@@ -54,6 +56,7 @@ const JOURNEY_CAPTURES = [
 ];
 
 const ITEM_NAME = String.raw`(?<item>[\p{L}\p{N}][\p{L}\p{N}'’ -]*?)`;
+const ITEM_UNCERTAINTY = /\bmay (?:be|have)\b/i;
 const ITEM_STILL_ON_RAIL = new RegExp(
   String.raw`^\s*(?:(?:actually|sorry)[, ]+)?(?:(?:maybe|perhaps|possibly|i think)\s+)?(?:my|our)\s+${ITEM_NAME}\s+(?:is|was|might be|may be|could be)\s+still\s+(?:on|in|at)\s+[^,]{0,60}\b(?:mrt|train|rail|station|platform|line)\b`, 'diu',
 );
@@ -75,9 +78,10 @@ function lostItemMentions(text) {
     if (!match || META_THEFT.test(intro) || REPORTED_ASSERTION.test(intro)) return [];
     const value = match.groups.item.trim();
     const start = clause.start + match.indices.groups.item[0];
+    const assertion = clause.text.slice(0, match.index + match[0].length);
     return [{
       value, start, end: start + value.length,
-      uncertain: UNCERTAIN.test(clause.text.slice(0, match.index + match[0].length)),
+      uncertain: UNCERTAIN.test(assertion) || ITEM_UNCERTAINTY.test(assertion),
     }];
   });
 }
@@ -89,6 +93,16 @@ export function captureLostItem(ledger, text, evidence) {
     field: LOST_PROPERTY_FIELDS.item, value: item.value, evidence: evidence(item.start, item.end),
     correction: CORRECTION.test(text),
   });
+}
+
+export function captureLostTheft(ledger, text, evidence, { questionRoute, correction }) {
+  const assertion = latestTheftAssertion(text.replace(/[’]/g, "'"));
+  const excerpt = assertion ? evidence(assertion.start, assertion.end) : evidence();
+  for (const value of assertion ? [assertion.value] : ['no', 'yes']) {
+    if (applyLostPropertyProposal(ledger, {
+      field: LOST_PROPERTY_FIELDS.theft, value, evidence: excerpt, correction,
+    }, { questionRoute }).ok) break;
+  }
 }
 
 function journeyMentions(text, field) {
@@ -180,30 +194,40 @@ function validateDirectoryFact({ text, context, value }, discover) {
 }
 
 function latestTheftAssertion(text) {
-  const sentences = text.match(/[^.!?;\n]+[.!?;\n]?/g) ?? [];
-  const clauses = sentences.filter(sentence => !sentence.endsWith('?')).flatMap(sentence =>
-    sentence.split(/\b(?:but|however|actually|instead)\b/i));
+  const clauses = callerClauses(text).filter(clause => !clause.question).flatMap(clause => {
+    const parts = [];
+    let start = 0;
+    for (const boundary of clause.text.matchAll(/\b(?:but|however|actually|instead)\b[:,]?|,?\s+\band\s+(?=(?:i|we) (?:saw|have seen)\b)/gi)) {
+      parts.push({ start: clause.start + start, text: clause.text.slice(start, boundary.index) });
+      start = boundary.index + boundary[0].length;
+    }
+    parts.push({ start: clause.start + start, text: clause.text.slice(start) });
+    return parts;
+  });
   for (const clause of clauses.reverse()) {
-    const statement = normalized(clause);
+    const statement = normalized(clause.text);
+    const start = clause.start + clause.text.length - clause.text.trimStart().length;
+    const span = { start, end: start + clause.text.trim().length };
     if (META_THEFT.test(statement)) continue;
     if (BARE_THEFT_UNCERTAINTY.test(statement) ||
         NEITHER_ANSWER.test(statement) && (THEFT.test(statement) || NO_ONE_TOOK_ITEM.test(statement))) {
-      return { value: 'unknown', uncertain: true };
+      return { ...span, value: 'unknown', uncertain: true };
     }
+    if (WITNESSED_THEFT.test(statement)) return { ...span, value: 'yes' };
     const denial = NO_ONE_TOOK_ITEM.exec(statement);
     if (denial) {
       const intro = statement.slice(0, denial.index);
       if (REPORTED_ASSERTION.test(intro) || /\b(?:don't|do not|didn't|did not)\s+(?:think|believe)\b/i.test(intro)) continue;
-      return { value: 'no', uncertain: UNCERTAIN.test(statement) };
+      return { ...span, value: 'no', uncertain: UNCERTAIN.test(statement) || HEDGED_DENIAL.test(intro) };
     }
     if (THEFT.test(statement)) {
-      if (THEFT_DENIED.test(statement)) return { value: 'no' };
+      if (THEFT_DENIED.test(statement)) return { ...span, value: 'no' };
       if (SCOPED_THEFT.test(statement)) {
         const directConcern = /\b(?:think|suspect|believe|saw|seen)\b/i.test(statement);
-        return { value: 'yes', uncertain: UNCERTAIN.test(statement) && !directConcern };
+        return { ...span, value: 'yes', uncertain: UNCERTAIN.test(statement) && !directConcern };
       }
     } else if (SIMPLY_MISPLACED.test(statement)) {
-      return { value: 'no' };
+      return { ...span, value: 'no' };
     }
   }
   return null;
@@ -276,6 +300,8 @@ export function applyLostPropertyProposal(ledger, proposal, { questionRoute, ref
     const station = [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting, LOST_PROPERTY_FIELDS.station].includes(input.field);
     const directory = [LOST_PROPERTY_FIELDS.line, LOST_PROPERTY_FIELDS.operator].includes(input.field);
     if (validated?.negated && (!previous || normalized(previous.value) !== normalized(validated.value))) return null;
+    if (validated && input.field === LOST_PROPERTY_FIELDS.item && previous?.status === 'confirmed' &&
+        (validated.uncertain || input.uncertain || input.hasGap)) return null;
     if (validated && previous && previous.value !== validated.value &&
         (directory && validated.uncertain || station && (!input.correction || validated.uncertain))) return null;
     if (validated && directory && refreshRouteEvidence && !validated.uncertain) {

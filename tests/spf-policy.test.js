@@ -231,6 +231,76 @@ test('identifies a left-behind rail item before the caller discusses theft', () 
   assert.equal(run.speech.at(-1).route, 'clarify-theft');
 });
 
+test('keeps an assumed or doubted MRT theft denial open until the caller answers', () => {
+  for (const claim of ['I am not convinced nobody took it.', 'I assume nobody took it.']) {
+    const run = fixture();
+    run.fragment(`My bag is still on the Downtown Line MRT. ${claim}`);
+    run.advance(850);
+
+    const theft = run.state.details.find(({ label }) => label === 'Reason to suspect theft');
+    assert.deepEqual(theft.gaps, ['Reason to suspect theft?'], claim);
+    assert.equal(theft.uncertain, true, claim);
+    assert.deepEqual(run.speech.map(({ route }) => route), ['clarify-theft'], claim);
+
+    const [question] = run.speech;
+    run.playback(question.id, 'started');
+    run.playback(question.id, 'completed');
+    run.advance(1_000);
+    run.fragment('No.');
+    run.advance(1_850);
+    assert.deepEqual(run.speech.map(({ route }) => route), ['clarify-theft', 'sbs-transit'], claim);
+  }
+});
+
+test('uses the current theft assertion and cites the caller’s direct observation', () => {
+  for (const [claim, value, evidence, route] of [
+    ['Nobody took it, and I saw somebody take my bag.', 'Yes', 'I saw somebody take my bag', 'spf-police-report'],
+    ['I saw somebody take my bag. Actually, nobody took my bag.', 'No', 'nobody took my bag', 'sbs-transit'],
+  ]) {
+    const run = fixture();
+    const opening = run.fragment(`My bag is still on the Downtown Line MRT. ${claim}`);
+    run.advance(850);
+
+    const theft = run.state.details.find(({ label }) => label === 'Reason to suspect theft');
+    assert.equal(theft.value, value, claim);
+    assert.equal(theft.uncertain, false, claim);
+    assert.deepEqual(theft.evidence.map(({ eventId, text }) => [eventId, text]), [[opening, evidence]], claim);
+    assert.deepEqual(run.speech.map(({ route }) => route), [route], claim);
+  }
+});
+
+test('keeps the confirmed MRT item until the caller clearly corrects it', () => {
+  const run = fixture();
+  const item = () => run.state.details.find(({ label }) => label === 'Lost item');
+  const opening = run.fragment('I left my pouch on the Downtown Line MRT and it was not stolen.');
+  run.advance(850);
+  const [guidance] = run.speech;
+  run.playback(guidance.id, 'started');
+  run.playback(guidance.id, 'completed');
+  run.advance(1_000);
+  run.fragment('Actually, maybe my backpack is still on the train.');
+  run.advance(1_850);
+
+  assert.equal(item().value, 'pouch');
+  assert.equal(item().uncertain, false);
+  assert.deepEqual(item().evidence.map(({ eventId, text }) => [eventId, text]), [[opening, 'pouch']]);
+
+  run.advance(2_000);
+  run.fragment('Actually, my backpack may be still on the train.');
+  run.advance(2_850);
+  assert.equal(item().value, 'pouch');
+  assert.equal(item().uncertain, false);
+
+  run.advance(3_000);
+  const correction = run.fragment('Actually, my backpack is still on the train.');
+  run.advance(3_850);
+  assert.equal(item().value, 'backpack');
+  assert.equal(item().uncertain, false);
+  assert.deepEqual(item().evidence.map(({ eventId, text }) => [eventId, text]), [[correction, 'backpack']]);
+  assert.deepEqual(item().superseded.map(({ value }) => value), ['pouch']);
+  assert.deepEqual(run.speech.map(({ route }) => route), ['sbs-transit']);
+});
+
 test('uses the caller’s account denial and excludes a quoted third-party transfer', () => {
   const run = fixture();
   const event = run.fragment('I think a text was a scam. My cousin forwarded “I transferred $485 by PayNow yesterday.” I did not send any money and nobody got into my bank account.');
@@ -262,13 +332,21 @@ test('uses a direct denial of financial access and keeps other or uncertain deni
   for (const [claim, expected] of [
     ['No one accessed our banking account.', 'scamshield-check'],
     ['Maybe nobody accessed my bank account.', 'scam-check-account'],
+    ['Nobody accessed my bank account, or at least I hope they did not.', 'scam-check-account'],
     ['My cousin said nobody accessed my bank account.', 'scam-check-account'],
     ['Nobody accessed my cousin’s bank account.', 'scam-check-account'],
   ]) {
     const run = fixture();
     run.fragment(`It was a scam text. I did not send money. ${claim}`);
     run.advance(850);
-    assert.equal(run.speech.at(-1).id, expected, claim);
+    assert.deepEqual(run.speech.map(({ id }) => id), [expected], claim);
+    const group = run.state.details.find(({ label }) => label === 'Account and evidence');
+    if (expected === 'scam-check-account') {
+      assert.ok(group.gaps.includes('Whether access was compromised'), claim);
+    } else {
+      const account = group.rows.find(({ label }) => label === 'Bank account or card');
+      assert.equal(account.uncertain, false, claim);
+    }
   }
 });
 

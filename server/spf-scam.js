@@ -42,6 +42,7 @@ const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:frien
 const compromised = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
 const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/i;
 const noAccountAccess = /\b(?:nobody|no one)\s+(?:got into|accessed|logged in to|logged into)\s+(?:my|our)\s+(?:bank(?:ing)? account|(?:credit |debit )?card)\b/i;
+const accountDenialHedge = /\b(?:or (?:at least )?|at least )(?:i|we) (?:just )?hope\b/i;
 const timeWords = 'a few|a couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half an|an|a|\\d{1,3}';
 const timeExpression = new RegExp(`^(?:just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|earlier today|(?:${timeWords}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\\d{1,2}(?::[0-5]\\d)? ?(?:a\\.?m\\.?|p\\.?m\\.?))$`);
 const amountNumber = '(?:[1-9]\\d{0,5}|[1-9]\\d{0,2}(?:,\\d{3}){1,2})(?:\\.\\d{1,2})?|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a|hundred|thousand|and)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and)){0,7}';
@@ -226,7 +227,7 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       ? contextRanges.every(({ start, end }) => clause.start <= start && end <= clause.start + clause.text.length)
       : normalise(clause.text).includes(captured));
   const suppliedTransferClauses = suppliedScope.map(transferText);
-  const flags = clause => ({ uncertain: uncertain || uncertainWords.test(clause) });
+  const flags = (clause, hedged = false) => ({ uncertain: uncertain || hedged || uncertainWords.test(clause) });
   const openAnswer = field === answerField ||
     field === SCAM_FIELDS.transferCurrency && answerField === SCAM_FIELDS.transferAmount;
   const directDetail = pattern => openAnswer && pattern.test(candidate) &&
@@ -266,8 +267,9 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       const clause = clauses.findLast(clause => accountDenial(clause) || compromised.test(clause));
       if (!clause || !captured || !clause.includes(captured) && !captured.includes(clause) ||
           reportedExposure.test(clause) || candidate === 'compromised' && !directExposure.test(clause)) return null;
-      return candidate === (accountDenial(clause) ? 'not_compromised' : 'compromised')
-        ? { value: candidate, ...flags(clause) } : null;
+      const denied = Boolean(accountDenial(clause));
+      return candidate === (denied ? 'not_compromised' : 'compromised')
+        ? { value: candidate, ...flags(clause, denied && accountDenialHedge.test(clause)) } : null;
     }
     case SCAM_FIELDS.transferTiming: {
       const clause = supportedDetail(timeExpression) || directDetail(timeExpression);
