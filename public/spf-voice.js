@@ -391,11 +391,13 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     }, sampleMs);
   }
 
-  function beginLocal(current, item) {
+  function beginLocal(current, item, browserSpeech = false) {
     if (run !== current || current.local !== item) return;
     current.speechIds.add(item.id);
     item.callerTurn = current.callerTurn;
-    void playback(current, { id: item.id, state: 'started' });
+    const unrecorded = browserSpeech && current.replay && !current.replayFinished;
+    if (unrecorded) current.replay.noteUnrecordedApplicationAudio();
+    void playback(current, { id: item.id, state: 'started', ...(unrecorded && { unrecorded: true }) });
   }
 
   function completeLocal(current, item) {
@@ -456,15 +458,21 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     item.startedAt = Math.round(performance.now());
     item.utterance = utterance;
     muteProvider(current, true);
-    utterance.onstart = () => beginLocal(current, item);
+    // Browser speech plays outside the Web Audio recording graph.
+    utterance.onstart = () => beginLocal(current, item, true);
     utterance.onend = () => completeLocal(current, item);
-    utterance.onerror = () => {
+    const stall = () => {
       if (run !== current || current.local !== item) return;
       current.speechIds.add(item.id);
       current.local = undefined;
       void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
     };
-    speechSynthesis.speak(utterance);
+    utterance.onerror = stall;
+    try {
+      speechSynthesis.speak(utterance);
+    } catch {
+      stall();
+    }
   }
 
   async function disclose(current) {

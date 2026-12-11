@@ -127,6 +127,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     sessionId = undefined;
     following = true;
     follow.hidden = true;
+    status.textContent = '';
     status.hidden = true;
     player.hidden = true;
     setReady(false);
@@ -146,7 +147,9 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
       return;
     }
     summary = data.replay;
-    status.hidden = true;
+    const partial = summary.missingApplicationAudio === true;
+    status.textContent = partial ? 'Some Atlas guidance was not recorded.' : '';
+    status.hidden = !partial;
     player.hidden = false;
     setReady(false);
     sync();

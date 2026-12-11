@@ -56,6 +56,7 @@ export async function createSpfReplayCapture(context, signal) {
   let offerAt;
   let cutoff = Infinity;
   let stopped = false;
+  let missingApplicationAudio = false;
   let close;
   const ended = new Promise(resolve => { close = resolve; });
   node.port.onmessage = ({ data }) => {
@@ -75,6 +76,7 @@ export async function createSpfReplayCapture(context, signal) {
   const elapsed = time => Math.round(time - origin);
   return {
     node,
+    noteUnrecordedApplicationAudio() { if (!stopped) missingApplicationAudio = true; },
     offered: () => { offerAt = now(); },
     caption(id) {
       if (!stopped && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && captions.size < 6000 && !captions.has(id)) {
@@ -115,6 +117,7 @@ export async function createSpfReplayCapture(context, signal) {
       const output = {
         offerOffsetMs: elapsed(offerAt ?? origin),
         durationMs,
+        ...(missingApplicationAudio && { missingApplicationAudio }),
         waveform: Array.from(peaks, peak => Math.round(255 * Math.sqrt(peak))),
         caller: clip(timeline(activity, 1, windowMs)),
         provider: clip(timeline(activity, 2, windowMs)),

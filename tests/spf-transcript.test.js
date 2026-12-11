@@ -6,6 +6,10 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   const document = { createElement: tag => new Element(tag) };
   class Element {
     children = [];
+    attributes = new Map();
+    listeners = new Map();
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    addEventListener(name, listener) { this.listeners.set(name, listener); }
     dataset = {};
     constructor(tag) { this.tag = tag; }
     get firstElementChild() { return this.children.find(node => node instanceof Element); }
@@ -33,7 +37,8 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   const container = new Element('ol');
   const empty = new Element('p');
   const note = new Element('p');
-  const view = createSpfTranscript({ container, empty, note });
+  const seeks = [];
+  const view = createSpfTranscript({ container, empty, note, seek: time => seeks.push(time) });
   const fragments = [
     { eventId: 'first', text: 'I think it was the North South Line.', speaker: 'caller', streamId: 'caller:provider', offsetMs: 2400 },
     { eventId: 'question', text: 'Which MRT line?', speaker: 'assistant', streamId: 'assistant:application', offsetMs: 4300 },
@@ -61,6 +66,19 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(document.activeElement, corrected);
   assert.equal(corrected.children[0].children[0].firstElementChild.textContent, 'Downtown Line');
   assert.equal(corrected.children[0].children[0].scrolled, true);
+  view.render({
+    transcript: fragments, details: [current],
+    replay: { intervals: [{ eventId: 'first', startMs: 2000, endMs: 4000 }], unrecordedApplicationIds: ['question'] },
+  });
+  const [recorded, missing] = container.children;
+  const [missingBubble, missingMeta] = missing.children;
+  assert.equal(missingBubble.children[0].textContent, 'Which MRT line?');
+  assert.equal(missingMeta.children.at(-1), ' · Audio not recorded');
+  assert.equal(missingBubble.attributes.get('role'), undefined);
+  assert.equal(missingBubble.listeners.has('click'), false);
+  recorded.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(seeks, [2000]);
+
   view.reset();
   assert.equal(container.children.length, 0);
   assert.equal(container.hidden, true);

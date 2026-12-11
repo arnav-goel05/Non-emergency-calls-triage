@@ -39,6 +39,7 @@ function parseReplay(body) {
       wav.toString('ascii', 36, 40) !== 'data' || wav.readUInt32LE(40) !== wav.length - 44 || wav.length % 2) invalid();
   const duration = Math.floor((wav.length - 44) / 2 / rate * 1000);
   if (duration < 1 || duration > maxDurationMs || data?.durationMs !== duration ||
+      (data.missingApplicationAudio !== undefined && typeof data.missingApplicationAudio !== 'boolean') ||
       !Number.isSafeInteger(data.offerOffsetMs) || Math.abs(data.offerOffsetMs) > maxDurationMs ||
       !Array.isArray(data.waveform) || data.waveform.length !== 140 ||
       !data.waveform.every(value => Number.isInteger(value) && value >= 0 && value <= 255)) invalid();
@@ -465,18 +466,26 @@ function assistantIntervals(fragments, marks, data) {
   });
 }
 
-export function createSpfReplay(body, fragments) {
+export function createSpfReplay(body, fragments, unrecorded = new Set()) {
   const { data, wav } = parseReplay(body);
   const marks = new Map(data.captions);
   const local = new Map(data.local.map(([id, start, end]) => [id, [start, end]]));
+  const application = fragments.filter(fragment => fragment.streamId === 'assistant:application');
+  const unrecordedApplicationIds = application.filter(fragment => unrecorded.has(fragment.eventId)).map(fragment => fragment.eventId);
   const intervals = [
     ...callerIntervals(fragments.filter(fragment => fragment.streamId === 'caller:provider'), marks, data),
     ...assistantIntervals(fragments.filter(fragment => fragment.streamId === 'assistant:provider'), marks, data),
-    ...fragments.filter(fragment => fragment.streamId === 'assistant:application').flatMap(fragment => {
+    ...application.flatMap(fragment => {
+      if (unrecorded.has(fragment.eventId)) return [];
       const range = local.get(fragment.eventId);
       return range ? overlap(data.application, ...range, fragment.eventId) : [];
     }),
   ];
   intervals.sort((first, second) => first.startMs - second.startMs || first.endMs - second.endMs);
-  return { wav, summary: { durationMs: data.durationMs, waveform: data.waveform, intervals } };
+  const summary = { durationMs: data.durationMs, waveform: data.waveform, intervals };
+  if (unrecordedApplicationIds.length) summary.unrecordedApplicationIds = unrecordedApplicationIds;
+  // The capture also tracks an audible fallback so a failed playback POST
+  // cannot silently make the resulting recording look complete.
+  if (data.missingApplicationAudio || unrecordedApplicationIds.length) summary.missingApplicationAudio = true;
+  return { wav, summary };
 }

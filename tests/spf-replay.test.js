@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { createSpfReplayPlayer } from '../public/spf-replay-player.js';
 import { createSpfReplay } from '../server/spf-replay.js';
 
 function replayIntervals({ rawProvider, provider, durationMs = 4000 }, captions) {
@@ -201,4 +202,52 @@ test('SPF assistant replay keeps only the common prefix when a later burst could
   }, [['assistant', 0, 1000, 1300]]), [
     { eventId: 'assistant', startMs: 1000, endMs: 1300 },
   ]);
+});
+
+
+test('the Operator replay announces partial audio alongside working controls, then clears it on reset', async t => {
+  const elements = new Map();
+  class Element extends EventTarget {
+    dataset = {};
+    duration = NaN;
+    currentTime = 0;
+    paused = true;
+    setAttribute() {}
+    getBoundingClientRect() { return { width: 0, height: 0 }; }
+    getContext() { return null; }
+    removeAttribute(name) { delete this[name]; }
+    pause() {}
+    load() {}
+  }
+  for (const [name, value] of [['ResizeObserver', class { observe() {} }], ['window', { devicePixelRatio: 1 }]]) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
+  }
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  }
+  const view = createSpfReplayPlayer({
+    element, transcript: { setPlayback() {} }, load: async () => new Blob(['fixture recording']),
+  });
+  const status = element('replay-status');
+  const audio = element('replay-audio');
+  const replay = { durationMs: 1000, waveform: [20], intervals: [] };
+  view.render({ id: 'first', state: 'review', replay: { ...replay, missingApplicationAudio: true } });
+  await Promise.resolve();
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(status.textContent, 'Some Atlas guidance was not recorded.');
+  assert.equal(status.hidden, false);
+  assert.equal(element('replay-play').disabled, false);
+  view.seek(500);
+  assert.equal(audio.currentTime, 0.5);
+  view.reset();
+  assert.equal(status.hidden, true);
+  assert.equal(status.textContent, '');
+  assert.equal(element('replay-player').hidden, true);
+  view.render({ id: 'next', state: 'review', replay });
+  assert.equal(status.hidden, true);
+  await Promise.resolve();
+  view.reset();
 });

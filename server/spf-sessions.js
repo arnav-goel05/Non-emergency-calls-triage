@@ -103,6 +103,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let replay;
     let replayUpload;
     let replayClosed = false;
+    const unrecordedApplicationIds = new Set();
     const speechAudioRequests = new Map();
 
     const offset = () => startedAt === null ? 0 : Math.max(0, now() - startedAt);
@@ -404,6 +405,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       replayUpload?.cancel();
       if (replay) replayBytes -= replay.wav.length;
       replay = undefined;
+      unrecordedApplicationIds.clear();
       for (const { controller } of speechAudioRequests.values()) controller.abort();
       speechAudioRequests.clear();
       transcriptBatches.length = 0;
@@ -597,7 +599,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         const body = await read(bytes, controller.signal);
         replayAllowed(attemptId);
         if (body.length !== bytes) fail(400, 'Recording is incomplete.');
-        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries));
+        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries), unrecordedApplicationIds);
         replayBytes += replay.wav.length;
         publish();
       } finally {
@@ -731,7 +733,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         const text = disclosure
           ? 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?'
           : activeSpeech?.text;
-        if (text) appendFragment({ eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application' });
+        if (text) {
+          if (!disclosure && !replayClosed && body.unrecorded === true) unrecordedApplicationIds.add(id);
+          appendFragment({ eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application' });
+        }
       }
       notify({
         type: 'playback', state: status, id, reason: cause, offsetMs: offset(),

@@ -136,7 +136,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     first?.scrollIntoView({ block: 'nearest' });
   }
 
-  function renderTurn(group, flags, requested = false) {
+  function renderTurn(group, flags, unrecorded, requested = false) {
     const row = textNode('li', '', 'turn');
     row.dataset.speaker = group.speaker;
     row.tabIndex = -1;
@@ -184,6 +184,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     }
     const meta = textNode('div', '', 'spf-turn-meta');
     meta.append(group.speaker === 'caller' ? 'Caller · ' : 'Atlas AI · ', elapsedTime(start ?? group.start));
+    if (group.fragments.some(fragment => unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
     row.append(meta);
     return row;
   }
@@ -195,7 +196,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
       ? (handoff.evidence?.length ? handoff.evidence : (handoff.evidenceIds ?? []).map(eventId => ({ eventId })))
       : [];
     const connectedAt = handoff?.connectedOffsetMs === undefined ? undefined : (replay?.durationMs ?? handoff.connectedOffsetMs);
-    const key = JSON.stringify([fragments, details, notices, requestBoundary, dangerEvidence, connectedAt, replay?.intervals]);
+    const key = JSON.stringify([fragments, details, notices, requestBoundary, dangerEvidence, connectedAt, replay?.intervals, replay?.unrecordedApplicationIds]);
     if (renderedKey === key) return;
     timedEvents = new Map();
     for (const { eventId, startMs } of replay?.intervals ?? []) {
@@ -205,14 +206,15 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     const stickToBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
     const focused = [...fragmentNodes].find(([, node]) => node.closest('li') === document.activeElement)?.[0];
     const flags = flagsByEvent(details, notices, dangerEvidence);
+    const unrecorded = new Set(replay?.unrecordedApplicationIds);
     fragmentNodes.clear();
     const before = requestBoundary === undefined ? fragments : fragments.filter(fragment => fragment.sequence <= requestBoundary);
-    const rows = groupFragments(before).map(group => renderTurn(group, flags));
+    const rows = groupFragments(before).map(group => renderTurn(group, flags, unrecorded));
     if (requestBoundary !== undefined) {
       const after = groupFragments(fragments.filter(fragment => fragment.sequence > requestBoundary));
       const noticeFollows = after[0]?.fragments[0].eventId === 'handoff-notice';
       if (!noticeFollows) rows.push(handoffMarker('li', 'Operator requested', '!', 'spf-transcript-request'));
-      rows.push(...after.map((group, index) => renderTurn(group, flags, noticeFollows && index === 0)));
+      rows.push(...after.map((group, index) => renderTurn(group, flags, unrecorded, noticeFollows && index === 0)));
     }
     if (connectedAt !== undefined) {
       rows.push(handoffMarker('li', 'Handed off to operator', '', 'spf-transcript-handoff', connectedAt));

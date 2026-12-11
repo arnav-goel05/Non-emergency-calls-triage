@@ -400,6 +400,61 @@ test('SPF replay is attempt-bound and operator-only, and excludes silence, gated
   }
 });
 
+test('SPF replay identifies only application guidance heard through browser speech', async t => {
+  const call = await scenario(t);
+  const [caller] = call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');
+  const bank = await call.speech();
+  await call.play(bank.id);
+  const review = await call.speech();
+  const playback = (id, state, attempt = call.attempt) =>
+    call.caller('/media', { attempt, kind: 'playback', id, state, unrecorded: true });
+  assert.equal((await playback(review.id, 'started', '0'.repeat(32))).status, 409);
+  assert.equal((await playback(review.id, 'started')).status, 200);
+  assert.equal((await playback(review.id, 'stalled')).status, 200);
+  assert.equal((await playback('provider-1', 'started')).status, 200);
+  assert.equal((await playback('demo-disclosure', 'started')).status, 409);
+
+  const media = replayBody({
+    durationMs: 3000,
+    offerOffsetMs: 0,
+    waveform: Array(140).fill(20),
+    caller: [[1000, 1250]],
+    provider: [],
+    application: [[120, 420], [1500, 1810]],
+    rawProvider: [[2200, 2450]],
+    local: [['demo-disclosure', 100, 450], [bank.id, 1500, 1810], [review.id, 1500, 1810]],
+    captions: [[caller.event_id, 1320]],
+  });
+  assert.equal((await call.hangup()).status, 200);
+  assert.equal((await call.state()).replay, undefined);
+  assert.equal((await call.uploadReplay(media.body)).status, 201);
+  const { replay, transcript } = await call.state();
+  assert.deepEqual(replay.unrecordedApplicationIds, [review.id]);
+  assert.equal(replay.missingApplicationAudio, true);
+  assert.ok(transcript.some(item => item.eventId === review.id && item.text === review.text));
+  assert.ok(replay.intervals.some(item => item.eventId === bank.id));
+  assert.ok(replay.intervals.some(item => item.eventId === caller.event_id));
+  assert.ok(!replay.intervals.some(item => item.eventId === review.id));
+  assert.deepEqual(Buffer.from(await (await call.downloadReplay()).arrayBuffer()), media.audio);
+  assert.equal((await call.caller()).data.replay, undefined);
+  assert.doesNotMatch(JSON.stringify(await call.operator('/diagnostics')), /unrecordedApplicationIds|"unrecorded"/);
+  assert.equal((await call.operator('/reset', {})).status, 200);
+  assert.equal((await call.operator()).status, 404);
+  assert.equal((await call.downloadReplay()).status, 404);
+});
+
+test('SPF replay keeps the partial warning when a browser start report was lost', () => {
+  const metadata = {
+    durationMs: 500, offerOffsetMs: 0, waveform: Array(140).fill(20),
+    caller: [[50, 150]], provider: [], application: [], rawProvider: [], local: [], captions: [],
+  };
+  const partial = replayBody({ ...metadata, missingApplicationAudio: true });
+  assert.equal(createSpfReplay(partial.body, []).summary.missingApplicationAudio, true);
+  assert.equal(createSpfReplay(replayBody(metadata).body, []).summary.missingApplicationAudio, undefined);
+  assert.throws(() => createSpfReplay(replayBody({ ...metadata, missingApplicationAudio: 'true' }).body, []),
+    /Invalid call recording/);
+});
+
 test('SPF replay associates late provider captions with their decoded bursts before applying the gate', () => {
   const fragments = [
     { eventId: 'gated', offsetMs: 1000, endMs: 1200, receiptMs: 2700, sequence: 1 },

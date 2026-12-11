@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfCallerVoice } from '../public/spf-voice.js';
 
-function browser(t, outcomes = {}) {
+function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio), deferBrowserStart = false, browserSpeakError = false } = {}) {
   const posts = [];
   const errors = [];
   const statuses = [];
@@ -13,6 +13,7 @@ function browser(t, outcomes = {}) {
   const levels = { microphone: 0, provider: 0 };
   const providerSamples = new Map();
   const heard = [];
+  const uploads = [];
   class Track extends EventTarget {
     stop() { this.stopped = true; }
   }
@@ -37,6 +38,7 @@ function browser(t, outcomes = {}) {
   }
   class Context {
     state = 'running';
+    get currentTime() { return now / 1000; }
     async resume() {}
     async close() {}
     createMediaStreamSource(stream) { return node(() => levels[stream.tracks[0].source]); }
@@ -60,6 +62,16 @@ function browser(t, outcomes = {}) {
       return destination;
     }
   }
+  if (speechAudio) {
+    Context.prototype.destination = {};
+    Context.prototype.createMediaElementSource = () => node();
+    Context.prototype.createBufferSource = () => Object.assign(node(), { start() {}, stop() {} });
+    Context.prototype.decodeAudioData = async bytes => {
+      if (!bytes.byteLength) throw new Error('Invalid audio');
+      return {};
+    };
+  }
+  if (capture) Context.prototype.audioWorklet = { async addModule() {} };
   class Peer extends EventTarget {
     channel = new EventTarget();
     iceGatheringState = 'complete';
@@ -91,10 +103,26 @@ function browser(t, outcomes = {}) {
   install('MediaStream', Stream);
   install('AudioContext', Context);
   install('Audio', Audio);
+  install('AudioWorkletNode', class {
+    port = {
+      postMessage() {
+        this.onmessage({ data: {
+          origin: 0, rate: 8000, windowSize: 80, pcm: new Int16Array(320).fill(500),
+          activity: Uint8Array.of(1, 2, 4, 0), ended: true,
+        } });
+      },
+    };
+    connect() {}
+    disconnect() {}
+  });
   install('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
   install('speechSynthesis', {
     getVoices: () => [{ localService: true, lang: 'en-SG' }],
-    speak(item) { utterance = item; item.onstart(); },
+    speak(item) {
+      if (browserSpeakError) throw new Error('Browser speech unavailable');
+      utterance = item;
+      if (!deferBrowserStart) item.onstart();
+    },
     cancel() { utterance = undefined; },
   });
   t.after(() => {
@@ -110,14 +138,16 @@ function browser(t, outcomes = {}) {
   const voice = createSpfCallerVoice({
     async request(route, body) {
       posts.push({ route, ...body });
-      if (outcomes[body.state] instanceof Error) throw outcomes[body.state];
-      return outcomes[body.state] ?? { sdp: 'fixture SDP', outcome: body.state === 'provider_yield' ? 'requested' : 'scheduled' };
+      const result = outcomes[body.id] ?? outcomes[body.state];
+      if (result instanceof Error) throw result;
+      return result ?? { sdp: 'fixture SDP', outcome: body.state === 'provider_yield' ? 'requested' : 'scheduled' };
     },
+    replayTransport: speechAudio ? () => ({ speech: speechAudio, upload: async body => uploads.push(body) }) : undefined,
     remoteAudio: audio, disclosureAudio: new Audio(),
     onStatus: value => statuses.push(value), onError: value => errors.push(value),
   });
   return {
-    voice, audio, errors, statuses, posts, levels, microphone, heard,
+    voice, audio, errors, statuses, posts, levels, microphone, heard, uploads,
     tick(duration, values = {}) {
       Object.assign(levels, values);
       for (const end = now + duration; now < end;) {
@@ -464,4 +494,68 @@ test('a fully spoken application response suppresses the stale native warning fo
       assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
     });
   }
+});
+
+test('counts browser guidance as missing from replay only after audible start', async t => {
+  for (const [name, speechAudio, capture, result, expected] of [
+    ['unavailable recordable synthesis', async () => { throw new Error('No recordable voice'); }, true, 'started', true],
+    ['invalid recordable audio', async () => new ArrayBuffer(0), true, 'started', true],
+    ['error after browser speech starts', async () => new ArrayBuffer(0), true, 'error after start', true],
+    ['error without browser speech start', async () => new ArrayBuffer(0), true, 'error', undefined],
+    ['browser speech throws synchronously', async () => new ArrayBuffer(0), true, 'throw', undefined],
+    ['held browser speech never starts after cancellation', async () => new ArrayBuffer(0), true, 'cancelled', undefined],
+    ['browser speech held throughout', async () => new ArrayBuffer(0), true, 'held', undefined],
+    ['delayed start after capture ends', async () => new ArrayBuffer(0), true, 'after cutoff', undefined],
+    ['browser speech with no active recording', async () => new ArrayBuffer(0), false, 'started', undefined],
+    ['recordable PCM', async () => new ArrayBuffer(16), true, 'buffer', undefined],
+  ]) {
+    await t.test(name, async t => {
+      const state = browser(t, {}, { speechAudio, capture, deferBrowserStart: true, browserSpeakError: result === 'throw' });
+      await state.voice.start();
+      const speech = { id: 'review', text: 'Please check the draft.', deferDuringCallerTurn: true };
+      state.voice.update({ state: 'active', speech, routineSpeechHeld: result === 'held' });
+      await state.flush();
+      state.tick(40);
+      await state.flush();
+      const events = () => state.posts.filter(item => item.id === speech.id);
+      assert.equal(Boolean(state.utterance), !['buffer', 'held', 'throw'].includes(result));
+      assert.equal(events().some(item => item.state === 'started'), result === 'buffer');
+      if (result === 'after cutoff') state.voice.finishReplay();
+      if (result === 'cancelled') {
+        const cancelled = state.utterance;
+        state.voice.update({ state: 'active', speech, routineSpeechHeld: true });
+        cancelled.onstart();
+        assert.equal(state.utterance, undefined);
+      }
+      if (['started', 'error after start', 'after cutoff'].includes(result)) state.utterance.onstart();
+      if (result.startsWith('error')) state.utterance.onerror();
+      await state.flush();
+      assert.equal(events().find(item => item.state === 'started')?.unrecorded, expected);
+      assert.equal(events().some(item => item.state === 'stalled'), result === 'throw' || result.startsWith('error'));
+      if (result === 'cancelled') assert.deepEqual(events(), []);
+      assert.equal(state.voice.active(), true);
+      state.voice.finish();
+    });
+  }
+});
+
+
+test('the recording carries the missing audio signal even if its playback start report fails', async t => {
+  const state = browser(t, {
+    review: new Error('Network unavailable'),
+  }, { speechAudio: async () => new ArrayBuffer(0) });
+  await state.voice.start();
+  state.voice.update({ state: 'active', speech: { id: 'review', text: 'Please check the draft.' } });
+  await state.flush();
+  state.tick(40);
+  assert.equal(state.utterance.text, 'Please check the draft.');
+  state.voice.hangup();
+  await state.flush();
+  assert.equal(state.uploads.length, 1);
+  const body = await state.uploads[0].arrayBuffer();
+  const metadataLength = new DataView(body).getUint32(0, true);
+  const metadata = JSON.parse(new TextDecoder().decode(body.slice(4, 4 + metadataLength)));
+  assert.equal(metadata.missingApplicationAudio, true);
+  assert.deepEqual(metadata.caller, [[0, 10]]);
+  assert.deepEqual(metadata.provider, [[10, 20]]);
 });
