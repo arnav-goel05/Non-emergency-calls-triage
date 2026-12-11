@@ -16,9 +16,6 @@ function mapPoint(zoom, { latitude, longitude } = SINGAPORE) {
 export function createSpfMap(loadBasemap) {
   const tiles = document.getElementById('spf-map-tiles');
   const status = document.getElementById('spf-map-status');
-  const zoomControls = document.getElementById('spf-map-zoom');
-  const zoomIn = document.getElementById('spf-map-in');
-  const zoomOut = document.getElementById('spf-map-out');
   const cartoCredit = document.getElementById('spf-map-carto-credit');
   const oneMapCredit = document.getElementById('spf-map-onemap-credit');
   let configurationRequest;
@@ -202,7 +199,6 @@ export function createSpfMap(loadBasemap) {
   function moveCamera(x, y) {
     animation = undefined;
     updateCenter(x, y);
-    updateZoomControls(zoom);
     scheduleDraw();
   }
 
@@ -210,11 +206,6 @@ export function createSpfMap(loadBasemap) {
     const scale = 2 ** (next - zoom);
     zoom = next;
     updateCenter((center.x + offsetX) * scale - offsetX, (center.y + offsetY) * scale - offsetY);
-  }
-
-  function updateZoomControls(target) {
-    zoomIn.disabled = target === MAX_ZOOM;
-    zoomOut.disabled = target === MIN_ZOOM;
   }
 
   function zoomBy(delta, offsetX = 0, offsetY = 0) {
@@ -227,7 +218,6 @@ export function createSpfMap(loadBasemap) {
     } else {
       animation = { from: zoom, target, startedAt: performance.now(), offsetX, offsetY };
     }
-    updateZoomControls(target);
     scheduleDraw();
   }
 
@@ -270,8 +260,6 @@ export function createSpfMap(loadBasemap) {
     event.preventDefault();
   });
 
-  zoomIn.addEventListener('click', () => zoomBy(1));
-  zoomOut.addEventListener('click', () => zoomBy(-1));
   new ResizeObserver(draw).observe(tiles);
 
   return {
@@ -289,7 +277,6 @@ export function createSpfMap(loadBasemap) {
         cartoCredit.hidden = !key;
         oneMapCredit.hidden = Boolean(key);
         if (!key) oneMapCredit.querySelector('img').src = 'https://www.onemap.gov.sg/web-assets/images/logo/om_logo.png';
-        zoomControls.hidden = false;
         draw();
       }).catch(() => {
         configurationRequest = undefined;
