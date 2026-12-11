@@ -96,6 +96,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let providerState = 'idle';
     let lease;
     let muted = false;
+    let mediaInterrupted = false;
     let activeSpeech;
     let routineSpeechHeld = false;
     let segment;
@@ -152,7 +153,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         ? interruption.outputStart : undefined;
       return {
         ...base, handoff: callerHandoff, speech: activeSpeech,
-        routineSpeechHeld,
+        routineSpeechHeld: routineSpeechHeld || mediaHoldsSpeech(activeSpeech),
         freshProviderSpeech: freshStart !== undefined ? interruption.id : undefined,
         freshProviderStart: freshStart,
         failedProviderYield: interruption?.failed ? interruption.id : undefined,
@@ -200,7 +201,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       });
     }
 
-    function appendFragment({ eventId, speaker, text, offsetMs, endMs, streamId, transcriptOnly = false }) {
+    function appendFragment({ eventId, speaker, text, offsetMs, endMs, providerStartMs, streamId, transcriptOnly = false }) {
       if (replayClosed && !transcriptOnly) return;
       if (fragmentCount >= maxFragments) {
         finish('playback_timeout');
@@ -220,13 +221,21 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         transcriptBatches.push({ entries: [fragment] });
       }
       diagnostic('voice.transcript_fragment', { eventId, speaker, startMs: offsetMs, endMs });
-      notify({ type: 'fragment', ...fragment });
+      notify({ type: 'fragment', ...fragment, providerStartMs });
       publish();
+    }
+
+    function mediaHoldsSpeech(item) {
+      return Boolean(item?.requiresHealthyInput && (muted || mediaInterrupted));
+    }
+
+    function speechHeld(item) {
+      return mediaHoldsSpeech(item) || item.deferDuringCallerTurn && routineSpeechHeld;
     }
 
     function resetSpeechTimer() {
       clearTimeout(speechTimer);
-      if (activeSpeech.deferDuringCallerTurn && routineSpeechHeld && !playout.has(activeSpeech.id)) return;
+      if (speechHeld(activeSpeech) && !playout.has(activeSpeech.id)) return;
       speechTimer = setTimeout(() => settleSpeech('stalled', 'playback_timeout'), Math.max(18_000, activeSpeech.text.length * 105));
       speechTimer.unref?.();
     }
@@ -241,7 +250,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function advanceSpeech() {
       if (state !== 'active' || activeSpeech || !disclosureDone || queue.length === 0) return;
-      const next = routineSpeechHeld ? queue.findIndex(item => !item.deferDuringCallerTurn) : 0;
+      const next = queue.findIndex(item => !speechHeld(item));
       // Keep a pending routine item visible with the hold flag so it can resume
       // without the browser interpreting it as a new speech item.
       [activeSpeech] = queue.splice(Math.max(next, 0), 1);
@@ -266,7 +275,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       publish();
     }
 
-    function speak({ id: itemId, text, priority = 'normal', deferDuringCallerTurn = false }) {
+    function speak({ id: itemId, text, priority = 'normal', deferDuringCallerTurn = false, requiresHealthyInput = false }) {
       if (!isActive() || !speechId(itemId) || typeof text !== 'string' || !text.trim() || text.length > 1500) return false;
       if (speechIds.has(itemId)) {
         diagnostic('audio.speech_duplicate', { id: itemId, duplicate: true });
@@ -274,12 +283,15 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       speechIds.add(itemId);
       if (priority === 'urgent') cancelSpeech('urgent');
-      if (!deferDuringCallerTurn && routineSpeechHeld && activeSpeech?.deferDuringCallerTurn && !playout.has(activeSpeech.id)) {
+      if (!deferDuringCallerTurn && activeSpeech && speechHeld(activeSpeech) && !playout.has(activeSpeech.id)) {
         queue.unshift(activeSpeech);
         activeSpeech = undefined;
         clearTimeout(speechTimer);
       }
-      queue.push({ id: itemId, text, priority: priority === 'urgent' ? 'urgent' : 'normal', deferDuringCallerTurn });
+      queue.push({
+        id: itemId, text, priority: priority === 'urgent' ? 'urgent' : 'normal', deferDuringCallerTurn,
+        ...(requiresHealthyInput && { requiresHealthyInput }),
+      });
       diagnostic('audio.speech_queued', { id: itemId });
       advanceSpeech();
       return true;
@@ -481,8 +493,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
             if (interruption) interruption.outputStart = Math.max(interruption.outputStart ?? 0, start);
           }
           appendFragment({
-            eventId, speaker, text: event.delta, offsetMs: ms(event.start_ms) ?? offset(),
-            endMs: ms(event.end_ms), streamId: speaker + ':provider',
+            eventId, speaker, text: event.delta, offsetMs: start ?? offset(),
+            endMs: end, providerStartMs: start, streamId: speaker + ':provider',
           });
           break;
         }
@@ -686,7 +698,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         notify({ type: 'call', state });
       }
       if (providerState !== 'open' && ['disconnected', 'stalled', 'recovered'].includes(mediaState)) return { ok: true };
+      const currentSpeech = activeSpeech;
+      const wasMediaHeld = mediaHoldsSpeech(currentSpeech);
       if (mediaState === 'muted' || mediaState === 'unmuted') muted = mediaState === 'muted';
+      if (mediaState === 'stalled' || mediaState === 'disconnected') mediaInterrupted = true;
+      if (mediaState === 'recovered' || mediaState === 'connected') mediaInterrupted = false;
       if (mediaState === 'speech_started' && !callerSpeaking) {
         callerSpeaking = true;
         callerTurn += 1;
@@ -702,6 +718,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         browserTimeMs: mediaState === 'speech_started' ? browserTime(body.browserTimeMs) : undefined,
       });
       if (mediaState === 'disconnected' && providerState !== 'closed') finish(cause ?? 'sideband_lost');
+      if (activeSpeech && activeSpeech === currentSpeech && wasMediaHeld !== mediaHoldsSpeech(activeSpeech) &&
+          !playout.has(activeSpeech.id)) resetSpeechTimer();
       advanceSpeech();
       publish();
       return { ok: true };
@@ -715,6 +733,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!id || !playbackStates.has(status) || (!remote && !disclosure && activeSpeech?.id !== id)) {
         fail(409, 'This playback item is no longer active.');
       }
+      if (!remote && !disclosure && status === 'started' && activeSpeech.requiresHealthyInput &&
+          !playout.has(id) && speechHeld(activeSpeech)) fail(409, 'This playback item is on hold.');
       const previousPlayback = playout.get(id);
       const previous = previousPlayback?.state;
       if (previous === status) return { ok: true };

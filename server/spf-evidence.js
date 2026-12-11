@@ -197,7 +197,7 @@ export function createEvidenceLedger() {
       return reject('stale_evidence');
     }
     observations.set(field, resolved.evidence);
-    if (previous?.value === validated.value && previous.status === status) {
+    if (previous?.value === validated.value && previous.status === status && !validated.refreshEvidence) {
       return { ok: true, changed: false, fact: previous, revision, routingRevision };
     }
     revision += 1;

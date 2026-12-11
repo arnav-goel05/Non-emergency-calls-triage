@@ -53,6 +53,7 @@ export function createSpfRecovery({
   let muted = false;
   let active = false;
   let timer;
+  let captionsPending = false;
   let waitPhase;
   let pendingPrompt;
   let replyToRepeat;
@@ -101,11 +102,14 @@ export function createSpfRecovery({
     silenceStopped = true;
     waitPhase = undefined;
     cancelWaiting(reason === 'handoff' ? 'handoff' : 'resolved');
-    const presenceCheckId = SPF_RECOVERY_PROMPTS.silence;
-    if (pendingPrompt === 'silence' && !playing.has(presenceCheckId)) {
-      pendingPrompt = undefined;
-      call.cancelSpeech?.('caller_interrupted', presenceCheckId);
-    }
+    cancelUnheardPrompt('silence');
+  }
+
+  function cancelUnheardPrompt(kind) {
+    const id = SPF_RECOVERY_PROMPTS[kind];
+    if (pendingPrompt !== kind || playing.has(id)) return;
+    pendingPrompt = undefined;
+    call.cancelSpeech?.('caller_interrupted', id);
   }
 
   function handedOff() {
@@ -133,7 +137,7 @@ export function createSpfRecovery({
     requestedPrompts.add(kind);
     pendingPrompt = kind;
     call.diagnostic(`policy.recovery_prompt.${kind}`, { id, eventId: evidenceId });
-    if (call.speak({ id, text: promptTexts[kind] }) === false) {
+    if (call.speak({ id, text: promptTexts[kind], deferDuringCallerTurn: true, requiresHealthyInput: true }) === false) {
       pendingPrompt = undefined;
       if (kind === 'silence') silencePromptFailed = true;
       if (kind === 'repeat') repeatPromptFailed = true;
@@ -142,23 +146,38 @@ export function createSpfRecovery({
     projectStatus();
   }
 
+  function expireWaiting(waiting) {
+    if (timer !== waiting || captionsPending) return;
+    timer = undefined;
+    if (!canWait()) return;
+    const phase = waiting.phase;
+    waitPhase = undefined;
+    call.diagnostic('policy.silence_timer_expired', { id: phase, durationMs: waits[phase] });
+    if (phase === 'initial') prompt('silence');
+    else finish('no_response');
+  }
+
+  function observeBufferedCaption(event) {
+    if (event.text?.trim() && reachesActivity(event, { offsetMs: lastAudibleEnd })) captionsPending = true;
+  }
+
+  function settleCaptions() {
+    captionsPending = false;
+    if (timer?.expired) expireWaiting(timer);
+  }
+
   function startWaiting() {
     if (!waitPhase || timer || !canWait()) return;
     const phase = waitPhase;
     const durationMs = waits[phase];
-    const waiting = { phase, handle: undefined };
+    const waiting = { phase, handle: undefined, expired: false };
     timer = waiting;
     call.diagnostic('policy.silence_timer_started', { id: phase, durationMs });
     waiting.handle = clock.setTimeout(() => {
-      // A microphone event already queued at the deadline can still cancel the wait.
+      // Allow microphone events and buffered captions to settle before deciding silence.
       waiting.handle = clock.setTimeout(() => {
-        if (timer !== waiting) return;
-        timer = undefined;
-        if (!canWait()) return;
-        waitPhase = undefined;
-        call.diagnostic('policy.silence_timer_expired', { id: phase, durationMs });
-        if (phase === 'initial') prompt('silence');
-        else finish('no_response');
+        waiting.expired = true;
+        expireWaiting(waiting);
       }, 0);
       waiting.handle?.unref?.();
     }, durationMs);
@@ -273,8 +292,12 @@ export function createSpfRecovery({
       : evidence.every(item => item.eventId !== reply.afterFragment && item.offsetMs >= providerBoundary));
   }
 
+  function canAssess() {
+    return active && mediaHealthy && !muted && !closed && !handedOff() && !callerSpeech && !pendingPrompt && !playing.size;
+  }
+
   function checkAssessment({ intent, evidenceIds = [], offsetMs, micOnsetMs, speechStartMs, speechActivity } = {}) {
-    if (!active || !mediaHealthy || muted || closed || handedOff() || callerSpeech || pendingPrompt || playing.size) return false;
+    if (!canAssess()) return false;
     if (!['unclear_speech', 'apparent_joke', 'no_assistance'].includes(intent) || !Array.isArray(evidenceIds)) return false;
     const evidence = [...new Set(evidenceIds)].map(id => callerFragments.get(id));
     if (evidence.some(item => !item) || (evidence.length && !evidence.includes(lastFragment))) return false;
@@ -334,6 +357,7 @@ export function createSpfRecovery({
   }
 
   function resume({ evidenceIds, micOnsetMs, speechStartMs }) {
+    cancelUnheardPrompt('repeat');
     const evidence = evidenceIds.map(id => callerFragments.get(id));
     if (followsPrompt(replyToRepeat, {
       onset: micOnsetMs, start: speechStartMs, latestOffset: evidence.at(-1)?.offsetMs, evidence,
@@ -372,6 +396,6 @@ export function createSpfRecovery({
   }
 
   return {
-    onEvent, assess, resume, stopSilence, close, hasActivePlayback: () => Boolean(pendingPrompt || playing.size),
+    onEvent, canAssess, assess, resume, observeBufferedCaption, settleCaptions, stopSilence, close, hasActivePlayback: () => Boolean(pendingPrompt || playing.size),
   };
 }

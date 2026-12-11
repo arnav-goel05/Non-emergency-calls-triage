@@ -43,6 +43,10 @@ function excerpt(fragments) {
   };
 }
 
+function providerStart(fragment) {
+  return Object.hasOwn(fragment, 'providerStartMs') ? fragment.providerStartMs : fragment.offsetMs;
+}
+
 function lostCapture(ledger, current, text, questionRoute) {
   const options = { questionRoute };
   const propose = (field, value, evidence = current.evidence()) => applyLostPropertyProposal(ledger, {
@@ -51,7 +55,8 @@ function lostCapture(ledger, current, text, questionRoute) {
   if (lostRail.test(text) && loss.test(text)) propose('intent', 'MRT lost property');
   // Keep alternatives as one evidenced observation, without choosing a line.
   if (ledger.get('mrtRouteUncertainty')?.status === 'uncertain' || findMrtLines(text).length > 1) {
-    propose('mrtRouteUncertainty', 'route evidence');
+    const observation = propose('mrtRouteUncertainty', 'route evidence');
+    options.refreshRouteEvidence = observation?.changed && observation.fact.value === 'resolved';
   }
   for (const [field, discover] of [['mrtLine', findMrtLines], ['mrtOperator', findMrtOperators]]) {
     for (const mention of discover(text).reverse()) {
@@ -120,6 +125,7 @@ export function createSpfPolicy(call, {
   let fragmentSequence = 0;
   let utterance = 0;
   let latestOffset = -1;
+  let latestProviderBoundary = -1;
   let lastCompletedQuestion;
   let currentSpeech;
   let awaitingJokeAnswer = false;
@@ -306,8 +312,15 @@ export function createSpfPolicy(call, {
     const browserTiming = micOnsetMs !== undefined || question?.browserTimeMs !== undefined;
     const followsBrowserPlayback = micOnsetMs > question?.browserTimeMs;
     const followsAudibleEnd = browserTiming ? followsBrowserPlayback : speechStart >= question?.offsetMs;
+    // Provider ranges only rule out earlier captions. The browser onset still
+    // has to follow the audible question on the separate browser clock.
     const afterQuestion = question && Number.isFinite(question.offsetMs) &&
-      fragments.every(({ eventId, offsetMs }) => !question.pendingIds.has(eventId) && offsetMs >= question.providerBoundary) &&
+      fragments.every(fragment => {
+        if (question.pendingIds.has(fragment.eventId)) return false;
+        if (domain !== 'lost') return fragment.offsetMs >= question.providerStartBoundary;
+        const start = providerStart(fragment);
+        return start === undefined || start >= question.providerRangeBoundary;
+      }) &&
       (browserTiming || speechStart !== undefined ? followsAudibleEnd && speechStart !== question.overlappingSpeechStart
         : fragments[0].offsetMs >= question.offsetMs);
     if (domain === 'scam') {
@@ -332,6 +345,7 @@ export function createSpfPolicy(call, {
     captionTimer = undefined;
     if (active && callerStream === undefined) {
       processExcerpt();
+      recovery.settleCaptions();
       if (projectAfterUtterance) {
         projectAfterUtterance = false;
         project();
@@ -348,7 +362,7 @@ export function createSpfPolicy(call, {
   }
 
   function assessMissingTranscript() {
-    if (!active || callerStream !== undefined || pending.size || !expiredTranscriptActivity || recovery.hasActivePlayback()) return;
+    if (!expiredTranscriptActivity || !recovery.canAssess()) return;
     const speechActivity = expiredTranscriptActivity;
     expiredTranscriptActivity = undefined;
     recovery.assess({ intent: 'unclear_speech', speechActivity });
@@ -377,7 +391,8 @@ export function createSpfPolicy(call, {
       next.completed = true;
       const delivered = domain === 'lost' ? lostPlayback.finish(next.id) : next.started;
       if (next.kind === 'question' && delivered) lastCompletedQuestion = {
-        ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs, providerBoundary: latestOffset,
+        ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs,
+        providerStartBoundary: latestOffset, providerRangeBoundary: latestProviderBoundary,
         pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
       };
       if (domain === 'lost' && delivered && lostPlayback.getOutcome()) recovery.stopSilence();
@@ -421,18 +436,20 @@ export function createSpfPolicy(call, {
       clock.clearTimeout(transcriptTimer);
       transcriptTimer = schedule(() => {
         expiredTranscriptActivity = speechActivity;
-        assessMissingTranscript();
+        drainRecovery();
       }, noCaptionMs);
     }
     if (['disconnected', 'muted', 'stalled'].includes(event.state)) {
+      const interruptedActivity = lastActivity;
       callerStream = undefined;
       lastActivity = undefined;
-      clock.clearTimeout(transcriptTimer);
-      expiredTranscriptActivity = undefined;
       if (pending.size || projectAfterUtterance) settleCaption();
       else {
-        firstExcerptActivity = undefined;
-        latestExcerptActivity = undefined;
+        // Keep the association for a completed burst whose captions may still arrive.
+        if (interruptedActivity) {
+          firstExcerptActivity = undefined;
+          latestExcerptActivity = undefined;
+        }
         call.deferRoutineSpeech?.(false);
       }
     }
@@ -445,7 +462,10 @@ export function createSpfPolicy(call, {
       active = event.state === 'active';
       if (event.state === 'reset') urgentLocations.clear();
     }
-    if (event.type === 'media') onMedia(event);
+    if (event.type === 'media') {
+      onMedia(event);
+      if (['connected', 'recovered', 'unmuted'].includes(event.state)) drainRecovery();
+    }
     if (event.type === 'playback') {
       onPlayback(event);
       if (['completed', 'interrupted', 'stalled'].includes(event.state)) drainRecovery();
@@ -453,6 +473,12 @@ export function createSpfPolicy(call, {
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {
       pending.set(event.eventId, { ...event, speechActivity: latestExcerptActivity });
+      const start = providerStart(event);
+      if (start !== undefined) {
+        const end = event.endMs >= start ? event.endMs : start;
+        latestProviderBoundary = Math.max(latestProviderBoundary, end);
+      }
+      if (event.offsetMs >= latestOffset) recovery.observeBufferedCaption(event);
       call.deferRoutineSpeech?.(true);
       checkImmediateDanger();
       if (callerStream === undefined) settleCaption();
