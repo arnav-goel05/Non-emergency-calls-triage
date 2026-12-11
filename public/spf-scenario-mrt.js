@@ -2,30 +2,49 @@ const clips = '/assets/spf-scenarios/mrt-lost-item/';
 const speak = (name, options) => ({ speak }) => speak(clips + name + '.mp3', options);
 
 const finished = (output, route) => output.some(({ id, state }) =>
-  state === 'ended' && new RegExp(`^lost-property:\\d+:${route}(?::|$)`).test(id));
+  state === 'ended' && route.test(id));
+
+const clarification = /^lost-property:\d+:clarify-(?:operator|theft)(?::|$)/;
+const smrt = /^lost-property:\d+:smrt(?::|$)/;
+const sbs = /^lost-property:\d+:sbs-transit(?::|$)/;
+const farewell = /\b(?:good[ -]?bye|bye(?:[- ]bye)?|take care|have a (?:good|nice|great|lovely) (?:day|one)|(?:you(?:['’]re| are) )welcome)\b/i;
+
+const currentGuidance = route => ({ snapshot, output }) => snapshot?.nextSteps?.some(step =>
+  step.playbackStatus === 'played' && route.test(step.speechId) &&
+  output.some(item => item.id === step.speechId && item.state === 'ended'));
+
+function closed({ snapshot, output, closingCallerCaptionIds }) {
+  if (!closingCallerCaptionIds) return false;
+  const caller = snapshot?.transcript?.filter(fragment => fragment.speaker === 'caller' &&
+    !closingCallerCaptionIds.has(fragment.eventId)).map(fragment => fragment.text).join('');
+  return /\b(?:good[ -]?bye|bye)\b/i.test(caller ?? '') &&
+    output.some(({ channel, state, text, startedThisTurn }) => channel === 'native' &&
+      state === 'ended' && startedThisTurn && farewell.test(text));
+}
 
 export const mrtScenario = {
   steps: [
     { expect: 'the first caller line', run: speak('backpack') },
     {
       expect: 'Atlas to finish asking about the trip or suspected theft',
-      until: ({ output }) => finished(output, 'clarify-operator') || finished(output, 'clarify-theft'),
+      until: ({ output }) => finished(output, clarification),
       run: speak('north-south-line'),
     },
     {
       expect: 'Atlas to finish the North South Line guidance',
-      until: ({ output }) => finished(output, 'smrt'),
+      live: true,
+      until: currentGuidance(smrt),
       run: speak('downtown-line'),
     },
     {
       expect: 'Atlas to finish the Downtown Line guidance',
-      until: ({ output }) => finished(output, 'sbs-transit'),
+      live: true,
+      until: currentGuidance(sbs),
       run: speak('thanks', { closingReply: true }),
     },
     {
       expect: 'Atlas to finish the closing reply',
-      until: ({ output }) => output.some(({ channel, state, text }) => channel === 'native' &&
-        state === 'ended' && /\b(?:welcome|hope|(?:good\s?)?bye|take care|happy to help|glad|anything else|good luck|good day|thanks|thank you)\b/i.test(text)),
+      until: closed,
     },
   ],
 };

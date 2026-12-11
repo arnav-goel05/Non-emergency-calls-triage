@@ -16,9 +16,13 @@ function scamReadback(amount) {
   };
 }
 
+function hasUrgentRequest(handoff) {
+  return handoff?.priority === 'urgent' &&
+    Boolean(handoff.transferId && (handoff.evidence?.length || handoff.evidenceIds?.length));
+}
+
 function requestedUrgent({ snapshot }) {
-  return snapshot?.handoff?.priority === 'urgent' && snapshot.handoff.status === 'waiting' &&
-    Boolean(snapshot.handoff.transferId && (snapshot.handoff.evidence?.length || snapshot.handoff.evidenceIds?.length));
+  return hasUrgentRequest(snapshot?.handoff) && snapshot.handoff.status === 'waiting';
 }
 
 function urgentIntake(scenario) {
@@ -103,6 +107,7 @@ export const scenarioScripts = {
   },
   'silent-call': {
     finish: 'retain',
+    reviewReason: 'no_response',
     steps: [
       { expect: 'Atlas to finish the silence check', timeoutMs: 25_000, until: finished('recovery-silence-check') },
       {
@@ -114,9 +119,14 @@ export const scenarioScripts = {
   },
   'urgent-no-answer': {
     finish: 'retain',
+    reviewReason: 'handoff_missed',
     steps: [
       ...urgentIntake('urgent-no-answer'),
-      { expect: 'the urgent operator request', until: requestedUrgent },
+      {
+        expect: 'the urgent operator request',
+        until: ({ snapshot }) => hasUrgentRequest(snapshot?.handoff) &&
+          ['waiting', 'missed'].includes(snapshot.handoff.status),
+      },
       {
         expect: 'the urgent handoff to go unanswered and Atlas to finish emergency guidance',
         timeoutMs: 45_000,
