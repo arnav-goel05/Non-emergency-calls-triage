@@ -40,7 +40,8 @@ const dangerKind = cue => {
 function dangerReferent(cue) {
   const owner = cue.groups?.entryOwner ?? cue.groups?.doorOwner;
   if (!owner || /^(?:the|this|that|a|an)$/.test(owner)) return undefined;
-  return owner.replace(/^our$/, 'my').replace(/neighbour/g, 'neighbor');
+  return owner.replace(/^our$/, 'my').replace(/neighbour/g, 'neighbor')
+    .replace(/^the neighbor's$/, "my neighbor's");
 }
 
 const forceAgainstDoor = /\bsmashing into (?<doorOwner>my|our) (?:front )?door\b/i;
@@ -87,29 +88,40 @@ function normalise(value) {
   return value.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 }
 
+function clearDangerCue(text) {
+  const cue = dangerNow.exec(text);
+  if (cue) return cue;
+  const impact = forceAgainstDoor.exec(text);
+  return impact && bodyImpact.test(text.slice(0, impact.index)) ? impact : null;
+}
+
 function dangerAssertion(value) {
   // Keep corrections local and prefer the most recent grounded assertion.
   const visible = omitQuotedSpeech(value, { preserveSentenceBoundary: true, speechIntroduction: fictionalQuoteIntroduction });
   const clauses = [];
   let start = 0;
   let transition = false;
-  for (const boundary of visible.matchAll(/\b(?:but|however|actually)\b|(?<coordination>,?[ \t]+and\b|,)|[.!?;\n…]+/gi)) {
+  const boundaries = [...visible.matchAll(/\b(?:but|however|actually)\b|(?<coordination>,?[ \t]+and\b|,)|[.!?;\n…]+/gi)];
+  for (const [index, boundary] of boundaries.entries()) {
     const after = boundary.index + boundary[0].length;
     const end = /^[.!?;]/.test(boundary[0]) ? after : boundary.index;
     const clause = { start, end, transition };
     if (/^actually$/i.test(boundary[0]) && negativeSubject.test(normalise(visible.slice(start, end)))) continue;
     if (boundary.groups.coordination) {
-      // A new subject ends the scope of a denial. Keep ordinary conjunctions
-      // inside an affirmative report (including door impact and resulting damage).
+      // Independent danger assertions can be corrected separately. Damage to a
+      // door or frame can still corroborate a preceding report of force.
       const leading = normalise(visible.slice(start, end));
-      const cue = dangerNow.exec(leading) ?? unspecifiedThreat.exec(leading) ?? unsafeStatement.exec(leading);
+      const clearCue = clearDangerCue(leading);
+      const cue = clearCue ?? unspecifiedThreat.exec(leading) ?? unsafeStatement.exec(leading);
       const beforeCue = cue ? leading.slice(0, cue.index) : '';
       const following = normalise(visible.slice(after));
       if (!independentSubject.test(following)) continue;
       const afterCue = dangerNow.exec(following) ?? unspecifiedThreat.exec(following) ?? unsafeStatement.exec(following);
       const beforeFollowingCue = afterCue ? following.slice(0, afterCue.index) : '';
+      const nextAssertion = normalise(visible.slice(after, boundaries[index + 1]?.index));
       if (!retraction.test(leading) && !negativeSubject.test(beforeCue) && !denial.test(beforeCue) &&
           !(cue && afterCue && (negativeSubject.test(beforeFollowingCue) || denial.test(beforeFollowingCue))) &&
+          !(clearCue && independentSubject.test(leading) && clearDangerCue(nextAssertion)) &&
           !(safeAnswer.test(leading) && unsafeStatement.test(following))) continue;
     }
     clauses.push(clause);
@@ -162,9 +174,8 @@ function dangerAssertion(value) {
       remember('door-impact', { ...previousImpact, end: clause.end, bounded });
       continue;
     }
-    const impact = forceAgainstDoor.exec(text);
-    const activeImpact = impact && bodyImpact.test(text.slice(0, impact.index));
-    const clearCue = dangerNow.exec(text) ?? (activeImpact ? impact : null);
+    const clearCue = clearDangerCue(text);
+    const bodyImpactCue = clearCue && forceAgainstDoor.test(clearCue[0]);
     const possibleCue = unspecifiedThreat.exec(text) ?? unsafeStatement.exec(text) ?? qualifiedDanger.exec(text);
     const cue = clearCue ?? possibleCue;
     const beforeCue = cue ? text.slice(0, cue.index) : '';
@@ -175,7 +186,7 @@ function dangerAssertion(value) {
       }
       if (unsafeStatement.test(denied)) forget('caller-unsafe');
       if (unspecifiedThreat.test(denied)) forget('threat');
-      if (cue === impact) forget('door-impact', dangerReferent(impact));
+      if (bodyImpactCue) forget('door-impact', dangerReferent(clearCue));
       continue;
     }
     if (historic.test(text) || pastLink.test(beforeCue)) continue;
@@ -190,7 +201,7 @@ function dangerAssertion(value) {
         referent: dangerReferent(cue),
         explicit: presentLink.test(beforeCue) || independentDanger.test(cue[0]),
       };
-      if (cue === impact && !forceEvidence.test(text.slice(impact.index))) priorImpact = grounded;
+      if (bodyImpactCue && !forceEvidence.test(text.slice(clearCue.index))) priorImpact = grounded;
       else remember(dangerKind(cue[0]), grounded);
     }
   }

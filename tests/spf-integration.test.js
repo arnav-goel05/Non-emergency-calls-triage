@@ -2474,7 +2474,8 @@ test('SPF requires live danger in context and recognizes repeated forced impact 
   assert.equal(state.handoff.priority, 'urgent');
   assert.equal(state.handoff.dangerConfirmed, true);
   assert.deepEqual(state.handoff.evidenceIds, [danger.event_id]);
-  assert.match(state.details.find(row => row.label === 'Current danger').value, /shoulder is smashing into my front door over and over/);
+  assert.equal(state.details.find(row => row.label === 'Current danger').value,
+    'Now his shoulder is smashing into my front door over and over, and the frame is splintering while I am behind it.');
   assert.equal(state.details.find(row => row.label === 'Incident location').value, '18 Example Walk');
 });
 
@@ -2580,8 +2581,16 @@ test('SPF HTTP and SSE scope entry and door-impact denials to the reported premi
     ['Someone is breaking into my neighbour’s flat right now and nobody at all is breaking into my flat.', 'Someone is breaking into my neighbour’s flat right now'],
     ['No one at all is kicking my door and two people are breaking into my neighbour’s flat right now.', 'two people are breaking into my neighbour’s flat right now.'],
     ['Someone is breaking into my neighbour’s flat right now. Someone is breaking into my flat right now but nobody is breaking into my flat.', 'Someone is breaking into my neighbour’s flat right now.'],
+    ['Someone is breaking into my neighbour’s flat right now and someone is breaking into my flat right now. Nobody is breaking into my flat.', 'Someone is breaking into my neighbour’s flat right now'],
+    ['Someone is breaking into my flat right now and someone is breaking into my neighbour’s flat right now. Nobody is breaking into the neighbour’s flat.', 'Someone is breaking into my flat right now'],
+    ['Someone is kicking my door right now and the frame is splintering. Someone is breaking into my flat right now. Nobody is breaking into my flat.', 'Someone is kicking my door right now and the frame is splintering.'],
+    ['Someone is breaking into my upstairs neighbour’s flat right now. Nobody is breaking into the downstairs neighbour’s flat.', 'Someone is breaking into my upstairs neighbour’s flat right now.'],
+    ['Someone is breaking into her neighbour’s flat right now. Nobody is breaking into the neighbour’s flat.', 'Someone is breaking into her neighbour’s flat right now.'],
     ['Someone is kicking my neighbour’s door right now but nobody is kicking my door.', 'Someone is kicking my neighbour’s door right now'],
     ['Someone is breaking into my neighbour’s flat right now and nobody at all is breaking into my neighbour’s flat.'],
+    ['Someone is breaking into my neighbour’s flat right now. Nobody is breaking into the neighbour’s flat.'],
+    ['Someone is breaking into the neighbor’s flat right now. Nobody is breaking into my neighbour’s home.'],
+    ['Someone is kicking my neighbour’s door right now. Nobody is kicking the neighbour’s door.'],
     ['Someone is breaking into my flat right now but nobody is breaking into my apartment.'],
     ['Someone is kicking my door right now, but nobody is kicking my door.'],
   ]) {
