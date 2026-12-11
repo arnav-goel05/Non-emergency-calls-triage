@@ -85,7 +85,7 @@ function clauseBefore(text, position) {
 function negatedMention(text, mention) {
   const before = clauseBefore(text, mention.start);
   const after = text.slice(mention.end).split(/[,.;!?\n]|\b(?:but|instead)\b/i)[0];
-  return /\b(?:not|wasn't|isn't|weren't|was not|is not|weren't on|rather than)\s+(?:on\s+)?(?:the\s+)?$/i.test(before) ||
+  return /\b(?:not|never|wasn't|isn't|weren't|rather than|instead of)\s+(?:(?:on|at|near|inside|in|from)\s+)?(?:the\s+)?$/i.test(before) ||
     /^\s+(?:wasn't|was not|isn't|is not)\s+(?:the\s+)?(?:line|operator)/i.test(after);
 }
 
@@ -199,10 +199,13 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
     default: {
       const match = journeyMentions(conversation, field).findLast(mention => normalized(mention.value) === clean);
       if (!match || normalized(exact) !== clean) return null;
-      const uncertain = UNCERTAIN.test(clauseBefore(conversation, match.start)) ||
-        /\b(?:or|possibly)\b/i.test(match.value);
       const station = [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting, LOST_PROPERTY_FIELDS.station].includes(field);
-      return { value: exact.trim(), uncertain: station && uncertain, affectsRouting: false };
+      const negated = station && negatedMention(conversation, match);
+      const after = conversation.slice(match.end).split(/[.!;\n]|\b(?:but|instead)\b/i)[0];
+      const uncertain = station && (negated || UNCERTAIN.test(clauseBefore(conversation, match.start)) ||
+        /\b(?:or|possibly)\b/i.test(match.value) || /^\s*or\b/i.test(after) ||
+        NEITHER_ANSWER.test(after) || after.includes('?'));
+      return { value: exact.trim(), uncertain, negated, affectsRouting: false };
     }
   }
 }
@@ -214,8 +217,9 @@ export function applyLostPropertyProposal(ledger, proposal, { questionRoute, ref
     const previous = ledger.get(input.field);
     const station = [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting, LOST_PROPERTY_FIELDS.station].includes(input.field);
     const directory = [LOST_PROPERTY_FIELDS.line, LOST_PROPERTY_FIELDS.operator].includes(input.field);
+    if (validated?.negated && (!previous || normalized(previous.value) !== normalized(validated.value))) return null;
     if (validated && previous && previous.value !== validated.value &&
-        (directory && validated.uncertain || station && !input.correction)) return null;
+        (directory && validated.uncertain || station && (!input.correction || validated.uncertain))) return null;
     if (validated && directory && refreshRouteEvidence && !validated.uncertain) {
       return { ...validated, refreshEvidence: true };
     }

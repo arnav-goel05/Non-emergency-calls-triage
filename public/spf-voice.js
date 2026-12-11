@@ -11,6 +11,8 @@ const outputProofMs = 900;
 const outputRecoveryMs = 1800;
 const recoveryNoticeMs = 800;
 const callerFloorMs = 840;
+const hangupDrainMs = 750;
+const hangupRequestMs = 2500;
 
 export function createSpfPlaybackTracker(emit) {
   let sequence = 0;
@@ -125,8 +127,9 @@ async function gatherIce(peer, signal) {
   });
 }
 
-export function createSpfCallerVoice({ request, replayTransport, remoteAudio, disclosureAudio, onStatus, onError }) {
+export function createSpfCallerVoice({ request, requestForCall = () => request, replayTransport, remoteAudio, disclosureAudio, onStatus, onError }) {
   let run;
+  let ending;
   let pendingReplay;
 
   function muteProvider(current, muted) {
@@ -151,12 +154,16 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     return recording;
   }
 
-  function queued(run, route, body, options) {
-    // Preserve the observed ordering of connected, playback and interruption
-    // events across requests even if the server answers some requests slowly.
-    const send = () => request(route, { ...body, attempt: run.attempt }, options);
-    run.posts = run.posts.catch(() => {}).then(send);
-    return run.posts;
+  function queued(current, route, body) {
+    if (run !== current) return Promise.resolve();
+    // Preserve the observed order of playback and interruption events.
+    const send = () => {
+      const signal = AbortSignal.any([current.postsAbort.signal, AbortSignal.timeout(route === 'offer' ? 34_000 : 5000)]);
+      signal.throwIfAborted();
+      return current.request(route, { ...body, attempt: current.attempt }, { signal });
+    };
+    current.posts = current.posts.catch(() => {}).then(send);
+    return current.posts;
   }
 
   function media(run, state, reason, browserTimeMs) {
@@ -182,14 +189,14 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     }
   }
 
-  function clearProvider(run) {
+  function clearProvider(run, keepPeer = false) {
     if (run.providerClosed) return;
     run.providerClosed = true;
     clearRecoveryNotice(run);
     clearTimeout(run.disconnectedTimer);
     run.remoteStalled = false;
     run.tracker.interrupt('track_ended');
-    run.peer?.close();
+    if (!keepPeer) run.peer?.close();
     run.providerOutput?.close();
     run.providerOutput = undefined;
     muteProvider(run, true);
@@ -198,7 +205,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     (run.disclosure ?? disclosureAudio).pause();
   }
 
-  function finish(preserveReplay = false) {
+  function finish(preserveReplay = false, cutoffConfirmation) {
     if (!preserveReplay) {
       pendingReplay?.replayAbort.abort();
       pendingReplay = undefined;
@@ -207,16 +214,40 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     const current = run;
     run = undefined;
     if (!preserveReplay) current.replayAbort.abort();
+    if (!preserveReplay && !cutoffConfirmation) current.postsAbort.abort();
     stopLocal(current);
-    const recording = preserveReplay ? finishReplay(current) : undefined;
+    const recording = preserveReplay ? finishReplay(current, cutoffConfirmation) : undefined;
     current.abort.abort();
-    clearProvider(current);
+    clearProvider(current, Boolean(cutoffConfirmation));
     clearInterval(current.sampler);
     clearTimeout(current.disconnectedTimer);
     current.micMeter?.close();
-    for (const track of current.microphone?.getTracks() ?? []) track.stop();
+    for (const track of current.microphone?.getTracks() ?? []) {
+      track.enabled = false;
+      track.stop();
+    }
     void Promise.resolve(recording).catch(() => {}).finally(() => current.context?.close().catch(() => {}));
     onStatus();
+  }
+
+  function endCall(current, reason, preserveReplay = true) {
+    ending = current;
+    // Report the final playback interruption before the server cuts off replay.
+    current.tracker.interrupt('track_ended');
+    const drain = AbortSignal.timeout(hangupDrainMs);
+    const cancelPosts = () => current.postsAbort.abort();
+    drain.addEventListener('abort', cancelPosts, { once: true });
+    const confirmation = current.posts.catch(() => {}).then(() => {
+      drain.removeEventListener('abort', cancelPosts);
+      return current.request('hangup', { attempt: current.attempt, reason }, {
+        keepalive: true, signal: AbortSignal.timeout(hangupRequestMs),
+      });
+    }).catch(() => {}).finally(() => {
+      // Allow the explicit server hangup to win over the transport closing.
+      current.peer?.close();
+      if (ending === current) ending = undefined;
+    });
+    finish(preserveReplay, confirmation);
   }
 
   function disconnectProvider(current, reason) {
@@ -508,14 +539,15 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
   }
 
   async function start() {
-    if (run) return;
+    if (run || ending) return;
     if (!navigator.mediaDevices?.getUserMedia || !globalThis.RTCPeerConnection) {
       onError('This browser needs a secure page and microphone access.');
       return;
     }
     const current = {
       speechIds: new Set(),
-      attempt: token(), posts: Promise.resolve(), abort: new AbortController(), replayAbort: new AbortController(),
+      attempt: token(), request: requestForCall(), posts: Promise.resolve(), postsAbort: new AbortController(),
+      abort: new AbortController(), replayAbort: new AbortController(),
       transport: replayTransport?.(), muted: false,
       lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
@@ -539,8 +571,8 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
       track.addEventListener('ended', () => {
         if (run !== current) return;
         onError('The microphone disconnected.');
-        if (current.offered) void queued(current, 'hangup', { reason: 'track_ended' }).catch(() => {});
-        finish(current.offered);
+        if (current.offered) endCall(current, 'track_ended');
+        else finish();
       }, { signal: current.abort.signal });
       const microphoneSource = current.context.createMediaStreamSource(microphone);
       current.micMeter = makeMeter(current.context, microphoneSource);
@@ -645,6 +677,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
       const response = await queued(current, 'offer', { sdp: peer.localDescription.sdp });
       if (run !== current) return;
       await peer.setRemoteDescription({ type: 'answer', sdp: response.sdp });
+      if (run !== current) return;
       onStatus('Playing the AI disclosure…');
       await disclose(current);
       if (run !== current) return;
@@ -661,15 +694,15 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     } catch (error) {
       if (run !== current) return;
       onError(error.name === 'NotAllowedError' ? 'Allow microphone access to start the call.' : error.message || 'Could not start the voice call.');
-      if (current.offered) void queued(current, 'hangup', { reason: 'audio_unavailable' }).catch(() => {});
-      finish();
+      if (current.offered) endCall(current, 'audio_unavailable', false);
+      else finish();
     }
   }
 
   function setMuted(next) {
     if (!run?.microphone) return;
     run.muted = next;
-    for (const track of run.microphone.getAudioTracks()) track.enabled = run.disclosed && !next;
+    for (const track of run.microphone.getAudioTracks()) track.enabled = run.mediaReady && !next;
     void media(run, next ? 'muted' : 'unmuted');
   }
 
@@ -722,24 +755,18 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
       }
     },
     hangup(keepalive = false) {
-      if (!run) return;
-      const current = run;
-      if (!current.offered || keepalive) {
-        if (current.offered) {
-          const reason = current.ending ? undefined : 'page_closed';
-          void request('hangup', { attempt: current.attempt, reason }, { keepalive: true }).catch(() => {});
+      if (keepalive) {
+        const current = run ?? ending;
+        if (current?.offered) {
+          const reason = current === run ? 'page_closed' : undefined;
+          void current.request('hangup', { attempt: current.attempt, reason }, { keepalive: true }).catch(() => {});
         }
-        finish(!keepalive);
-        return;
+        finish();
+      } else if (run?.offered) {
+        endCall(run);
+      } else if (run) {
+        finish();
       }
-      if (current.ending) return;
-      current.ending = true;
-      for (const track of current.microphone?.getAudioTracks() ?? []) track.enabled = false;
-      // Let the server record the explicit hangup before releasing human audio.
-      // Otherwise a peer can report the local teardown as a disconnect first.
-      void queued(current, 'hangup', {}).catch(() => {}).finally(() => {
-        if (run === current) finish(true);
-      });
     },
   };
 }

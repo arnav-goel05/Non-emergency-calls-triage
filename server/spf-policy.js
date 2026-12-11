@@ -22,7 +22,7 @@ const scamDisclosure = /\b(?:i(?:'ve| have) been scammed|i was scammed|(?:this|i
 const unresolvedTopic = /\b(?:maybe|might|could be|heard about|example|training|hypothetical|not (?:a scam|calling))\b/i;
 const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
-const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|huh|mhm|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
+const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|huh|mhm|ahem|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
 // GPT-Live can end a nonlexical caption before writing the closing bracket.
 const providerNoiseCue = /^\[[ \t]{0,8}(?:clear(?:s|ing)? (?:the )?throat|cough(?:s|ing)?|breath(?:ing)?|(?:background )?noise)[ \t]{0,8}\]?$/i;
 // Translate a span of concatenated provider text to exact, contiguous caller fragments.

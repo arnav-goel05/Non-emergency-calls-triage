@@ -39,8 +39,8 @@ const reportedTransfer = /\b(?:said|claimed|thought|assumed|told (?:me|us)|heard
 const payer = /\b(?:i|we)(?:\s+|'(?:ve|d)\s+)(?:(?:had|have|just|already|did|actually|might|may|could|think|i)\s+)*$/;
 const ownedPayment = /\b(?:my|our) (?:bank )?(?:account|payment|transfer|money)\b/;
 const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
-const compromised = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
-const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?:bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/i;
+const compromised = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
+const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/i;
 const timeWords = 'a few|a couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half an|an|a|\\d{1,3}';
 const timeExpression = new RegExp(`^(?:just now|today|yesterday|this (?:morning|afternoon|evening)|last (?:night|week|month)|earlier today|(?:${timeWords}) (?:minutes?|hours?|days?|weeks?|months?) ago|(?:around |at )?\\d{1,2}(?::[0-5]\\d)? ?(?:a\\.?m\\.?|p\\.?m\\.?))$`);
 const amountNumber = '(?:[1-9]\\d{0,5}|[1-9]\\d{0,2}(?:,\\d{3}){1,2})(?:\\.\\d{1,2})?|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a|hundred|thousand|and)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and)){0,7}';
@@ -307,11 +307,8 @@ function captureFacts(ledger, current, answerField) {
     const span = noCompromise.exec(asserted) ?? compromised.exec(asserted);
     if (!span) continue;
     const end = clause.start + span.index + span[0].length;
-    // The reason for banking guidance is in the assertion. Cite only the
-    // status label if the assertion itself includes a credential value.
-    const label = /(?:credentials|details|password|login|number|pin|otp|code)\b$/i.exec(span[0]);
-    const start = /\d{3,}|\b(?:password|passcode|pin|otp)\s+is\b/i.test(span[0]) && label
-      ? end - label[0].length : clause.start + span.index;
+    const credential = span.groups.credential;
+    const start = credential ? end - credential.length : clause.start + span.index;
     const value = noCompromise.test(asserted) ? 'not_compromised' : 'compromised';
     if (propose(SCAM_FIELDS.accountCompromised, value, start, end)) break;
   }

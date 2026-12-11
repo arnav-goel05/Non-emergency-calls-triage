@@ -28,10 +28,10 @@ function scenario() {
   const scam = createScamIntake(ledger);
   function receive(text, offsetMs, options) {
     const evidence = hear(text, offsetMs);
-    return scam.receive({ text, evidence: () => evidence }, options);
+    return scam.receive({ text, evidence: (start = 0, end = text.length) => [{ ...evidence[0], start, end }] }, options);
   }
 
-  return { scam, hear, capture, discloseTransfer, receive };
+  return { ledger, scam, hear, capture, discloseTransfer, receive };
 }
 
 test('bank guidance has the first stable speech ID until playback completes', () => {
@@ -66,6 +66,25 @@ test('bank guidance has the first stable speech ID until playback completes', ()
   assert.equal(followUp.sources[1], SCAM_SOURCES.reportDetails);
   assert.equal(scam.decision().id, followUp.id);
   assert.equal(scam.snapshot().bank.status, 'advice-delivered');
+});
+
+test('volunteered credentials are absent from bank and draft evidence while the category still links to the caller', () => {
+  for (const secret of ['FictionalExample', 'Fictional123abc']) {
+    const { ledger, scam, receive } = scenario();
+    const text = `I shared my ${secret} banking password.`;
+    receive(text, 100);
+    const fact = ledger.get(SCAM_FIELDS.accountCompromised);
+    const [anchor] = fact.evidence;
+    assert.equal(fact.value, 'compromised');
+    assert.equal(anchor.text, 'banking password');
+    assert.equal(text.slice(anchor.start, anchor.end), 'banking password');
+    assert.equal(anchor.eventId, ledger.snapshot().fragments[0].eventId);
+    assert.deepEqual(scam.snapshot().bank.evidence, [anchor]);
+    assert.ok(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    assert.deepEqual(scam.snapshot().reportDraft.evidence, [anchor]);
+    assert.equal(ledger.snapshot().fragments[0].text, text);
+  }
 });
 
 test('a caller correction invalidates the old draft, and only a new reviewed revision can become ready', () => {

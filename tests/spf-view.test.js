@@ -82,6 +82,19 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     ['Intent', 'Triaging…'],
     ['Call status', 'Connected'],
   ]);
+  const primary = { label: 'Official report', url: 'https://invalid.example/report' };
+  const secondary = { label: 'Reporting guide', url: 'https://invalid.example/guide' };
+  snapshot = { ...snapshot, nextSteps: [{
+    title: 'File a report', text: 'Visit the reporting site.', officialSource: primary, sources: [primary, secondary],
+  }] };
+  Stream.current.dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) }));
+  const [step] = document.getElementById('next-steps').children;
+  const [label, value] = step.children;
+  assert.equal(label.textContent, 'File a report');
+  assert.deepEqual(value.children.slice(1).map(link => [link.textContent, link.href]), [
+    [primary.label, primary.url], [secondary.label, secondary.url],
+  ]);
+
   const answer = document.getElementById('handoff-actions').children.find(node => node.textContent === 'Answer call');
   answer.click();
   assert.equal(answerRequested, true);

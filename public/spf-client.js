@@ -61,22 +61,23 @@ async function json(url, options = {}) {
   return body;
 }
 
-function sessionUrl(route) {
-  return '/api/spf/sessions/' + credentials.id + (route ? '/' + route : '');
+function sessionUrl(route, session = credentials) {
+  return '/api/spf/sessions/' + session.id + (route ? '/' + route : '');
 }
 
 export function request(route, body = {}, options) {
   return requestAs(currentView, route, body, options);
 }
 
-function requestAs(role, route, body, { keepalive = false } = {}) {
-  if (!credentials) return Promise.reject(new Error('The demo session has expired.'));
-  const secret = role === 'operator' ? credentials.operatorToken : credentials.callerToken;
-  return json(sessionUrl(route), {
+function requestAs(role, route, body, { keepalive = false, signal } = {}, session = credentials) {
+  if (!session) return Promise.reject(new Error('The demo session has expired.'));
+  const secret = role === 'operator' ? session.operatorToken : session.callerToken;
+  return json(sessionUrl(route, session), {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     keepalive,
+    signal,
   });
 }
 
@@ -103,7 +104,10 @@ function errorText(text) {
 }
 
 export const callerVoice = createSpfCallerVoice({
-  request: (route, body, options) => requestAs('caller', route, body, options),
+  requestForCall() {
+    const session = credentials;
+    return (route, body, options) => requestAs('caller', route, body, options, session);
+  },
   replayTransport() {
     const id = credentials.id;
     const authorization = 'Bearer ' + credentials.callerToken;
@@ -306,10 +310,13 @@ function stepContent(record, spokenIds) {
     chip.dataset.tone = record.tone ?? (record.playbackStatus === 'unavailable' ? 'amber' : 'blue');
     content.append(chip);
   }
-  for (const source of record.officialSource ? [record.officialSource] : record.sources ?? []) {
+  const sources = [record.officialSource, ...(record.sources ?? [])];
+  const seen = new Set();
+  for (const source of sources) {
     let url;
-    try { url = new URL(source.url); } catch { continue; }
-    if (url.protocol !== 'https:') continue;
+    try { url = new URL(source?.url); } catch { continue; }
+    if (url.protocol !== 'https:' || seen.has(url.href)) continue;
+    seen.add(url.href);
     const link = textNode('a', source.label ?? source.title ?? 'Official source', 'spf-source');
     link.href = url.href;
     link.rel = 'noopener noreferrer';
