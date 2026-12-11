@@ -2,8 +2,8 @@ import { createEvidenceLedger } from './spf-evidence.js';
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
 import {
-  applyLostPropertyProposal, captureLostItem, captureLostJourney, createLostPropertyPlayback, evaluateLostProperty,
-  identifiesMrtLoss, projectLostProperty,
+  applyLostPropertyProposal, captureLostItem, captureLostJourney, captureLostTheft, createLostPropertyPlayback,
+  evaluateLostProperty, identifiesMrtLoss, projectLostProperty,
 } from './spf-lost-property.js';
 import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
@@ -52,8 +52,9 @@ function providerStart(fragment) {
 
 function lostCapture(ledger, current, text, questionRoute) {
   const options = { questionRoute };
+  const isCorrection = correction.test(text);
   const propose = (field, value, evidence = current.evidence()) => applyLostPropertyProposal(ledger, {
-    field, value, evidence, correction: correction.test(text),
+    field, value, evidence, correction: isCorrection,
   }, options);
   if (identifiesMrtLoss(text)) propose('intent', 'MRT lost property');
   // Keep alternatives as one evidenced observation, without choosing a line.
@@ -66,9 +67,7 @@ function lostCapture(ledger, current, text, questionRoute) {
       if (propose(field, mention.id, current.evidence(mention.start, mention.end)).ok) break;
     }
   }
-  for (const value of ['no', 'yes', 'unknown']) {
-    if (propose('theftConcern', value).ok) break;
-  }
+  captureLostTheft(ledger, text, current.evidence, { questionRoute, correction: isCorrection });
   if (questionRoute === 'clarify-operator') propose('mrtRouteUnable', 'unknown');
   captureLostItem(ledger, text, current.evidence);
   captureLostJourney(ledger, text, current.evidence);
