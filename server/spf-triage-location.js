@@ -1,4 +1,34 @@
-import { resolveIncidentMap, resolveSingaporeRailStation } from './sg-geocoder.js';
+import { hasExplicitSgStreetOrBlock, isCuratedSingaporeLandmark, resolveIncidentMap, resolveSingaporeRailStation } from './sg-geocoder.js';
+
+const smallNumbers = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+const tens = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+const units = smallNumbers.slice(0, 9).join('|');
+const underHundred = `(?:${tens.join('|')})(?:[- ](?:${units}))?|${smallNumbers.join('|')}`;
+const addressNumber = new RegExp(
+  `^(?<block>(?:blk|block)\\s+)?(?:(?<thousands>${units}) thousand(?: (?:and )?)?)?` +
+  `(?:(?<hundreds>${units}) hundred(?: (?:and )?)?)?(?<rest>${underHundred})?` +
+  `(?=\\s+\\p{L})(?!\\s+(?:and|${underHundred}|hundred|thousand)\\b)`, 'iu',
+);
+
+export function spokenAddressNumber(value) {
+  const match = addressNumber.exec(value);
+  if (!match) return null;
+  const { block, thousands, hundreds, rest } = match.groups;
+  const small = word => smallNumbers.indexOf(word?.toLowerCase()) + 1;
+  const [first, second] = rest?.toLowerCase().split(/[- ]/) ?? [];
+  const tensIndex = tens.indexOf(first);
+  const amount = small(thousands) * 1000 + small(hundreds) * 100 +
+    (tensIndex < 0 ? small(first) : (tensIndex + 2) * 10 + small(second));
+  if (!amount) return null;
+  return { length: match[0].length, value: `${block ?? ''}${amount}` };
+}
+
+export function normalizeSpokenAddress(value) {
+  const number = spokenAddressNumber(value);
+  if (!number) return value;
+  const address = number.value + value.slice(number.length);
+  return hasExplicitSgStreetOrBlock(address) || isCuratedSingaporeLandmark(address) ? address : value;
+}
 
 export function createSpfLocationResolver(options) {
   // The per-call projection retains results only for the current evidence revision.
@@ -26,7 +56,7 @@ export function createSpfLocationProjection({ resolve = createSpfLocationResolve
       if (existing?.kind === kind && existing.revision === fact.revision) return existing.location;
       const request = { kind, revision: fact.revision };
       current.set(field, request);
-      Promise.resolve().then(() => resolve(fact.value, kind)).then(result => {
+      Promise.resolve().then(() => resolve(kind === 'station' ? fact.value : normalizeSpokenAddress(fact.value), kind)).then(result => {
         if (current.get(field) !== request || !Number.isFinite(result?.latitude) ||
             !Number.isFinite(result?.longitude)) return;
         request.location = { ...result, id: field };
