@@ -411,7 +411,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           (!current.interruption && now - current.lastCallerSpeech < callerFloorMs));
         const callerMightStart = newProviderSegment && micSignal;
         const applicationHasFloor = current.local?.startedAt || current.local?.priority === 'urgent';
-        const recoveryOwnsOutput = newProviderSegment && current.providerSpeechHeld;
+        // A known scripted goodbye does not need caption confirmation before
+        // Atlas can speak. The caller floor and application audio still take priority.
+        const recoveryOwnsOutput = newProviderSegment && current.providerSpeechHeld && !current.scenarioClosingReply;
         if (recoveryOwnsOutput && (remoteSignal || outputLevel > 0.003)) current.providerNeedsDrain = true;
         // A suppressed burst can still occupy the delay line after policy releases the floor.
         if (!recoveryOwnsOutput && now - current.lastRemoteSignal >= outputDrainMs && outputLevel <= 0.003) {
@@ -771,7 +773,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     return run.syntheticOperator.stream;
   }
 
-  async function playScenarioClip(url, { signal, beforePlay, id, speaker } = {}) {
+  async function playScenarioClip(url, { signal, beforePlay, id, speaker, closingReply = false } = {}) {
     const current = run;
     if (!current?.synthetic || !current.mediaReady) throw new Error('The scenario audio connection is unavailable.');
     if (current.scenarioClip || current.scenarioOperatorClip) throw new Error('A scenario clip is already playing.');
@@ -790,6 +792,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       source.connect(current.syntheticOperator);
       if (current.replay) source.connect(current.replay.node, 0, 2);
     } else {
+      current.scenarioClosingReply = false;
       source.connect(current.syntheticInput);
       // Before takeover there is no human receiver to monitor the caller.
       if (!id) source.connect(current.context.destination);
@@ -815,7 +818,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     } finally {
       source.disconnect();
       current[playing] = undefined;
-      if (speaker !== 'operator') current.lastMicSignal = -Infinity;
+      if (speaker !== 'operator') {
+        current.lastMicSignal = -Infinity;
+        current.scenarioClosingReply = closingReply && !active.aborted;
+      }
     }
   }
 

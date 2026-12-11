@@ -1,5 +1,5 @@
 const clips = '/assets/spf-scenarios/mrt-lost-item/';
-const speak = name => ({ speak }) => speak(clips + name + '.mp3');
+const speak = (name, options) => ({ speak }) => speak(clips + name + '.mp3', options);
 
 const finished = (output, route) => output.some(({ id, state }) =>
   state === 'ended' && new RegExp(`^lost-property:\\d+:${route}(?::|$)`).test(id));
@@ -20,7 +20,7 @@ export const mrtScenario = {
     {
       expect: 'Atlas to finish the Downtown Line guidance',
       until: ({ output }) => finished(output, 'sbs-transit'),
-      run: speak('thanks'),
+      run: speak('thanks', { closingReply: true }),
     },
     {
       expect: 'Atlas to finish the closing reply',
