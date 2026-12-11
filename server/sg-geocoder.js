@@ -318,6 +318,19 @@ export const SG_LANDMARKS = Object.freeze([
     aliases: ['hdb hub', 'toa payoh hub', 'toa payoh mrt', 'toa payoh mrt station', '480 lorong 6 toa payoh'],
   },
   {
+    id: 'city-hall-mrt',
+    label: 'City Hall MRT',
+    matchedAddress: '150 North Bridge Road, City Hall MRT Station, Singapore 179100',
+    // Mean WGS84 position of exits A–D from LTA DataMall Train Station Exit Point (July 2026).
+    // https://datamall.lta.gov.sg/content/dam/datamall/datasets/Geospatial/TrainStationExit.zip
+    lat: 1.29320593,
+    lon: 103.85244081,
+    granularity: 'exact',
+    railStation: true,
+    houseNumbers: ['150'],
+    aliases: ['city hall mrt', 'city hall mrt station'],
+  },
+  {
     id: 'bugis-junction',
     label: 'Bugis Junction (200 Victoria St)',
     matchedAddress: '200 Victoria Street, Bugis Junction, Singapore 188021',
@@ -1140,6 +1153,11 @@ function matchCuratedLandmark(rawText) {
   return best;
 }
 
+export function isCuratedSingaporeLandmark(value) {
+  const landmark = matchCuratedLandmark(value);
+  return landmark?.aliases.includes(normalizeText(value)) ?? false;
+}
+
 function looksSpecificEnoughForNominatim(rawText) {
   const normalized = stripUnitAndQualifiers(normalizeText(rawText));
   if (!normalized || normalized.length < 3) return false;
@@ -1289,8 +1307,15 @@ function isMatchingRailStation(hit, query) {
 
 export async function resolveSingaporeRailStation(value, { fetcher = globalThis.fetch, ...options } = {}) {
   const name = railStationName(value);
-  if (!name || typeof fetcher !== 'function') return null;
-  const { hit } = await queryNominatim(`${name} MRT station`, { ...options, fetcher, railStation: true });
+  if (!name) return null;
+  const local = SG_LANDMARKS.find(entry => entry.railStation && railStationName(entry.label) === name);
+  if (local) return { label: value, latitude: local.lat, longitude: local.lon, precision: 'point' };
+  if (typeof fetcher !== 'function') return null;
+  const stationOptions = { ...options, fetcher, railStation: true };
+  const initial = await queryNominatim(`${name} MRT station`, stationOptions);
+  // OSM index names sometimes omit the transit suffix, while the result still
+  // needs to match the rail feature type and station name exactly.
+  const hit = initial.hit ?? (initial.ok ? (await queryNominatim(name, stationOptions)).hit : null);
   return hit ? {
     label: value, latitude: Number(hit.lat), longitude: Number(hit.lon), precision: 'point',
   } : null;

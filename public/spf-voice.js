@@ -529,7 +529,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
       track.addEventListener('ended', () => {
         if (run !== current) return;
         onError('The microphone disconnected.');
-        if (current.offered) void queued(current, 'hangup', {}).catch(() => {});
+        if (current.offered) void queued(current, 'hangup', { reason: 'track_ended' }).catch(() => {});
         finish(current.offered);
       }, { signal: current.abort.signal });
       const microphoneSource = current.context.createMediaStreamSource(microphone);
@@ -651,7 +651,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     } catch (error) {
       if (run !== current) return;
       onError(error.name === 'NotAllowedError' ? 'Allow microphone access to start the call.' : error.message || 'Could not start the voice call.');
-      if (current.offered) void queued(current, 'hangup', {}).catch(() => {});
+      if (current.offered) void queued(current, 'hangup', { reason: 'audio_unavailable' }).catch(() => {});
       finish();
     }
   }
@@ -713,11 +713,22 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     hangup(keepalive = false) {
       if (!run) return;
       const current = run;
-      if (current.offered) {
-        if (keepalive) void request('hangup', { attempt: current.attempt }, { keepalive: true }).catch(() => {});
-        else void queued(current, 'hangup', {}).catch(() => {});
+      if (!current.offered || keepalive) {
+        if (current.offered) {
+          const reason = current.ending ? undefined : 'page_closed';
+          void request('hangup', { attempt: current.attempt, reason }, { keepalive: true }).catch(() => {});
+        }
+        finish(!keepalive);
+        return;
       }
-      finish(!keepalive);
+      if (current.ending) return;
+      current.ending = true;
+      for (const track of current.microphone?.getAudioTracks() ?? []) track.enabled = false;
+      // Let the server record the explicit hangup before releasing human audio.
+      // Otherwise a peer can report the local teardown as a disconnect first.
+      void queued(current, 'hangup', {}).catch(() => {}).finally(() => {
+        if (run === current) finish(true);
+      });
     },
   };
 }

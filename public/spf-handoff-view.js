@@ -7,6 +7,7 @@ const statusLabels = {
   missed: 'No operator answered',
   failed: 'Operator audio could not connect',
   disconnected: 'Handoff disconnected',
+  completed: 'Call ended after handoff',
 };
 
 function createNode(tag, text, className) {

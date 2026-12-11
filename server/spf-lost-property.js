@@ -342,6 +342,7 @@ export function projectLostProperty(ledger, decision = evaluateLostProperty(ledg
     }
     return row;
   });
+  const currentSpeech = playback?.currentGuidance(active);
   const nextSteps = active?.kind === 'guidance' && decision?.id === active.id ? [{
     title: generalGuidance ? 'General rail lost-property guidance'
       : active.route === 'spf-police-report' ? 'Report suspected theft' : 'Contact operator',
@@ -357,8 +358,8 @@ export function projectLostProperty(ledger, decision = evaluateLostProperty(ledg
     sources: active.sources.map((source) => ({
       ...source, verifiedAt: source.verifiedOn, version: active.version,
     })),
-    playbackStatus: playback?.status(active.id) ?? 'pending',
-    speechId: playback?.started(active.id) ? active.id : undefined,
+    playbackStatus: playback?.status(currentSpeech?.id ?? active.id) ?? 'pending',
+    speechId: currentSpeech && playback.started(currentSpeech.id) ? currentSpeech.id : undefined,
   }] : [];
   return { details, nextSteps };
 }
@@ -367,6 +368,8 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
   const issued = new Map();
   const questions = new Map();
   let outcome = null;
+  let guidance;
+  let intentResumptions = 0;
 
   function record(event, record, reason) {
     observe(event, { guidanceId: record.id, revision: record.revision, ...(reason && { reason }) });
@@ -377,9 +380,24 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
       candidate.route === current.route && candidate.text === current.text;
   }
 
+  function equivalent(first, second) {
+    if (first?.kind === 'question') return relevantQuestion(first, second);
+    return first?.kind === 'guidance' && second?.kind === 'guidance' &&
+      first.route === second.route && first.text === second.text;
+  }
+
+  function currentGuidance(current = evaluateLostProperty(ledger)) {
+    if (!equivalent(guidance?.decision, current)) {
+      guidance = undefined;
+      outcome = null;
+    }
+    return guidance?.decision;
+  }
+
   function stillRelevant(decision) {
     const current = evaluateLostProperty(ledger);
-    return decision.id === current?.id || relevantQuestion(decision, current);
+    return decision.kind === 'guidance' ? currentGuidance(current)?.id === decision.id
+      : relevantQuestion(decision, current);
   }
 
   function claim(candidate) {
@@ -394,14 +412,19 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
     }
     const attempts = current.kind === 'question' ? questions.get(current.route) ?? [] : null;
     const previous = attempts?.at(-1);
-    if (attempts ? attempts.length >= 2 || previous && previous.status !== 'interrupted' : issued.has(current.id)) {
+    if (attempts ? attempts.length >= 2 || previous && previous.status !== 'interrupted' :
+      currentGuidance(current) || !intentResumptions && issued.has(current.id)) {
       record('guidance.suppressed', current, 'duplicate');
       return null;
     }
-    const decision = previous ? { ...current, id: `${current.id}:fallback` } : current;
+    const attemptId = previous ? `${current.id}:fallback` : current.id;
+    const id = intentResumptions ? `${attemptId}:resume-${intentResumptions}` : attemptId;
+    if (issued.has(id)) return null;
+    const decision = { ...current, id };
     const entry = { decision, status: 'scheduled' };
     issued.set(decision.id, entry);
     if (attempts) questions.set(current.route, [...attempts, entry]);
+    else guidance = entry;
     record('guidance.scheduled', decision);
     return decision;
   }
@@ -448,13 +471,21 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
   }
 
   return {
-    claim, start, finish, interrupt, relevantQuestion,
+    claim, start, finish, interrupt, relevantQuestion, equivalent, currentGuidance,
     started: id => issued.get(id)?.started === true,
     status(id) {
       return ({
         playing: 'playing', finished: 'played', interrupted: 'unavailable',
       })[issued.get(id)?.status] ?? 'pending';
     },
-    getOutcome: () => outcome?.decisionId === evaluateLostProperty(ledger)?.id ? outcome : null,
+    getOutcome: () => outcome?.decisionId === currentGuidance()?.id ? outcome : null,
+    deactivate() {
+      intentResumptions += 1;
+      questions.clear();
+      // A change of intent leaves audibly completed guidance on record.
+      if (guidance?.status === 'finished') return;
+      guidance = undefined;
+      outcome = null;
+    },
   };
 }

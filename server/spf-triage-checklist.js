@@ -35,7 +35,7 @@ export function projectChecklistFields(checklist, { fields, changes }, context =
     if (gaps.length) row.gaps = gaps;
     if (entry.rows?.length) {
       row.rows = projectChecklistFields(entry.rows, { fields, changes }, context);
-      const relatedGaps = row.rows.flatMap(child => child.value ? [] : child.gaps ?? []);
+      const relatedGaps = row.rows.flatMap(child => !child.value || child.uncertain ? child.gaps ?? [] : []);
       if (relatedGaps.length) row.gaps = [...(row.gaps ?? []), ...relatedGaps];
       row.rows = row.rows.filter(child => child.value || child.rows?.length);
     }

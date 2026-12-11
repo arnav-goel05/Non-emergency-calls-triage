@@ -1,5 +1,5 @@
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
-import { isPurePlanningAreaText } from './sg-geocoder.js';
+import { isCuratedSingaporeLandmark, isPurePlanningAreaText } from './sg-geocoder.js';
 import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
 
 const neighbourQuestion = {
@@ -30,12 +30,14 @@ const urgentChecklist = [
 ];
 
 const locationPatterns = [
-  ['callerLocation', /\b(?:i(?:'m| am)|we(?:'re| are)|i(?:'ve| have) moved to|i live) (?:safely |currently |now )?(?:at|in|near)\s+(?<place>.+)/gi],
+  ['callerLocation', /\b(?:i(?:'m| am)|we(?:'re| are)|i(?:'ve| have) moved to|i live) (?:safely |currently |now )?(?:inside(?: (?:my|the|our) (?:flat|home|house)| with (?:the|my) door locked)?[,]? )?(?:at|in|near)\s+(?<place>.+)/gi],
   ['incidentLocation', /\b(?:(?:the (?:incident|incident location|incident address|address|neighbour)|it(?:'s| is)|this) (?:is |was |might be |could be )?(?:happening |taking place |located )?(?:at|in|near)|(?:the (?:incident )?(?:location|address) is)|(?:the (?:noise|shouting|fight|attack)|(?:my|the) door|it happened) (?:is |was )?(?:at|in|near)|(?:it is|it's) happening (?:at|in|near))\s+(?<place>.+)/gi],
 ];
 const correction = /\b(?:correction|actually|i mean|rather|instead|sorry|the correct address)\b/i;
 const explicitUncertainty = /\b(?:maybe|possibly|not sure|might be|could be|either|or|i think|somewhere)\b/i;
 const specificPlace = /\b(?:\d{6}|(?:block|blk)\s+\d+[a-z]?\s+\p{L}[\p{L}'-]*|(?:road|street|avenue|drive|lane|crescent|close|place|way|walk|terrace|circuit|grove|rise|mall|centre|center|plaza|station|library|hospital|school|market|park|court|interchange|hub|tower|residences?|hotel))\b/iu;
+const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?|.*\b(?:fight|attack(?:ing)?|scream(?:ing)?|happening|door|shouting)\b[^.!?]*?\s+)(?:at|near|in)\s+(?<place>(?:block|blk)\s+\d+[a-z]?\s+.+)/i;
+const qualifiedSafety = /\b(?:as far as i (?:can tell|know)|i (?:think|guess|believe|assume)|seems?|sounds like|apparently|might|maybe|possibly|probably|not sure|can't tell|cannot tell)\b/i;
 const outside = /\b(?:the door|my door|outside my flat|inside my flat)\b/i;
 const injury = /\b(?:(?:someone|(?:no|every) ?one|nobody|everybody|he|she|they|i|we|my \w+) (?:is|are|am|was|were|got|has been|have been) (?:not )?(?:hurt|injured|bleeding|at risk)|there (?:are|were) no injuries)\b/i;
 const safety = /\b(?:(?:i|we) (?:am|are)|i'm|we're)\s+(?:not safe|unsafe|safe|inside(?: with (?:the|my) door locked)?|behind a locked door|locked inside(?: my flat)?)\b/i;
@@ -52,7 +54,7 @@ export function createSpfUrgentIntake(ledger, locations) {
       ({ text }) => text === match ? { value: match, affectsRouting: false } : null);
   }
 
-  function captureLocations(current, clause) {
+  function captureLocations(current, clause, urgent) {
     const text = clause.text.replace(/[’‘]/g, "'");
     for (const [field, pattern] of locationPatterns) {
       // A role-specific prefix at the start of a subsequent phrase must remain visible.
@@ -61,11 +63,13 @@ export function createSpfUrgentIntake(ledger, locations) {
       for (const candidate of candidates) {
         const index = text.indexOf(candidate, offset);
         offset = index + candidate.length;
-        const match = [...candidate.matchAll(pattern)].at(-1);
+        const match = [...candidate.matchAll(pattern)].at(-1) ??
+          (urgent && field === 'incidentLocation' && !candidate.match(locationPatterns[0][1])
+            ? urgentBlockAddress.exec(candidate) : null);
         if (!match || /\b(?:not|never|isn't|wasn't)\s*$/i.test(candidate.slice(0, match.index))) continue;
         const place = match.groups.place.split(/[,;]|\s+(?:and|with|but)\s+|\s+not\s+/i)[0].trim();
         if (!place || outside.test(place) || !(specificPlace.test(place) ||
-          isPurePlanningAreaText(place) || place.split(/\s+or\s+/i).some(isPurePlanningAreaText))) continue;
+          isCuratedSingaporeLandmark(place) || isPurePlanningAreaText(place) || place.split(/\s+or\s+/i).some(isPurePlanningAreaText))) continue;
         const corrected = correction.test(text.slice(0, index + match.index));
         const uncertain = explicitUncertainty.test(candidate);
         const previous = ledger.get(field);
@@ -91,16 +95,18 @@ export function createSpfUrgentIntake(ledger, locations) {
     const text = callerAssertions(current.text, { omitReportedClaims: true });
     for (const clause of callerClauses(text)) {
       if (clause.question) continue;
-      captureLocations(current, clause);
+      captureLocations(current, clause, urgent);
       const fields = urgent ? [['injury', injury], ['callerSafety', safety]]
         : [['complaint', noise], ['complaintTiming', timing]];
       for (const [field, cue] of fields) {
         const match = cue.exec(clause.text.replace(/[’‘]/g, "'"));
         if (!match) continue;
         const trimmed = clause.text.trim();
-        const start = clause.start + (field === 'complaint' ? clause.text.indexOf(trimmed) : match.index);
-        const length = field === 'complaint' ? trimmed.length : match[0].length;
-        propose(field, current, current.text.slice(start, start + length), start);
+        const uncertain = urgent && qualifiedSafety.test(clause.text.replace(/[’‘]/g, "'"));
+        const useClause = field === 'complaint' || uncertain;
+        const start = clause.start + (useClause ? clause.text.indexOf(trimmed) : match.index);
+        const length = useClause ? trimmed.length : match[0].length;
+        propose(field, current, current.text.slice(start, start + length), start, { uncertain });
       }
     }
   }
@@ -116,7 +122,8 @@ export function createSpfUrgentIntake(ledger, locations) {
       const text = danger?.text ?? anchors.map(({ eventId, start, end }) =>
         transcript.find(fragment => fragment.eventId === eventId)?.text.slice(start ?? 0, end) ?? '').join('');
       if (text.trim()) fields.immediateDanger = {
-        value: text.trim(), evidence: danger?.evidence ?? anchors, status: 'confirmed',
+        value: text.trim(), evidence: danger?.evidence ?? anchors,
+        status: handoff.dangerConfirmed ? 'confirmed' : 'uncertain',
       };
     }
     for (const [field] of conflicts) {
