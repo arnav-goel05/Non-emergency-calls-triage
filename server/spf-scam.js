@@ -83,6 +83,7 @@ function scamClauses(text) {
 const splitClauses = text => scamClauses(text).map(clause => normalise(clause.text));
 const disclosureStart = new RegExp(String.raw`^${disclosureLead}`, 'i');
 const explicitCaller = /^(?:i|we)\b/i;
+const amountAfterAnd = new RegExp(String.raw`^(?:${amountNumber}) (?:(?:singapore|us|american|australian) )?dollars?\b`, 'i');
 
 function credentialFreeClauses(text, raw, start, sharedSubject = false) {
   const mention = credentialNoun.exec(raw);
@@ -94,8 +95,11 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
   const boundaries = /\s*,?\s+\b(?:and|then|so|but)\s+|,\s+/gi;
   const boundary = [...before.matchAll(boundaries)].find(match => {
     const following = before.slice(match.index + match[0].length);
-    return disclosureStart.test(following) || !following.trim();
-  }) ?? /\s+(?:using|with|after|before|while|without)\s+(?:(?:my|our|the|their)\s+)?$/i.exec(before);
+    const prefix = text.slice(0, match.index);
+    if (/\band\s+$/i.test(match[0]) && amountAfterAnd.test(following)) return false;
+    return disclosureStart.test(following) || !following.trim() ||
+      transferAssertion(transferText({ text: prefix, sharedSubject }));
+  });
   const safeBefore = boundary ? [{ text: text.slice(0, boundary.index), start, sharedSubject }] : [];
   const disclosure = disclosedCredential.exec(text);
   const subjectContinues = sharedSubject || disclosure &&

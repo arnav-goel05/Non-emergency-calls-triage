@@ -144,6 +144,15 @@ test('asking about or mentioning a credential does not establish a transfer or a
   }
 });
 
+test('the word and in a spoken transfer amount does not end the transfer clause', () => {
+  const { ledger, receive } = scenario();
+  receive('I transferred four hundred and eighty dollars and answered S$987654 with my OTP.', 100);
+  const amount = ledger.get(SCAM_FIELDS.transferAmount);
+  assert.equal(amount.value, 'four hundred and eighty dollars');
+  assert.deepEqual(amount.evidence.map(span => span.text), ['four hundred and eighty dollars']);
+  assert.doesNotMatch(JSON.stringify(ledger.snapshot().fields), /987654/);
+});
+
 test('credential text cannot fill a draft question that asks for a transfer amount', () => {
   for (const answer of ['S$987654. That is my one-time password.', 'S$987654. I read my PIN aloud.']) {
     const { ledger, scam, receive } = scenario();
