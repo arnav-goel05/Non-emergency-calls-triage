@@ -364,11 +364,13 @@ test('keeps transfer facts and evidence separate from adjacent credentials', () 
     'I transferred S$480 with PayNow and did not share my one-time PIN.',
     'I transferred S$480 through PayNow and read S$987654 aloud with my OTP.',
     'I transferred S$480 and they asked for my OTP, 123456.',
+    'I transferred S$480 and answered S$987654 with my OTP.',
+    'I transferred S$480 and 123456 was my OTP.',
   ]) {
     const run = fixture();
     run.fragment(`It was a scam. ${statement}`);
     run.advance(850);
-    assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first', statement);
 
     const rows = scamRows(run.state);
     const amount = rows.find(({ label }) => label === 'Transfer amount');
