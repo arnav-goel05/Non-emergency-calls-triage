@@ -66,11 +66,14 @@ function elapsedTime(ms) {
   return timestamp;
 }
 
-function handoffMarker(element, label, symbol, className) {
+function handoffMarker(element, label, symbol, className, offsetMs) {
   const marker = textNode(element, '', className);
   const icon = textNode('span', symbol, 'spf-handoff-marker-icon');
+  const caption = textNode('span', '', 'spf-handoff-marker-label');
   icon.setAttribute('aria-hidden', 'true');
-  marker.append(icon, textNode('strong', label));
+  caption.append(textNode('strong', label));
+  if (offsetMs !== undefined) caption.append(' · ', elapsedTime(offsetMs));
+  marker.append(icon, caption);
   return marker;
 }
 
@@ -212,9 +215,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
       rows.push(...after.map((group, index) => renderTurn(group, flags, noticeFollows && index === 0)));
     }
     if (connectedAt !== undefined) {
-      const divider = handoffMarker('li', 'Handed off to operator', '✓', 'spf-transcript-handoff');
-      divider.append('·', elapsedTime(connectedAt));
-      rows.push(divider);
+      rows.push(handoffMarker('li', 'Handed off to operator', '', 'spf-transcript-handoff', connectedAt));
     }
     container.replaceChildren(...rows);
     empty.hidden = rows.length > 0;

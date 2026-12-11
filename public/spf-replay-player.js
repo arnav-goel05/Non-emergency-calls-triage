@@ -36,28 +36,35 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     if (!ctx || !width || !height) return;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    const x = Math.min(width - 3, Math.max(3, audio.currentTime / duration() * width));
+    const style = getComputedStyle(waveform);
+    const accent = style.getPropertyValue('--replay-accent').trim();
+    const inset = Number.parseFloat(style.getPropertyValue('--replay-seek-inset'));
+    const seconds = duration();
+    const progress = seconds > 0 ? Math.min(1, audio.currentTime / seconds) : 0;
+    const x = inset + progress * (width - 2 * inset);
     const spacing = width / summary.waveform.length;
+    const midline = height * 0.54;
     ctx.lineCap = 'round';
-    ctx.lineWidth = Math.min(3, Math.max(1, spacing * 0.35));
+    ctx.lineWidth = Math.min(2.4, Math.max(1, spacing * 0.28));
     for (const [index, sample] of summary.waveform.entries()) {
       const position = spacing * (index + 0.5);
-      const bar = Math.max(0.5, sample / 255 * height * 0.29);
-      ctx.strokeStyle = position <= x ? '#164bfc' : '#b9c8ec';
+      const bar = Math.max(0.5, sample / 255 * height * 0.18);
+      ctx.strokeStyle = position <= x ? accent : '#b7c8eb';
       ctx.beginPath();
-      ctx.moveTo(position, height * 0.60 - bar);
-      ctx.lineTo(position, height * 0.60 + bar);
+      ctx.moveTo(position, midline - bar);
+      ctx.lineTo(position, midline + bar);
       ctx.stroke();
     }
-    ctx.strokeStyle = '#164bfc';
-    ctx.lineWidth = 2;
+    const markerTop = height * 0.15;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = Math.min(2.5, height * 0.07);
     ctx.beginPath();
-    ctx.moveTo(x, height * 0.17);
-    ctx.lineTo(x, height * 0.91);
+    ctx.moveTo(x, markerTop);
+    ctx.lineTo(x, height * 0.74);
     ctx.stroke();
-    ctx.fillStyle = '#164bfc';
+    ctx.fillStyle = accent;
     ctx.beginPath();
-    ctx.arc(x, height * 0.17, Math.min(5, height * 0.13), 0, Math.PI * 2);
+    ctx.arc(x, markerTop, Math.min(inset, height * 0.13), 0, Math.PI * 2);
     ctx.fill();
   }
 
