@@ -206,12 +206,6 @@ function assistantRange(caption, start, expectedEnd, boundary, cut, cutoff = bou
 function assistantPlacements(captions, bursts) {
   const rows = captions.map(() => []);
   const gatedBursts = bursts.flatMap((burst, index) => burst.cut ? [{ ...burst, index }] : []);
-  // A receipt observed before a cut has finished can anchor its epoch.
-  // Afterward a receipt is not an upper bound on how old a caption can be.
-  const lastEpochs = captions.map(({ receipt }) => {
-    const first = gatedBursts[firstEndingAfter(gatedBursts, receipt - 1, burstEnd)];
-    return first?.start <= receipt ? first.epoch : Infinity;
-  });
   let work = 0;
   for (const [row, caption] of captions.entries()) {
     const earliest = caption.receipt - assistantReceiptLag - (caption.duration ?? 0);
@@ -222,13 +216,13 @@ function assistantPlacements(captions, bursts) {
     for (let candidate = 0; candidate < oldCuts + bursts.length - nearby; candidate++) {
       const index = candidate < oldCuts ? gatedBursts[candidate].index : nearby + candidate - oldCuts;
       const { start: onset, end: onsetBurstEnd, epoch, cut } = bursts[index];
-      if (epoch > lastEpochs[row] || onset > caption.receipt + assistantReceiptLead) break;
+      if (onset > caption.receipt + assistantReceiptLead) break;
       const preceding = [];
       let prefixScore = 0;
       for (let lastRow = row; lastRow < captions.length; lastRow++) {
         const last = captions[lastRow];
         const start = onset + last.offset - caption.offset;
-        if (epoch > lastEpochs[lastRow] || start > last.receipt + assistantReceiptLead) break;
+        if (start > last.receipt + assistantReceiptLead) break;
         const expectedEnd = last.duration === undefined ? onsetBurstEnd : start + last.duration;
 
         // The fragment can end at any compatible decoded boundary. Keeping

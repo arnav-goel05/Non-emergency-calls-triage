@@ -149,10 +149,18 @@ test('SPF assistant replay preserves a played prefix through a cut and leaves th
   const activity = { rawProvider: [[1000, 2500]], provider: [[1000, 1250], [1550, 2500]] };
   const interrupted = ['interrupted', 0, 1200, 1450];
   const prefix = { eventId: 'interrupted', startMs: 1000, endMs: 1250 };
-  assert.deepEqual(replayIntervals(activity, [interrupted]), [prefix]);
+  assert.deepEqual(replayIntervals(activity, [['interrupted', 0, 1200, 850]]), [prefix]);
+  assert.deepEqual(replayIntervals(activity, [interrupted]), []);
   assert.deepEqual(replayIntervals(activity, [interrupted, ['heard', 1550, 2500, 2480]]), [
     prefix, { eventId: 'heard', startMs: 1550, endMs: 2500 },
   ]);
+});
+
+test('SPF assistant replay does not use receipt during one cut to exclude the next muted origin', () => {
+  assert.deepEqual(replayIntervals({
+    rawProvider: [[1000, 1550], [1620, 1700], [1850, 2200], [2500, 3000]],
+    provider: [[1000, 1250], [1620, 1700], [2500, 3000]],
+  }, [['gated', 0, 1200, 1450]]), []);
 });
 
 test('SPF assistant replay keeps the played prefix of an interruption before the next caption', () => {
