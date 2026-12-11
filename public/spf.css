@@ -254,7 +254,7 @@ button.spf-detail-corrected:hover { background: #d4e1fb; }
   border-radius: var(--transcript-radius);
   font-size: var(--transcript-copy-size);
 }
-.spf .turn[data-speaker="assistant"] {
+.spf .turn:is([data-speaker="assistant"], [data-speaker="operator"]) {
   justify-self: end;
   justify-items: end;
   margin-inline: 0 clamp(0px, .4cqi, 6px);

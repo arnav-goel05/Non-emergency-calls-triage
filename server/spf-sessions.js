@@ -113,6 +113,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let replay;
     let replayUpload;
     let replayClosed = false;
+    let retainedReplayReady = false;
     const unrecordedApplicationIds = new Set();
     const speechAudioRequests = new Map();
 
@@ -129,7 +130,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (key === 'reason' && (playbackReasons.has(value) || handoffCodes.has(value) || providerCloseReasons.has(value))) safe[key] = value;
         if (['status', 'priority', 'role', 'channel'].includes(key) && handoffCodes.has(value)) safe[key] = value;
         if (key === 'transferId' && providerId(value)) safe[key] = value;
-        if (key === 'speaker' && (value === 'caller' || value === 'assistant')) safe[key] = value;
+        if (key === 'speaker' && (['caller', 'assistant', 'operator'].includes(value))) safe[key] = value;
         if (key === 'state' && (playbackStates.has(value) || browserMediaStates.has(value))) safe[key] = value;
       }
       observability.emit({ sessionId: id, category: event.split('.')[0], event, payload: safe, level });
@@ -192,8 +193,14 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         fail(400, 'Invalid scenario checkpoint.');
       }
       if (pauseChanged || scenario.status !== status || scenario.checkpoint !== checkpoint) {
+        const wasPaused = scenario.paused || retainedReplayReady;
+        if (scenario.id === 'unclear-call' && status === 'completed' && state === 'active' &&
+            dashboard.handoff?.priority === 'ordinary' && dashboard.handoff.status === 'waiting') {
+          retainedReplayReady = true;
+        }
         scenario = { ...scenario, paused, status, checkpoint };
-        if (pauseChanged) notify({ type: 'scenario-playback', paused });
+        const deadlinesPaused = paused || retainedReplayReady;
+        if (wasPaused !== deadlinesPaused) notify({ type: 'scenario-playback', paused: deadlinesPaused });
         publish();
       }
       return { ok: true, scenario };
@@ -248,7 +255,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         transcriptBatches.push({ entries: [fragment] });
       }
       diagnostic('voice.transcript_fragment', { eventId, speaker, startMs: offsetMs, endMs });
-      notify({ type: 'fragment', ...fragment, providerStartMs });
+      if (!streamId.endsWith(':scenario')) notify({ type: 'fragment', ...fragment, providerStartMs });
       publish();
     }
 
@@ -633,7 +640,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function replayAllowed(attemptId) {
       if (!attempt || attemptId !== attempt || state === 'reset') fail(409, 'This call attempt has ended.');
-      if (!replayClosed) fail(409, 'This call is still active.');
+      if (!replayClosed && !retainedReplayReady) fail(409, 'This call is still active.');
       if (replay) fail(409, 'A recording is already available.');
     }
 
@@ -659,7 +666,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         const body = await read(bytes, controller.signal);
         replayAllowed(attemptId);
         if (body.length !== bytes) fail(400, 'Recording is incomplete.');
-        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries.filter(entry => !entry.unrecorded)), unrecordedApplicationIds);
+        const simulatedHandoff = dashboard.handoff?.simulated ? dashboard.handoff : undefined;
+        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries.filter(entry => !entry.unrecorded)),
+          unrecordedApplicationIds, simulatedHandoff?.connectedOffsetMs);
         replayBytes += replay.wav.length;
         publish();
       } finally {
@@ -818,6 +827,30 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       return { ok: true };
     }
 
+    function scenarioCaption(body) {
+      const transfer = dashboard.handoff;
+      if (state !== 'active' || !transfer?.simulated || transfer.status !== 'connected' ||
+          transfer.transferId !== body.transferId || providerState !== 'closed') {
+        fail(409, 'The simulated operator audio has not connected.');
+      }
+      const { speaker, text } = body;
+      const eventId = body.id;
+      const duration = ms(body.durationMs);
+      const tail = ms(body.playoutTailMs);
+      if (!['operator', 'caller'].includes(speaker) || typeof text !== 'string' || !text.trim() ||
+          text.length > 1000 || typeof eventId !== 'string' || !/^scenario-[a-f0-9]{32}$/.test(eventId) || !duration || tail === undefined || tail > 1000) {
+        fail(400, 'Invalid simulated handoff caption.');
+      }
+      if (eventIds.has(eventId)) return { ok: true };
+      eventIds.add(eventId);
+      const endMs = Math.max(transfer.connectedOffsetMs, offset() - tail);
+      appendFragment({
+        eventId, speaker, text, offsetMs: Math.max(transfer.connectedOffsetMs, endMs - duration),
+        endMs, streamId: speaker + ':scenario',
+      });
+      return { ok: true };
+    }
+
     const scoped = {
       id, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
       cutoffReplay() {
@@ -830,7 +863,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     };
     policy = createPolicy(scoped);
     sessions.set(id, {
-      id, callerToken, operatorToken, snapshot, offer, media, finish, reset, assertAttempt, setScenarioPlayback,
+      id, callerToken, operatorToken, snapshot, offer, media, finish, reset, assertAttempt, setScenarioPlayback, scenarioCaption,
       replayAudio: () => replay?.wav, uploadReplay, prepareSpeech,
       customRequest: (request) => policy?.onRequest?.(request),
     });

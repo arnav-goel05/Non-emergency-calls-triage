@@ -45,6 +45,7 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
       }
       if (signal.aborted || version !== revision) return;
       synchronized = true;
+      if (status === 'completed' && script.finish === 'retain' && snapshot?.state === 'active') voice.finishReplay();
       if (status === 'playing') {
         for (const resume of resumeWaiters) resume();
         resumeWaiters.clear();
@@ -116,6 +117,11 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
     const context = { ...state(), signal, request, answer: () => answer?.({ signal }),
       speak: (url, options) => speak(step, url, options),
     };
+    if (answer && ['missed', 'failed', 'disconnected'].includes(snapshot?.handoff?.status)) {
+      stopClock();
+      setStatus('failed', snapshot.outcome?.label ?? 'The simulated operator could not connect.');
+      return;
+    }
     if (snapshot?.state === 'review' && failureReasons.has(snapshot.reason)) {
       stopClock();
       setStatus('failed', 'The live audio connection ended while waiting for ' + step.expect + '.');

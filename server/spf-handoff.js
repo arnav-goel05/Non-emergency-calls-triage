@@ -362,8 +362,9 @@ export function createSpfHandoff(call, {
   }
 
   function confirmCallerCutoff() {
-    // Seal intake before either browser gets permission to install its mic.
-    call.cutoffReplay?.();
+    // Seal manual intake before either browser gets permission to install its
+    // mic. A simulated transfer keeps recording its two scripted tracks.
+    if (!transfer.simulated) call.cutoffReplay?.();
     call.diagnostic('handoff.caller_cutoff_confirmed', { transferId: transfer.transferId });
     transfer = { ...transfer, cutoffPending: undefined, activationPending: true };
     call.update({ handoff: { ...transfer } });
@@ -372,12 +373,14 @@ export function createSpfHandoff(call, {
   function confirmConnection() {
     stopTimer();
     call.diagnostic('handoff.audio_connected', { transferId: transfer.transferId });
-    const { serverTime, startedAt } = call.snapshot();
+    const snapshot = call.snapshot();
+    const { serverTime, startedAt } = snapshot;
     publish('connected', 'two_way_audio', {
       outcome: { status: 'transferred', label: 'Operator connected', code: 'handoff_connected' },
     }, {
       activationPending: undefined,
       connectedOffsetMs: Math.max(0, (serverTime ?? 0) - (startedAt ?? 0)),
+      ...(transfer.simulated && { connectedAfterSequence: transcriptBoundary(snapshot) }),
     });
   }
 
@@ -581,7 +584,11 @@ export function createSpfHandoff(call, {
 
     if (route === 'handoff/answer') {
       if (transfer.status !== 'waiting') throw asError(409, 'This handoff has already been answered or closed.');
-      publish('connecting', 'operator_answered');
+      const simulated = body.simulated === true;
+      if (simulated && (call.snapshot().scenario?.id !== 'neighbour-turns-urgent' || transfer.priority !== 'urgent')) {
+        throw asError(409, 'A simulated operator is unavailable for this call.');
+      }
+      publish('connecting', 'operator_answered', {}, simulated ? { simulated } : {});
       schedule(connectionMs, () => fail('failed', 'audio_connection_timeout'));
       return { ok: true };
     }

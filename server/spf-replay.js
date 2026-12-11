@@ -466,7 +466,7 @@ function assistantIntervals(fragments, marks, data) {
   });
 }
 
-export function createSpfReplay(body, fragments, unrecorded = new Set()) {
+export function createSpfReplay(body, fragments, unrecorded = new Set(), handoffOffsetMs) {
   const { data, wav } = parseReplay(body);
   const marks = new Map(data.captions);
   const local = new Map(data.local.map(([id, start, end]) => [id, [start, end]]));
@@ -481,8 +481,18 @@ export function createSpfReplay(body, fragments, unrecorded = new Set()) {
       return range ? overlap(data.application, ...range, fragment.eventId) : [];
     }),
   ];
+  for (const { eventId, streamId } of fragments) {
+    const spans = streamId === 'operator:scenario' ? data.application : streamId === 'caller:scenario' ? data.caller : null;
+    const range = local.get(eventId);
+    if (spans && range) intervals.push(...overlap(spans, ...range, eventId));
+  }
   intervals.sort((first, second) => first.startMs - second.startMs || first.endMs - second.endMs);
   const summary = { durationMs: data.durationMs, waveform: data.waveform, intervals };
+  if (handoffOffsetMs !== undefined) {
+    const firstHandoffTurn = intervals.find(({ eventId }) => eventId.startsWith('scenario-'));
+    summary.handoffOffsetMs = Math.max(0, Math.min(data.offerOffsetMs + handoffOffsetMs,
+      firstHandoffTurn?.startMs ?? data.durationMs));
+  }
   if (unrecordedApplicationIds.length) summary.unrecordedApplicationIds = unrecordedApplicationIds;
   // The capture also tracks an audible fallback so a failed playback POST
   // cannot silently make the resulting recording look complete.

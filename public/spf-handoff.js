@@ -28,6 +28,7 @@ function gatherIce(peer, signal) {
 
 export function createSpfHandoffPeer({
   role, request, subscribe, microphone, audio, rtcConfiguration,
+  operatorMicrophone = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false }),
   onState = () => {}, onCutoff = () => {}, onDiagnostic = () => {},
 }) {
   let handoff;
@@ -71,7 +72,7 @@ export function createSpfHandoffPeer({
       return;
     }
     current.cutoffRequested = true;
-    // Freeze capture in this event handler. Upload waits for server confirmation.
+    // Manual intake freezes capture here. Upload waits for server confirmation.
     const confirmation = Promise.resolve().then(() => {
       if (negotiation !== current || handoff?.status !== 'connecting') throw abortError();
       return postState(current.transferId, 'caller_cutoff');
@@ -212,18 +213,18 @@ export function createSpfHandoffPeer({
 
   return {
     update,
-    async answer() {
+    async answer({ simulated = false } = {}) {
       if (role !== 'operator' || answering || closed || handoff?.status !== 'waiting') return;
       const transferId = handoff.transferId;
       answering = true;
       let accepted = false;
       let stream;
       try {
-        await request('handoff/answer', { transferId });
+        await request('handoff/answer', { transferId, ...(simulated && { simulated }) });
         accepted = true;
         if (closed || handoff?.transferId !== transferId || terminalStates.has(handoff.status)) return;
         if (handoff.status === 'waiting') update({ ...handoff, status: 'connecting' });
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
+        stream = await operatorMicrophone();
         if (closed || handoff?.transferId !== transferId || handoff.status !== 'connecting') {
           stream.getTracks().forEach(track => track.stop());
           return;

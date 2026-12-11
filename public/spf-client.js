@@ -1,6 +1,7 @@
 import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
+import { createSpfScenarioHandoff } from './spf-scenario-handoff.js';
 import { createSpfScenarios, renderScenarioStatus } from './spf-scenarios.js';
 import { createSpfScenarioRunner } from './spf-scenario-runner.js';
 import { mrtScenario } from './spf-scenario-mrt.js';
@@ -20,6 +21,8 @@ let eventStream;
 let localCallerStream;
 let scenarioOperatorStream;
 let scenarioRunner;
+let scenarioHandoff;
+const handoffSignals = new Map();
 let scenarioStatus;
 let snapshot;
 let roleRevision = 0;
@@ -98,6 +101,7 @@ function attachListener(source, eventName) {
   source.addEventListener(eventName, ({ data }) => {
     if (source !== eventStream) return;
     const payload = JSON.parse(data);
+    if (eventName === 'spf-handoff-signal') handoffSignals.get(currentView)?.(payload);
     if (currentView === 'operator') scenarioRunner?.observeEvent(eventName, payload);
     for (const callback of listeners.get(eventName) ?? []) callback(payload);
   });
@@ -398,6 +402,7 @@ function render() {
 
 function applySnapshot(data) {
   snapshot = data;
+  scenarioHandoff?.update(currentView, data);
   clock.observe(data.serverTime);
   if (currentView === 'operator') {
     retainedDashboard = data;
@@ -415,6 +420,9 @@ function applySnapshot(data) {
 }
 
 function clearSession() {
+  scenarioHandoff?.close();
+  scenarioHandoff = undefined;
+  operatorAnswering = false;
   scenarioRunner?.cancel();
   scenarioRunner = undefined;
   scenarioStatus = undefined;
@@ -479,11 +487,15 @@ function watchScenarioOperator() {
   events.addEventListener('snapshot', ({ data }) => {
     if (scenarioOperatorStream !== events) return;
     retainedDashboard = JSON.parse(data);
+    scenarioHandoff?.update('operator', retainedDashboard);
     scenarioRunner?.observeSnapshot(retainedDashboard);
   });
   for (const eventName of listeners.keys()) {
     events.addEventListener(eventName, ({ data }) => {
-      if (scenarioOperatorStream === events) scenarioRunner?.observeEvent(eventName, JSON.parse(data));
+      if (scenarioOperatorStream !== events) return;
+      const payload = JSON.parse(data);
+      if (eventName === 'spf-handoff-signal') handoffSignals.get('operator')?.(payload);
+      scenarioRunner?.observeEvent(eventName, payload);
     });
   }
 }
@@ -491,9 +503,14 @@ function watchScenarioOperator() {
 function watchLocalCaller() {
   const events = new EventSource(sessionUrl('events') + '?token=' + encodeURIComponent(credentials.callerToken));
   localCallerStream = events;
+  events.addEventListener('spf-handoff-signal', ({ data }) => {
+    if (localCallerStream === events) handoffSignals.get('caller')?.(JSON.parse(data));
+  });
   events.addEventListener('snapshot', ({ data }) => {
     if (localCallerStream !== events) return;
-    callerVoice.update(JSON.parse(data));
+    const caller = JSON.parse(data);
+    callerVoice.update(caller);
+    scenarioHandoff?.update('caller', caller);
     if (!callerVoice.active()) {
       events.close();
       localCallerStream = undefined;
@@ -576,9 +593,32 @@ async function launchScenario(scenario) {
       if (credentials) await resetSession();
       await startSession(scenario.id);
       const session = credentials;
+      const handoff = scenario.id === 'neighbour-turns-urgent' ? createSpfScenarioHandoff({
+        callerVoice,
+        request: (role, route, body, options) => requestAs(role, route, body, options, session),
+        subscribeSignal: (role, callback) => {
+          handoffSignals.set(role, callback);
+          return () => handoffSignals.delete(role);
+        },
+      }) : undefined;
+      scenarioHandoff = handoff;
+      if (handoff) handoff.update('operator', retainedDashboard);
       const runner = createSpfScenarioRunner({
         script: mrtScenario,
         voice: callerVoice,
+        answer: handoff && (async options => {
+          operatorAnswering = true;
+          render();
+          try {
+            await handoff.answer(options);
+          } finally {
+            if (scenarioHandoff === handoff) {
+              operatorAnswering = false;
+              render();
+            }
+          }
+        }),
+        speakAfterHandoff: handoff?.speak,
         request: (route, body, role = 'operator') => requestAs(role, route, body, { signal: AbortSignal.timeout(5000) }, session),
         onStatus(next) {
           if (scenarioRunner !== runner) return;
@@ -613,6 +653,8 @@ async function launchScenario(scenario) {
 
 async function resetSession() {
   scenarioRunner?.cancel();
+  scenarioHandoff?.close();
+  operatorAnswering = false;
   if (scenarioRunner) callerVoice.finish();
   try {
     await requestAs('operator', 'reset');
@@ -645,12 +687,16 @@ element('close-dialog').addEventListener('click', () => element('link-dialog').c
 element('mute').addEventListener('click', () => callerVoice.setMuted(!snapshot?.muted));
 element('start-voice').addEventListener('click', () => void callerVoice.start());
 element('end-voice').addEventListener('click', () => callerVoice.hangup());
-addEventListener('pagehide', () => callerVoice.hangup(true));
+addEventListener('pagehide', () => {
+  callerVoice.hangup(true);
+  scenarioHandoff?.close();
+});
 setInterval(renderTimer, 250);
 
 for (const role of ['operator', 'caller']) {
   installSpfHandoffView({
     role, getRole, request, subscribe, callerVoice, highlightFragments,
+    displayOnly: () => Boolean(scenarioHandoff),
     onAnswering(value) {
       operatorAnswering = value;
       render();

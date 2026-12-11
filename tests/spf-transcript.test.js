@@ -110,6 +110,28 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(fallbackRow.children[0].children[0].textContent, 'Emergency guidance');
   assert.equal(fallbackRow.children[1].children.at(-1), ' · Audio not recorded');
 
+  view.render({
+    transcript: [
+      { ...fragments[0], sequence: 0 },
+      { ...fragments[1], sequence: 1, eventId: 'handoff-notice' },
+      { eventId: 'operator-check', text: 'Can you hear me?', speaker: 'operator', streamId: 'operator:scenario', sequence: 2, offsetMs: 5100 },
+      { eventId: 'caller-reply', text: 'Yes.', speaker: 'caller', streamId: 'caller:scenario', sequence: 3, offsetMs: 6100 },
+    ],
+    handoff: {
+      priority: 'urgent', requestedAfterSequence: 0, simulated: true, connectedAfterSequence: 1, connectedOffsetMs: 4900,
+    },
+    replay: { handoffOffsetMs: 4800, intervals: [
+      { eventId: 'operator-check', startMs: 5100, endMs: 5450 },
+      { eventId: 'caller-reply', startMs: 6100, endMs: 6400 },
+    ] },
+  });
+  const [, , transferRow, operatorRow, callerRow] = container.children;
+  assert.equal(transferRow.children[1].children[0].textContent, 'Handed off to simulated operator');
+  assert.equal(operatorRow.children[1].children[0], 'Simulated Operator · ');
+  assert.equal(callerRow.children[1].children[0], 'Caller · ');
+  operatorRow.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(seeks, [2000, 5100]);
+
   view.render({ transcript: fragments, reason: 'no_response' });
   const ending = container.children.at(-1).children[0];
   assert.equal(ending.textContent, 'No response · unresolved');

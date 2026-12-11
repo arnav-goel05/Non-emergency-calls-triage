@@ -18,7 +18,7 @@ function createNode(tag, text, className) {
 }
 
 export function installSpfHandoffView({
-  role, getRole = () => role, request, subscribe, callerVoice, onAnswering,
+  role, getRole = () => role, request, subscribe, callerVoice, onAnswering, displayOnly = () => false,
 }) {
   const callerMode = role === 'caller';
   const status = document.getElementById(callerMode ? 'caller-dispatch' : 'handoff-status');
@@ -54,14 +54,14 @@ export function installSpfHandoffView({
       return;
     }
 
-    const key = JSON.stringify([handoff?.transferId, handoff?.status, answerError, answering]);
+    const key = JSON.stringify([handoff?.transferId, handoff?.status, answerError, answering, displayOnly()]);
     status.textContent = label ? `${handoff.priority === 'urgent' ? 'Urgent' : 'Ordinary'} · ${label}` : '';
     if (key === displayedKey) return;
     displayedKey = key;
     actions.replaceChildren();
-    actions.hidden = handoff?.status !== 'waiting' && !answerError;
+    actions.hidden = (handoff?.status !== 'waiting' || displayOnly()) && !answerError;
     if (!label) return;
-    if (handoff.status === 'waiting') {
+    if (handoff.status === 'waiting' && !displayOnly()) {
       const answer = createNode('button', 'Answer call', 'primary');
       answer.type = 'button';
       answer.disabled = answering;
@@ -106,7 +106,7 @@ export function installSpfHandoffView({
     if (snapshot.id !== sessionId) {
       releasePeer();
       sessionId = snapshot.id;
-      if (sessionId) {
+      if (sessionId && !displayOnly()) {
         peer = createSpfHandoffPeer({
           role, request, subscribe, audio,
           microphone: () => callerVoice?.microphone(),
@@ -121,7 +121,7 @@ export function installSpfHandoffView({
     }
     const currentHandoff = snapshot.handoff?.transferId ? snapshot.handoff : null;
     const live = snapshot.state !== 'review' && snapshot.state !== 'reset';
-    if (live && peer) peer.update(currentHandoff);
+    if (live && peer && !displayOnly()) peer.update(currentHandoff);
     else {
       releasePeer();
       handoff = currentHandoff;

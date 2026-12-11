@@ -273,7 +273,7 @@ export function createAtlasServer(options = {}) {
           sse.subscribe({ sessionId: id, role, req, res, initialSnapshot: session.snapshot(role) });
           return;
         }
-        if ((['reset', 'diagnostics', 'basemap', 'scenario/playback'].includes(route) || route === 'replay' && method === 'GET') && role !== 'operator') {
+        if ((['reset', 'diagnostics', 'basemap', 'scenario/playback', 'handoff/scenario-caption'].includes(route) || route === 'replay' && method === 'GET') && role !== 'operator') {
           sendJson(res, 403, { error: 'Operator authorization required.' });
           return;
         }
@@ -307,6 +307,10 @@ export function createAtlasServer(options = {}) {
         }
         if (route === 'scenario/playback' && method === 'POST') {
           sendJson(res, 200, session.setScenarioPlayback(await readJsonBody(req, 1024)));
+          return;
+        }
+        if (route === 'handoff/scenario-caption' && method === 'POST') {
+          sendJson(res, 200, session.scenarioCaption(await readJsonBody(req, 8192)));
           return;
         }
         if (route === 'reset' && method === 'POST') {

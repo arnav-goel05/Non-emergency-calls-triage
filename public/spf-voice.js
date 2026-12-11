@@ -756,7 +756,13 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     }));
   }
 
-  async function playScenarioClip(url, { signal, beforePlay } = {}) {
+  function scenarioOperatorMicrophone() {
+    if (!run?.synthetic || !run.mediaReady) throw new Error('The simulated operator audio is unavailable.');
+    run.syntheticOperator ??= run.context.createMediaStreamDestination();
+    return run.syntheticOperator.stream;
+  }
+
+  async function playScenarioClip(url, { signal, beforePlay, id, speaker } = {}) {
     const current = run;
     if (!current?.synthetic || !current.mediaReady) throw new Error('The scenario audio connection is unavailable.');
     if (current.scenarioClip) throw new Error('A scenario clip is already playing.');
@@ -768,8 +774,17 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     if (!current.tracker.playing()) current.nativeText = '';
     const source = current.context.createBufferSource();
     source.buffer = buffer;
-    source.connect(current.syntheticInput);
-    source.connect(current.context.destination);
+    if (speaker === 'operator') {
+      if (!current.syntheticOperator?.stream.getAudioTracks().some(track => track.readyState === 'live')) {
+        throw new Error('The simulated operator audio ended.');
+      }
+      source.connect(current.syntheticOperator);
+      if (current.replay) source.connect(current.replay.node, 0, 2);
+    } else {
+      source.connect(current.syntheticInput);
+      // Before takeover there is no human receiver to monitor the caller.
+      if (!id) source.connect(current.context.destination);
+    }
     current.scenarioClip = source;
     try {
       await new Promise((resolve, reject) => {
@@ -782,8 +797,11 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           active.removeEventListener('abort', cancel);
           resolve();
         };
+        if (id) current.replay?.startLocal(id);
         source.start();
       });
+      if (id) current.replay?.endLocal(id);
+      return Math.round(buffer.duration * 1000);
     } finally {
       source.disconnect();
       current.scenarioClip = undefined;
@@ -801,6 +819,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
   return {
     start,
     playScenarioClip,
+    scenarioOperatorMicrophone,
     preloadScenarioClips,
     finish,
     setMuted,
