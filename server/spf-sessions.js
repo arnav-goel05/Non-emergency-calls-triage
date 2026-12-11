@@ -191,6 +191,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     function appendFragment({ eventId, speaker, text, offsetMs, endMs, streamId }) {
+      if (replayClosed) return;
       if (fragmentCount >= maxFragments) {
         finish('playback_timeout');
         return;
@@ -600,7 +601,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!pending) {
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2900)]);
-        pending = { controller, audio: Promise.resolve().then(() => speechAudio(item.text, signal)).catch(() => null) };
+        pending = { controller, audio: Promise.resolve().then(() => speechAudio(item.text, signal, item.id)).catch(() => null) };
         speechAudioRequests.set(item, pending);
       }
       const audio = await pending.audio;

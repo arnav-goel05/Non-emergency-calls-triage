@@ -34,8 +34,10 @@ function flagFor(detail, fact, prior = false) {
   };
 }
 
-function flagsByEvent(details, nextSteps) {
-  const flags = new Map();
+function flagsByEvent(details, nextSteps, dangerEvidence) {
+  const flags = new Map(dangerEvidence.map(({ eventId }) => [
+    eventId, new Set([{ text: 'Immediate danger', tone: 'red', evidence: dangerEvidence }]),
+  ]));
   for (const detail of details) {
     const versions = [flagFor(detail, detail), ...(detail.superseded ?? []).map(prior => flagFor(detail, prior, true))];
     for (const flag of versions) {
@@ -55,6 +57,21 @@ function flagsByEvent(details, nextSteps) {
     }
   }
   return flags;
+}
+
+function elapsedTime(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const timestamp = textNode('time', `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+  timestamp.dateTime = `PT${seconds}S`;
+  return timestamp;
+}
+
+function handoffMarker(element, label, symbol, className) {
+  const marker = textNode(element, '', className);
+  const icon = textNode('span', symbol, 'spf-handoff-marker-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  marker.append(icon, textNode('strong', label));
+  return marker;
 }
 
 export function createSpfTranscript({ container, empty, note, seek, inspect }) {
@@ -116,10 +133,11 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     first?.scrollIntoView({ block: 'nearest' });
   }
 
-  function renderTurn(group, flags) {
+  function renderTurn(group, flags, requested = false) {
     const row = textNode('li', '', 'turn');
     row.dataset.speaker = group.speaker;
     row.tabIndex = -1;
+    if (requested) row.append(handoffMarker('div', 'Operator requested', '!', 'spf-transcript-request'));
     const bubble = textNode('p', '', 'spf-turn-bubble');
     const evidence = new Map();
     for (const fragment of group.fragments) {
@@ -128,7 +146,7 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
       part.dataset.text = fragment.text;
       fragmentNodes.set(fragment.eventId, part);
       bubble.append(part);
-      for (const flag of flags.get(fragment.eventId) ?? []) evidence.set(flag.text, flag.tone);
+      for (const flag of flags.get(fragment.eventId) ?? []) evidence.set(flag.text, flag);
     }
     const playable = group.fragments.map(fragment => timedEvents.get(fragment.eventId)).filter(time => time !== undefined);
     const start = playable.length ? Math.min(...playable) : undefined;
@@ -150,25 +168,31 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     row.append(bubble);
     if (evidence.size) {
       const flagList = textNode('div', '', 'spf-evidence-flags');
-      for (const [text, tone] of evidence) {
-        const flag = textNode('span', text, 'spf-evidence-flag');
+      for (const { text, tone, evidence: anchors } of evidence.values()) {
+        const flag = textNode(tone === 'red' ? 'button' : 'span', text, 'spf-evidence-flag');
+        if (tone === 'red') {
+          flag.type = 'button';
+          flag.addEventListener('click', () => highlight(anchors));
+        }
         flag.dataset.tone = tone;
         flagList.append(flag);
       }
       row.append(flagList);
     }
-    const seconds = Math.max(0, Math.floor((start ?? group.start) / 1000));
-    const timestamp = textNode('time', `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
-    timestamp.dateTime = `PT${seconds}S`;
     const meta = textNode('div', '', 'spf-turn-meta');
-    meta.append(group.speaker === 'caller' ? 'Caller · ' : 'Atlas AI · ', timestamp);
+    meta.append(group.speaker === 'caller' ? 'Caller · ' : 'Atlas AI · ', elapsedTime(start ?? group.start));
     row.append(meta);
     return row;
   }
 
-  function render({ transcript: fragments = [], details = [], nextSteps = [], replay }) {
+  function render({ transcript: fragments = [], details = [], nextSteps = [], handoff, replay }) {
     const notices = nextSteps.filter(step => step.transcriptFlag);
-    const key = JSON.stringify([fragments, details, notices, replay?.intervals]);
+    const requestBoundary = handoff?.priority === 'urgent' ? handoff.requestedAfterSequence : undefined;
+    const dangerEvidence = handoff?.priority === 'urgent'
+      ? (handoff.evidence?.length ? handoff.evidence : (handoff.evidenceIds ?? []).map(eventId => ({ eventId })))
+      : [];
+    const connectedAt = handoff?.connectedOffsetMs === undefined ? undefined : (replay?.durationMs ?? handoff.connectedOffsetMs);
+    const key = JSON.stringify([fragments, details, notices, requestBoundary, dangerEvidence, connectedAt, replay?.intervals]);
     if (renderedKey === key) return;
     timedEvents = new Map();
     for (const { eventId, startMs } of replay?.intervals ?? []) {
@@ -177,12 +201,25 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     renderedKey = key;
     const stickToBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
     const focused = [...fragmentNodes].find(([, node]) => node.closest('li') === document.activeElement)?.[0];
-    const flags = flagsByEvent(details, notices);
+    const flags = flagsByEvent(details, notices, dangerEvidence);
     fragmentNodes.clear();
-    container.replaceChildren(...groupFragments(fragments).map(group => renderTurn(group, flags)));
-    empty.hidden = fragments.length > 0;
+    const before = requestBoundary === undefined ? fragments : fragments.filter(fragment => fragment.sequence <= requestBoundary);
+    const rows = groupFragments(before).map(group => renderTurn(group, flags));
+    if (requestBoundary !== undefined) {
+      const after = groupFragments(fragments.filter(fragment => fragment.sequence > requestBoundary));
+      const noticeFollows = after[0]?.fragments[0].eventId === 'handoff-notice';
+      if (!noticeFollows) rows.push(handoffMarker('li', 'Operator requested', '!', 'spf-transcript-request'));
+      rows.push(...after.map((group, index) => renderTurn(group, flags, noticeFollows && index === 0)));
+    }
+    if (connectedAt !== undefined) {
+      const divider = handoffMarker('li', 'Handed off to operator', '✓', 'spf-transcript-handoff');
+      divider.append('·', elapsedTime(connectedAt));
+      rows.push(divider);
+    }
+    container.replaceChildren(...rows);
+    empty.hidden = rows.length > 0;
     note.hidden = fragments.length === 0;
-    container.hidden = fragments.length === 0;
+    container.hidden = rows.length === 0;
     applyHighlights();
     if (focused) fragmentNodes.get(focused)?.closest('li')?.focus({ preventScroll: true });
     if (stickToBottom && evidenceAnchors.length === 0) container.scrollTop = container.scrollHeight;

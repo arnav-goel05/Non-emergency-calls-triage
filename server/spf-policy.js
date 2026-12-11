@@ -257,8 +257,7 @@ export function createSpfPolicy(call, {
     const current = excerpt(fragments);
     const clause = findImmediateDangerClause(current.text);
     if (!clause) return;
-    const evidenceIds = current.evidence(clause.start, clause.end).map(({ eventId }) => eventId);
-    urgentRequested = handoff.requestImmediateDanger(evidenceIds);
+    urgentRequested = handoff.requestImmediateDanger(current.evidence(clause.start, clause.end));
     if (urgentRequested) recovery.stopSilence('handoff');
   }
 

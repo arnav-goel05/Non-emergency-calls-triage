@@ -7,8 +7,9 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 
 export function createSpfSpeechAudio() {
-  if (process.platform !== 'darwin') return null;
-  return async (text, signal) => {
+  return async (text, signal, id) => {
+    if (id === 'handoff-notice') return readFile(new URL('./assets/spf-handoff-notice.wav', import.meta.url), { signal });
+    if (process.platform !== 'darwin') return null;
     const directory = await mkdtemp(join(tmpdir(), 'atlas-speech-'));
     try {
       const output = join(directory, 'guidance.wav');

@@ -12,7 +12,7 @@ const EMERGENCY_GUIDANCE = Object.freeze({
   text: 'For immediate police assistance in Singapore, call nine nine nine now. If it is unsafe to talk, text seven zero nine nine nine.',
   display: 'Call 999 for immediate police assistance in Singapore. If it is unsafe to talk, text 70999.',
 });
-const HANDOFF_NOTICE = 'I am requesting a human operator. Please stay on the line.';
+const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
 const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
@@ -202,7 +202,11 @@ export function createSpfHandoff(call, {
     function connected() {
       if (closed || terminating || transfer.status !== 'connecting') return;
       stopTimer();
-      publish('connected', 'two_way_audio', { outcome: { status: 'transferred', label: 'Operator connected', code: 'handoff_connected' } });
+      call.cutoffReplay?.();
+      const { serverTime, startedAt } = call.snapshot();
+      publish('connected', 'two_way_audio', {
+        outcome: { status: 'transferred', label: 'Operator connected', code: 'handoff_connected' },
+      }, { connectedOffsetMs: Math.max(0, (serverTime ?? 0) - (startedAt ?? 0)) });
     }
     if (typeof providerClose?.then === 'function') {
       providerClose.then(connected, () => fail('failed', 'provider_close_failed'));
@@ -211,7 +215,7 @@ export function createSpfHandoff(call, {
     }
   }
 
-  function request({ priority, reason, evidenceIds = [] }) {
+  function request({ priority, reason, evidenceIds = [], evidence = [] }) {
     if (closed || !callActive || !['urgent', 'ordinary'].includes(priority)) return false;
     if (pendingSafety && priority !== 'urgent') return false;
     if (transfer && (terminalStates.has(transfer.status) || transfer.status === 'connected' || transfer.priority === 'urgent' || priority !== 'urgent')) return false;
@@ -224,11 +228,16 @@ export function createSpfHandoff(call, {
     pendingSafety = null;
     const fragments = call.snapshot().transcript ?? [];
     const supportedIds = [...new Set(evidenceIds)].filter(id => fragments.some(fragment => fragment.eventId === id && fragment.speaker === 'caller'));
+    const supportedEvidence = evidence.filter(({ eventId }) => supportedIds.includes(eventId));
+    const requestedAfterSequence = fragments.reduce((latest, fragment) => Math.max(latest, fragment.sequence ?? -1), -1);
     publish(transfer.status ?? 'waiting', upgrading ? 'urgent_override' : 'requested', {
       urgency: priority === 'urgent' ? 'urgent' : 'routine',
       nextSteps: [],
       outcome: { status: 'handoff', label: priority === 'urgent' ? 'Urgent human handoff requested' : 'Human assistance requested', code: 'handoff_requested' },
-    }, { priority, reason, evidenceIds: supportedIds, source: priority === 'urgent' ? SPF_EMERGENCY_SOURCE : null });
+    }, {
+      priority, reason, evidenceIds: supportedIds, evidence: supportedEvidence,
+      requestedAfterSequence, source: priority === 'urgent' ? SPF_EMERGENCY_SOURCE : null,
+    });
     // The same notification survives an ordinary-to-urgent update.
     if (!upgrading) call.speak({ id: noticeId, text: HANDOFF_NOTICE, priority: 'urgent' });
     if (transfer.status === 'waiting') waitForAnswer();
@@ -382,7 +391,12 @@ export function createSpfHandoff(call, {
     onEvent,
     onRequest,
     request,
-    requestImmediateDanger: escalate,
+    requestImmediateDanger(evidence) {
+      return request({
+        priority: 'urgent', reason: 'Caller disclosed credible immediate danger',
+        evidenceIds: evidence.map(({ eventId }) => eventId), evidence,
+      });
+    },
     ownsConversation: () => Boolean(transfer || pendingSafety),
     hasUrgency: () => transfer?.priority === 'urgent' || Boolean(pendingSafety),
     close() {

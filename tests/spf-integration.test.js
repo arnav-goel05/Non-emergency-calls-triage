@@ -129,6 +129,11 @@ async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30,
     clock, commands, relay, caller, operator, playback, play, media, say, fragment, delegate,
     attempt, hangup: () => caller('/hangup', { attempt }),
     downloadReplay: (token = session.operatorToken) => fetch(base + '/replay', { headers: { Authorization: 'Bearer ' + token } }),
+    speechAudio: id => fetch(base + '/speech-audio', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + session.callerToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attempt, id }),
+    }),
     uploadReplay: (body, { token = session.callerToken, id = attempt } = {}) => fetch(base + '/replay', {
       method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-SPF-Attempt': id }, body,
     }),
@@ -444,6 +449,84 @@ test('SPF urgent override retains evidence, takes both browser roles and stops p
   assert.ok(!(await call.state()).transcript.some(fragment => fragment.text.includes('Late provider')));
 });
 
+test('SPF neighbour escalation orders exact caller evidence, spoken notice and confirmed intake cutoff', async t => {
+  const call = await scenario(t);
+  const updates = await call.operatorEvents();
+  t.after(() => updates.close());
+  const [routine] = call.say('I’m calling about a neighbour who keeps shouting in the corridor. It’s been noisy this evening.');
+  const intake = await updates.until(data => data.intent === 'Neighbour complaint');
+  assert.equal(intake.urgency, 'Routine');
+  assert.equal(intake.handoff, null);
+
+  call.clock.tick(1000);
+  const threat = 'He’s kicking my door right now and shouting that he’s going to hurt me.';
+  const danger = call.say('Wait. He’s kicking my ', 'door right now and shouting that he’s going to hurt me. I’m inside with the door locked.');
+  const requested = await updates.until(data => data.handoff?.status === 'waiting');
+  assert.equal(requested.urgency, 'urgent');
+  assert.equal(requested.handoff.connectedOffsetMs, undefined);
+  assert.deepEqual(requested.handoff.evidence.map(anchor => anchor.eventId), danger.map(fragment => fragment.event_id));
+  const excerpt = requested.handoff.evidence.map(anchor =>
+    requested.transcript.find(fragment => fragment.eventId === anchor.eventId).text.slice(anchor.start, anchor.end)).join('');
+  assert.equal(excerpt, threat);
+  assert.equal(Object.hasOwn((await call.caller()).data.handoff, 'evidence'), false);
+  const notice = await call.speech();
+  assert.equal(notice.id, 'handoff-notice');
+  assert.equal(notice.text, 'An operator will take over. Please stay on the line.');
+  const noticeAudio = await call.speechAudio(notice.id);
+  assert.equal(noticeAudio.status, 200);
+  assert.equal(noticeAudio.headers.get('content-type'), 'audio/wav');
+  assert.equal(Buffer.from(await noticeAudio.arrayBuffer()).toString('ascii', 0, 4), 'RIFF');
+
+  const transfer = { transferId: requested.handoff.transferId };
+  assert.equal((await call.operator('/handoff/answer', transfer)).status, 200);
+  assert.equal((await call.operator('/handoff/signal', { ...transfer, description: { type: 'offer', sdp: 'v=0\r\n' } })).status, 200);
+  assert.equal((await call.caller('/handoff/signal', { ...transfer, description: { type: 'answer', sdp: 'v=0\r\n' } })).status, 200);
+  for (const participant of [call.operator, call.caller]) {
+    assert.equal((await participant('/handoff/media', { ...transfer, state: 'connected' })).status, 200);
+  }
+  const recording = replayBody({
+    durationMs: 4000, offerOffsetMs: 0, waveform: Array(140).fill(20),
+    caller: [[500, 900], [1500, 2000]], provider: [], rawProvider: [],
+    application: [[0, 75], [2200, 3850]],
+    local: [['demo-disclosure', 0, 80], [notice.id, 2150, 3900]], captions: [],
+  });
+  await call.playback(notice.id, 'started');
+  const speaking = await updates.until(data => data.transcript.some(fragment => fragment.eventId === notice.id));
+  const noticeFragment = speaking.transcript.find(fragment => fragment.eventId === notice.id);
+  assert.equal(noticeFragment.text, notice.text);
+  assert.ok(speaking.transcript.find(fragment => fragment.eventId === routine.event_id).sequence < requested.handoff.requestedAfterSequence);
+  assert.ok(requested.handoff.requestedAfterSequence < noticeFragment.sequence);
+  assert.equal(speaking.handoff.status, 'connecting');
+  assert.equal(speaking.handoff.connectedOffsetMs, undefined);
+  assert.equal((await call.uploadReplay(recording.body)).status, 409);
+
+  await call.playback(notice.id, 'completed');
+  assert.equal((await call.media('provider_detached')).status, 200);
+  const connected = await updates.until(data => data.handoff?.status === 'connected');
+  assert.equal(connected.id, requested.id);
+  assert.equal(connected.handoff.transferId, transfer.transferId);
+  assert.equal(connected.state, 'active');
+  assert.ok(connected.handoff.connectedOffsetMs >= noticeFragment.offsetMs);
+
+  for (const participant of [call.operator, call.caller]) {
+    assert.equal((await participant('/handoff/media', { ...transfer, state: 'playback_unmuted' })).status, 200);
+  }
+  assert.equal((await call.caller()).data.handoff.status, 'connected');
+  call.say('Yes, I can hear you. I’m still inside my flat.');
+  call.fragment('This is the demo operator. Can you hear me?', 'output');
+  assert.equal((await call.uploadReplay(recording.body)).status, 201);
+  const replayable = await updates.until(data => Boolean(data.replay));
+  assert.deepEqual(replayable.transcript, connected.transcript);
+  assert.equal(replayable.replay.durationMs, 4000);
+  assert.deepEqual(replayable.replay.intervals.at(-1), { eventId: notice.id, startMs: 2200, endMs: 3850 });
+  assert.deepEqual(Buffer.from(await (await call.downloadReplay()).arrayBuffer()), recording.audio);
+
+  assert.equal((await call.hangup()).status, 200);
+  const review = await updates.until(data => data.state === 'review');
+  assert.equal(review.handoff.connectedOffsetMs, connected.handoff.connectedOffsetMs);
+  assert.equal(review.outcome.code, 'handoff_completed');
+});
+
 test('SPF silence waits from playback, distinguishes mute, and gives an urgent fallback', async t => {
   const silent = await scenario(t);
   silent.clock.tick(7999);
@@ -472,8 +555,11 @@ test('SPF silence waits from playback, distinguishes mute, and gives an urgent f
   assert.equal(fallback.id, 'handoff-emergency-fallback');
   assert.match((await urgent.caller()).data.handoff.fallback.display, /999/);
   await urgent.play(fallback.id);
-  assert.equal((await urgent.state()).handoff.status, 'missed');
-  assert.equal((await urgent.state()).state, 'review');
+  const missed = await urgent.state();
+  assert.equal(missed.handoff.status, 'missed');
+  assert.equal(missed.handoff.connectedOffsetMs, undefined);
+  assert.equal(missed.state, 'review');
+  assert.ok(missed.transcript.some(fragment => fragment.eventId === fallback.id));
 });
 
 test('SPF recovery hands off an unclear caller after one repetition and hears an explicit joke confirmation', async t => {
@@ -618,7 +704,10 @@ test('SPF urgent takeover with no provider finalization keeps human audio unavai
   assert.equal((await call.caller('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 409);
   assert.equal((await call.speech()).id, 'handoff-emergency-fallback');
   await call.play('handoff-emergency-fallback');
-  assert.equal((await call.state()).state, 'review');
+  const failed = await call.state();
+  assert.equal(failed.state, 'review');
+  assert.equal(failed.handoff.connectedOffsetMs, undefined);
+  assert.ok(failed.transcript.some(fragment => fragment.eventId === 'handoff-emergency-fallback'));
 });
 
 test('SPF uses observed mic onset for draft confirmation and keeps readback order in the operator transcript', async t => {

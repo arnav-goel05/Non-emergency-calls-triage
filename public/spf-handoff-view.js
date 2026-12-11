@@ -53,9 +53,12 @@ export function installSpfHandoffView({
       return;
     }
 
-    const evidence = (handoff?.evidenceIds ?? []).flatMap(id =>
-      (snapshot?.transcript ?? []).filter(fragment => fragment.eventId === id && fragment.speaker === 'caller'));
-    const key = JSON.stringify([handoff, evidence.map(fragment => fragment.text), answerError, answering]);
+    const anchors = handoff?.evidence?.length ? handoff.evidence : (handoff?.evidenceIds ?? []).map(eventId => ({ eventId }));
+    const evidence = anchors.flatMap(anchor => {
+      const fragment = snapshot?.transcript?.find(item => item.eventId === anchor.eventId && item.speaker === 'caller');
+      return fragment ? [fragment.text.slice(anchor.start, anchor.end)] : [];
+    });
+    const key = JSON.stringify([handoff, evidence, answerError, answering]);
     status.textContent = label ? `${handoff.priority === 'urgent' ? 'Urgent' : 'Ordinary'} · ${label}` : 'No handoff requested.';
     if (key === displayedKey) return;
     displayedKey = key;
@@ -64,9 +67,9 @@ export function installSpfHandoffView({
     if (!label) return;
     if (handoff.reason) detail.append(createNode('p', handoff.reason));
     if (evidence.length) {
-      const excerpt = createNode('button', `“${evidence.map(fragment => fragment.text).join('')}”`, 'secondary');
+      const excerpt = createNode('button', `“${evidence.join('').trim()}”`, 'secondary');
       excerpt.type = 'button';
-      excerpt.addEventListener('click', () => highlightFragments?.(evidence.map(fragment => fragment.eventId)));
+      excerpt.addEventListener('click', () => highlightFragments?.(anchors));
       detail.append(excerpt);
     }
     if (handoff.source?.url) {
@@ -129,7 +132,10 @@ export function installSpfHandoffView({
           role, request, subscribe, audio,
           microphone: () => callerVoice?.microphone(),
           onTakeover: () => {
-            if (callerMode) callerVoice?.closeProvider();
+            if (callerMode) {
+              callerVoice?.finishReplay();
+              callerVoice?.closeProvider();
+            }
           },
           onDiagnostic: detail => document.dispatchEvent(new CustomEvent('spf-handoff-media', { detail })),
           onState: state => {
