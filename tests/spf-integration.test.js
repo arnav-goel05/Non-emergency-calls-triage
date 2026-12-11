@@ -1069,23 +1069,38 @@ test('SPF missed transfer publishes the failure before fallback and keeps playba
 
 test('SPF silence waits from playback, distinguishes mute, and gives an urgent fallback', async t => {
   const silent = await scenario(t);
+  assert.equal((await silent.state()).conversationStatus, 'awaiting-caller');
+  assert.equal(Object.hasOwn((await silent.caller()).data, 'conversationStatus'), false);
   silent.clock.tick(7999);
   assert.equal(await silent.speech(), undefined);
   await silent.media('muted');
+  assert.equal((await silent.state()).conversationStatus, 'muted');
   silent.clock.tick(8001);
   assert.equal(await silent.speech(), undefined);
   await silent.media('unmuted');
   silent.clock.tick(8000);
   const check = await silent.speech();
   assert.equal(check.id, 'recovery-silence-check');
+  assert.equal((await silent.state()).conversationStatus, 'checking-presence');
   await silent.playback(check.id, 'started');
   silent.clock.tick(10_001);
   assert.equal((await silent.state()).state, 'active');
   await silent.playback(check.id, 'completed');
+  assert.equal((await silent.state()).conversationStatus, 'presence-check-played');
+  const operatorEvents = await silent.operatorEvents();
+  t.after(() => operatorEvents.close());
   silent.clock.tick(9999);
   assert.equal((await silent.state()).state, 'active');
   silent.clock.tick(1);
-  assert.equal((await silent.state()).outcome.label, 'No response · unresolved');
+  const ended = await operatorEvents.until(snapshot => snapshot.state === 'review');
+  assert.equal(ended.outcome.label, 'No response · unresolved');
+  assert.equal(ended.reason, 'no_response');
+  assert.equal(ended.intent, null);
+  assert.deepEqual(ended.details, []);
+  assert.deepEqual(ended.nextSteps, []);
+  assert.deepEqual(ended.transcript.map(fragment => fragment.eventId), ['demo-disclosure', check.id]);
+  assert.equal((await silent.operator('/reset', {})).status, 200);
+  assert.equal((await silent.operator()).status, 404);
 
   const urgent = await scenario(t);
   urgent.say('My neighbour is kicking my door down right now.');
@@ -1107,15 +1122,121 @@ test('SPF recovery hands off an unclear caller after one repetition and hears an
   const unclear = await scenario(t);
   unclear.say('I’m calling about…');
   assert.equal((await unclear.speech()).id, 'recovery-repeat-request');
+  assert.equal((await unclear.state()).conversationStatus, 'asking-repeat');
   await unclear.play('recovery-repeat-request');
+  assert.equal((await unclear.state()).conversationStatus, 'awaiting-repeat');
   unclear.say('[unintelligible]');
   assert.equal((await unclear.state()).handoff.priority, 'ordinary');
+  await unclear.play('handoff-notice');
+  unclear.clock.tick(20_000);
+  const missed = await unclear.state();
+  assert.equal(missed.reason, 'handoff_missed');
+  assert.equal(missed.outcome.status, 'unresolved');
+  assert.equal(missed.handoff.priority, 'ordinary');
+  assert.equal(missed.handoff.status, 'missed');
+  assert.equal(missed.handoff.fallback, null);
+  assert.equal(missed.transcript.filter(fragment => fragment.eventId === 'recovery-repeat-request').length, 1);
+  assert.equal(missed.transcript.some(fragment => fragment.eventId === 'handoff-emergency-fallback'), false);
 
   const joke = await scenario(t);
   joke.say('I was just kidding.');
   await joke.play('recovery-assistance-check');
   joke.say('No, I do not need help.');
   assert.equal((await joke.state()).outcome.label, 'No assistance requested');
+});
+
+test('SPF media interruption pauses silence and late captions return observed speech to triage', async t => {
+  const call = await scenario(t, { noCaptionMs: 1800 });
+  call.clock.tick(2_000);
+  await call.media('stalled');
+  call.clock.tick(20_000);
+  assert.equal((await call.state()).conversationStatus, 'media-interrupted');
+  assert.equal(await call.speech(), undefined);
+  await call.media('recovered');
+  assert.equal((await call.state()).conversationStatus, 'awaiting-caller');
+
+  await call.media('speech_started', 22_200);
+  call.clock.tick(600);
+  await call.media('speech_ended');
+  assert.equal((await call.state()).conversationStatus, 'awaiting-captions');
+  call.clock.tick(1_200);
+  call.say('I lost my umbrella on the MRT.');
+  const question = await call.speech();
+  assert.match(question.text, /reason to think someone stole/);
+  assert.equal((await call.state()).conversationStatus, null);
+  assert.equal((await call.state()).intent, 'MRT lost property');
+  call.clock.tick(30_000);
+  assert.equal((await call.state()).state, 'active');
+  assert.equal((await call.state()).handoff, null);
+});
+
+test('SPF drops an unplayed presence check when intelligible caller speech arrives', async t => {
+  const call = await scenario(t);
+  call.clock.tick(8_000);
+  assert.equal((await call.speech()).id, 'recovery-silence-check');
+  await call.media('speech_started');
+  call.clock.tick(500);
+  call.fragment('I left a backpack on the MRT.');
+  await call.media('speech_ended');
+  call.clock.tick(31);
+  const question = await call.speech();
+  assert.match(question.text, /reason to think someone stole/);
+  assert.equal((await call.state()).transcript.some(fragment => fragment.eventId === 'recovery-silence-check'), false);
+});
+
+test('SPF requires a fresh mic onset after completed repeat playback for a second unclear attempt', async t => {
+  const call = await scenario(t);
+  call.clock.tick(1_000);
+  await call.media('speech_started', 1_000);
+  call.clock.tick(400);
+  await call.media('speech_ended');
+  call.clock.tick(100);
+  const repeat = await call.speech();
+  assert.equal(repeat.id, 'recovery-repeat-request');
+  await call.playback(repeat.id, 'started');
+  call.clock.tick(1_200);
+  await call.playback(repeat.id, 'completed', 2_800);
+
+  // Browser VAD detects the onset after submitting playback completion, but
+  // its first recorded sample places this utterance during the repeat prompt.
+  await call.media('speech_started', 2_790);
+  call.clock.tick(600);
+  call.fragment('[unclear]', 'input', 2_790);
+  await call.media('speech_ended');
+  call.clock.tick(100);
+  assert.equal((await call.state()).handoff, null);
+  assert.equal(await call.speech(), undefined);
+
+  await call.media('speech_started', 3_600);
+  call.clock.tick(600);
+  await call.media('speech_ended');
+  call.clock.tick(100);
+  const snapshot = await call.state();
+  assert.equal(snapshot.handoff.priority, 'ordinary');
+  assert.equal(snapshot.conversationStatus, 'unclear-after-repeat');
+  assert.equal(snapshot.intent, null);
+  assert.deepEqual(snapshot.details, []);
+  assert.equal(snapshot.transcript.filter(fragment => fragment.eventId === repeat.id).length, 1);
+});
+
+test('SPF resumes intake on an intelligible repeat or starts an urgent transfer immediately on danger', async t => {
+  const understood = await scenario(t);
+  understood.say('I am calling about…');
+  await understood.play('recovery-repeat-request');
+  understood.say('I left a backpack on the MRT.');
+  const intake = await understood.state();
+  assert.equal(intake.intent, 'MRT lost property');
+  assert.equal(intake.conversationStatus, null);
+  assert.equal(intake.handoff, null);
+
+  const urgent = await scenario(t);
+  urgent.say('I am calling about…');
+  await urgent.playback('recovery-repeat-request', 'started');
+  urgent.fragment('My neighbour is kicking my door down right now.');
+  const state = await urgent.state();
+  assert.equal(state.handoff.priority, 'urgent');
+  assert.equal(state.urgency, 'urgent');
+  assert.equal((await urgent.speech()).id, 'handoff-notice');
 });
 
 test('SPF barge-in waits for provider evidence on the new side of the caller and correction', async t => {

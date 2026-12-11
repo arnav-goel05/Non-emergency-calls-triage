@@ -148,7 +148,7 @@ function label(value, fallback = 'Awaiting caller evidence') {
 
 function stateLabel(state, reason) {
   if (state === 'review') {
-    if (reason === 'no_response') return 'No response';
+    if (reason === 'no_response') return 'No response · unresolved';
     if (reason === 'provider_failed') return 'GPT-Live connection failed';
     if (reason === 'startup_timeout') return 'Call connection timed out';
     if (['sideband_lost', 'provider_closed', 'track_ended', 'media_stall', 'audio_unavailable'].includes(reason)) return 'Call disconnected';
@@ -156,6 +156,24 @@ function stateLabel(state, reason) {
   }
   return { ready: 'Ready to call', joining: 'Connecting…', active: 'Connected', reset: 'Session reset' }[state] ?? 'Waiting for session…';
 }
+
+const conversationLabels = {
+  'media-interrupted': 'Caller audio interrupted',
+  muted: 'Caller microphone muted',
+  'caller-speaking': 'Caller speaking',
+  'awaiting-captions': 'Caller spoke · awaiting captions',
+  'speech-without-captions': 'Caller spoke · captions unavailable',
+  'captions-unavailable': 'Caller captions unavailable',
+  'asking-repeat': 'Unclear speech · asking for a repeat',
+  'awaiting-repeat': 'Repeat request played · awaiting caller',
+  'repeat-unavailable': 'Repeat request did not finish',
+  'checking-presence': 'Checking whether the caller is there',
+  'presence-check-played': 'Presence check played · awaiting caller',
+  'presence-check-unavailable': 'Presence check did not finish',
+  'awaiting-caller': 'Opening played · awaiting caller',
+};
+
+const recoveryWaiting = new Set(['caller-speaking', 'awaiting-caller']);
 
 function renderStatus() {
   const active = callerVoice.active() || snapshot?.state === 'joining' || snapshot?.state === 'active';
@@ -200,15 +218,21 @@ function renderOverview(data) {
   const handoffFailed = ['missed', 'failed', 'disconnected'].includes(data.handoff?.status);
   const connectionProblem = data.state === 'review' && ['provider_failed', 'startup_timeout', 'sideband_lost', 'provider_closed', 'track_ended',
       'media_stall', 'audio_unavailable', 'no_response'].includes(data.reason);
+  const unclearAssistance = data.handoff?.priority === 'ordinary' && data.conversationStatus === 'unclear-after-repeat';
+  const conversationLabel = data.state === 'active' && (unclearAssistance && data.handoff.status === 'waiting'
+    ? 'Unclear speech · ordinary assistance requested' : !requested && conversationLabels[data.conversationStatus]);
   const callLabel = handoffFailed ? ({
-    missed: 'Operator did not answer', failed: 'Operator connection failed', disconnected: 'Handoff disconnected',
-  })[data.handoff.status] : stateLabel(data.state, data.reason);
+    missed: data.handoff.priority === 'urgent' ? 'Urgent operator did not answer' : 'Ordinary operator did not answer',
+    failed: 'Operator connection failed',
+    disconnected: 'Handoff disconnected',
+  })[data.handoff.status] : conversationLabel || stateLabel(data.state, data.reason);
+  const uncertain = conversationLabel && !recoveryWaiting.has(data.conversationStatus);
   const fields = [
     ['Human handoff', requested ? 'Operator requested' : 'No handoff requested',
       requested && (data.handoff.priority === 'urgent' ? 'red' : 'blue')],
     ['Urgency', urgency === 'uncertain' ? 'Uncertain' : urgency, urgencyTone || (active && 'amber')],
     ['Intent', label(data.intent, active ? 'Triaging…' : '—'), data.intent ? 'blue' : active && 'amber'],
-    ['Call status', callLabel, handoffFailed || connectionProblem ? 'amber' : active && 'blue'],
+    ['Call status', callLabel, handoffFailed || connectionProblem || uncertain ? 'amber' : active && 'blue'],
   ];
   element('overview').replaceChildren(...fields.map(([name, value, tone]) => {
     const card = document.createElement('div');

@@ -2,7 +2,7 @@ import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 const makeToken = (bytes) => randomBytes(bytes).toString('hex');
-const publicFieldNames = ['intent', 'urgency', 'details', 'nextSteps', 'outcome', 'handoff'];
+const publicFieldNames = ['intent', 'urgency', 'details', 'nextSteps', 'outcome', 'handoff', 'conversationStatus'];
 const browserMediaStates = new Set(['connected', 'disconnected', 'muted', 'unmuted', 'speech_started', 'speech_ended', 'stalled', 'recovered']);
 const primaryMediaStates = new Set(['connected', 'failed', 'disconnected', 'data_channel_closed', 'remote_track_ended']);
 const playbackStates = new Set(['started', 'completed', 'interrupted', 'stalled']);
@@ -71,7 +71,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     const speechIds = new Set();
     const playout = new Map();
     const queue = [];
-    const dashboard = { intent: null, urgency: null, details: [], nextSteps: [], outcome: null, handoff: null };
+    const dashboard = {
+      intent: null, urgency: null, details: [], nextSteps: [], outcome: null, handoff: null, conversationStatus: null,
+    };
     let state = 'ready';
     let reason = null;
     let startedAt = null;
@@ -278,9 +280,13 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       return true;
     }
 
-    function cancelSpeech(cause = 'superseded') {
-      queue.length = 0;
-      settleSpeech('interrupted', cause);
+    function cancelSpeech(cause = 'superseded', id) {
+      if (id === undefined) queue.length = 0;
+      else {
+        const index = queue.findIndex(item => item.id === id);
+        if (index >= 0) queue.splice(index, 1);
+      }
+      if (id === undefined || activeSpeech?.id === id) settleSpeech('interrupted', cause);
     }
 
     function cancelDelegations(cause) {

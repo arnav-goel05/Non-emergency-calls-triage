@@ -53,8 +53,8 @@ export const SPF_SCENARIOS = [
     id: 'unclear-call',
     title: 'Unclear speech',
     cues: [
-      ['After the opening', 'Say only a short hesitant “uh… um…” with no intelligible request. Keep audio connected and avoid any recognisable danger cue.'],
-      ['After the repeat request', 'Repeat a short, indistinct “uh… um…” without adding an intelligible request. Leave the microphone enabled so the app can observe that someone is trying to speak.'],
+      ['After the opening', 'With the microphone enabled, say a sustained, hesitant “uh… um…” without giving an intelligible request.'],
+      ['After the repeat request finishes', 'Wait for Atlas to finish speaking, then make a fresh, sustained “uh… um…” without adding an intelligible request.'],
     ],
     checkpoint: 'Listen for one repeat request and check that persistent difficulty leads to ordinary human assistance. Record what Atlas actually heard or did if the provider interprets the audio differently.',
   },

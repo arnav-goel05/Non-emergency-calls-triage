@@ -97,6 +97,11 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(fallbackRow.children[0].children[0].textContent, 'Emergency guidance');
   assert.equal(fallbackRow.children[1].children.at(-1), ' · Audio not recorded');
 
+  view.render({ transcript: fragments, reason: 'no_response' });
+  const ending = container.children.at(-1).children[0];
+  assert.equal(ending.textContent, 'No response · unresolved');
+  assert.equal(ending.dataset.tone, 'amber');
+
   view.reset();
   assert.equal(container.children.length, 0);
   assert.equal(container.hidden, true);

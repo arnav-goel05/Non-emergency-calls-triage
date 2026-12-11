@@ -49,7 +49,7 @@ export function createSpfRecovery({
   let lastFragment;
   let callerSpeech;
   let missingTranscript;
-  let mediaHealthy = false;
+  let mediaHealthy;
   let muted = false;
   let active = false;
   let timer;
@@ -61,6 +61,34 @@ export function createSpfRecovery({
   let silenceStopped = false;
   let lastAudibleEnd = -1;
   let lastAssessmentFragment;
+  let silencePromptFailed = false;
+  let repeatPromptFailed = false;
+  let transcriptExpired = false;
+  let publishedStatus = null;
+
+  function conversationStatus() {
+    if (mediaHealthy === false) return 'media-interrupted';
+    if (muted) return 'muted';
+    if (callerSpeech && !callerSpeech.captured) return 'caller-speaking';
+    if (pendingPrompt === 'repeat') return 'asking-repeat';
+    if (pendingPrompt === 'silence') return 'checking-presence';
+    if (repeatPromptFailed) return 'repeat-unavailable';
+    if (missingTranscript?.observedSpeech) return transcriptExpired ? 'speech-without-captions' : 'awaiting-captions';
+    if (missingTranscript) return 'captions-unavailable';
+    if (replyToRepeat) return 'awaiting-repeat';
+    if (waitPhase === 'check') return 'presence-check-played';
+    if (waitPhase === 'initial') return 'awaiting-caller';
+    if (silencePromptFailed) return 'presence-check-unavailable';
+    return null;
+  }
+
+  function projectStatus() {
+    if (!active || closed || handedOff()) return;
+    const status = conversationStatus();
+    if (status === publishedStatus) return;
+    publishedStatus = status;
+    call.update({ conversationStatus: status });
+  }
 
   function cancelWaiting(reason) {
     if (!timer) return;
@@ -73,6 +101,11 @@ export function createSpfRecovery({
     silenceStopped = true;
     waitPhase = undefined;
     cancelWaiting(reason === 'handoff' ? 'handoff' : 'resolved');
+    const presenceCheckId = SPF_RECOVERY_PROMPTS.silence;
+    if (pendingPrompt === 'silence' && !playing.has(presenceCheckId)) {
+      pendingPrompt = undefined;
+      call.cancelSpeech?.('caller_interrupted', presenceCheckId);
+    }
   }
 
   function handedOff() {
@@ -102,8 +135,11 @@ export function createSpfRecovery({
     call.diagnostic(`policy.recovery_prompt.${kind}`, { id, eventId: evidenceId });
     if (call.speak({ id, text: promptTexts[kind] }) === false) {
       pendingPrompt = undefined;
+      if (kind === 'silence') silencePromptFailed = true;
+      if (kind === 'repeat') repeatPromptFailed = true;
       call.diagnostic('policy.recovery_prompt_unavailable', { id });
     }
+    projectStatus();
   }
 
   function startWaiting() {
@@ -145,14 +181,18 @@ export function createSpfRecovery({
     if (kind) pendingPrompt = undefined;
     if (state === 'completed' && started) {
       lastAudibleEnd = event.offsetMs ?? lastAudibleEnd;
-      if (initial && !waitPhase) waitPhase = 'initial';
-      if (kind === 'silence') waitPhase = 'check';
+      if (!silenceStopped && initial && !waitPhase) waitPhase = 'initial';
+      if (!silenceStopped && kind === 'silence') waitPhase = 'check';
       const replyBoundary = {
-        afterMs: lastAudibleEnd, browserTimeMs: event.browserTimeMs, afterProviderOffset: lastFragment?.offsetMs ?? -1,
+        afterMs: lastAudibleEnd, browserTimeMs: event.browserTimeMs,
+        afterProviderOffset: lastFragment?.endMs ?? lastFragment?.offsetMs ?? -1,
         afterFragment: lastFragment?.eventId, afterActivity: missingTranscript,
       };
       if (kind === 'repeat') replyToRepeat = replyBoundary;
       if (kind === 'joke') replyToJoke = replyBoundary;
+    } else {
+      if (kind === 'silence') silencePromptFailed = true;
+      if (kind === 'repeat') repeatPromptFailed = true;
     }
     startWaiting();
   }
@@ -184,8 +224,10 @@ export function createSpfRecovery({
         callerSpeech.playbackIds.some(id => playing.has(id));
       if (!callerSpeech.captured && !briefPlaybackSpike) {
         missingTranscript = { ...callerSpeech, observedSpeech: true };
+        transcriptExpired = false;
         call.diagnostic('policy.caller_transcript_pending');
       }
+      if (callerSpeech.captured || !briefPlaybackSpike) stopSilence();
       callerSpeech = undefined;
     }
     if (state === 'transcript_gap' || state === 'transcript-gap') {
@@ -210,15 +252,28 @@ export function createSpfRecovery({
     if (event.speaker !== 'caller' || !event.eventId || !event.text?.trim() || callerFragments.has(event.eventId)) return;
     callerFragments.set(event.eventId, event);
     if (!lastFragment || (event.offsetMs ?? 0) >= (lastFragment.offsetMs ?? 0)) lastFragment = event;
-    if (callerSpeech && captionsActivity(event, callerSpeech)) callerSpeech.captured = true;
-    if (missingTranscript && captionsActivity(event, missingTranscript)) missingTranscript = undefined;
+    const ongoingReply = callerSpeech && captionsActivity(event, callerSpeech);
+    const lateCaption = missingTranscript && captionsActivity(event, missingTranscript);
+    if (ongoingReply) callerSpeech.captured = true;
+    if (lateCaption) {
+      missingTranscript = undefined;
+      transcriptExpired = false;
+    }
     // A caption for earlier speech does not change a wait that began after it.
-    if (!reachesActivity(event, { offsetMs: lastAudibleEnd })) return;
-    cancelWaiting('caption');
-    startWaiting();
+    if (ongoingReply || lateCaption || reachesActivity(event, { offsetMs: lastAudibleEnd })) stopSilence();
   }
 
-  function assess({ intent, evidenceIds = [], offsetMs, micOnsetMs, speechStartMs, speechActivity } = {}) {
+  function followsPrompt(reply, { onset, start, latestOffset, evidence, acousticOnly }) {
+    if (!reply) return false;
+    const browserTiming = reply.browserTimeMs !== undefined || onset !== undefined;
+    const followsPlayback = browserTiming ? onset > reply.browserTimeMs : (start ?? latestOffset ?? -1) >= reply.afterMs;
+    const providerBoundary = browserTiming || start !== undefined ? reply.afterProviderOffset : reply.afterMs;
+    return followsPlayback && (acousticOnly
+      ? missingTranscript !== reply.afterActivity
+      : evidence.every(item => item.eventId !== reply.afterFragment && item.offsetMs >= providerBoundary));
+  }
+
+  function checkAssessment({ intent, evidenceIds = [], offsetMs, micOnsetMs, speechStartMs, speechActivity } = {}) {
     if (!active || !mediaHealthy || muted || closed || handedOff() || callerSpeech || pendingPrompt || playing.size) return false;
     if (!['unclear_speech', 'apparent_joke', 'no_assistance'].includes(intent) || !Array.isArray(evidenceIds)) return false;
     const evidence = [...new Set(evidenceIds)].map(id => callerFragments.get(id));
@@ -232,16 +287,9 @@ export function createSpfRecovery({
     if (attempt === lastAssessmentFragment || (Number.isFinite(offsetMs) && latestOffset > offsetMs)) return false;
     const onset = acousticOnly ? missingTranscript.browserTimeMs : micOnsetMs;
     const start = acousticOnly ? missingTranscript.offsetMs : speechStartMs;
-    const providerBoundary = reply => reply.browserTimeMs !== undefined || start !== undefined
-      ? reply.afterProviderOffset : reply.afterMs;
-    const afterPrompt = reply => {
-      if (!reply) return false;
-      const browserTiming = reply.browserTimeMs !== undefined || onset !== undefined;
-      const followsPlayback = browserTiming ? onset > reply.browserTimeMs : (start ?? latestOffset ?? -1) >= reply.afterMs;
-      return followsPlayback && (acousticOnly
-        ? missingTranscript !== reply.afterActivity
-        : evidence.every(item => item.eventId !== reply.afterFragment && item.offsetMs >= providerBoundary(reply)));
-    };
+    const afterPrompt = reply => followsPrompt(reply, { onset, start, latestOffset, evidence, acousticOnly });
+
+    if (acousticOnly) transcriptExpired = true;
 
     if (intent === 'no_assistance') {
       if (!afterPrompt(replyToJoke) || missingTranscript) return false;
@@ -263,15 +311,38 @@ export function createSpfRecovery({
     if (afterPrompt(replyToRepeat)) {
       lastAssessmentFragment = attempt;
       stopSilence('handoff');
-      call.diagnostic('policy.recovery_handoff.unclear_speech', { eventId: latestId });
-      handoff?.request({ priority: 'ordinary', reason: 'Atlas could not understand the caller after asking them to repeat', evidenceIds });
-      return true;
+      const requested = handoff?.request({
+        priority: 'ordinary', reason: 'Atlas could not understand the caller after asking them to repeat', evidenceIds,
+      });
+      if (requested) {
+        call.diagnostic('policy.recovery_handoff.unclear_speech', { eventId: latestId });
+        call.update({ conversationStatus: 'unclear-after-repeat' });
+      }
+      return Boolean(requested);
     }
     if (requestedPrompts.has('repeat')) return false;
     lastAssessmentFragment = attempt;
     cancelWaiting('assessment');
     prompt('repeat', latestId);
     return true;
+  }
+
+  function assess(assessment) {
+    const result = checkAssessment(assessment);
+    projectStatus();
+    return result;
+  }
+
+  function resume({ evidenceIds, micOnsetMs, speechStartMs }) {
+    const evidence = evidenceIds.map(id => callerFragments.get(id));
+    if (followsPrompt(replyToRepeat, {
+      onset: micOnsetMs, start: speechStartMs, latestOffset: evidence.at(-1)?.offsetMs, evidence,
+    })) {
+      replyToRepeat = undefined;
+    }
+    repeatPromptFailed = false;
+    silencePromptFailed = false;
+    projectStatus();
   }
 
   function close() {
@@ -287,16 +358,20 @@ export function createSpfRecovery({
         active = event.state === 'active';
         if (event.state === 'review' || event.state === 'reset') close();
         else startWaiting();
-        return false;
-      case 'playback': onPlayback(event); return false;
-      case 'media': onMedia(event); return false;
-      case 'fragment': onFragment(event); return false;
+        break;
+      case 'playback': onPlayback(event); break;
+      case 'media': onMedia(event); break;
+      case 'fragment': onFragment(event); break;
       case 'assessment': return assess(event);
       case 'delegation':
         return !event.signal?.aborted && assess(event.input ?? {});
       default: return false;
     }
+    projectStatus();
+    return false;
   }
 
-  return { onEvent, assess, stopSilence, close, hasActivePlayback: () => playing.size > 0 };
+  return {
+    onEvent, assess, resume, stopSilence, close, hasActivePlayback: () => Boolean(pendingPrompt || playing.size),
+  };
 }
