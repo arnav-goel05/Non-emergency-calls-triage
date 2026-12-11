@@ -23,6 +23,8 @@ const unresolvedTopic = /\b(?:maybe|might|could be|heard about|example|training|
 const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|huh|mhm|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
+// GPT-Live can end a nonlexical caption before writing the closing bracket.
+const providerNoiseCue = /^\[[ \t]{0,8}(?:clear(?:s|ing)? (?:the )?throat|cough(?:s|ing)?|breath(?:ing)?|(?:background )?noise)[ \t]{0,8}\]?$/i;
 // Translate a span of concatenated provider text to exact, contiguous caller fragments.
 function excerpt(fragments) {
   let text = '';
@@ -231,8 +233,9 @@ export function createSpfPolicy(call, {
     const last = fragments.at(-1);
     if (!last) return;
     pending.clear();
-    const speechStart = firstExcerptActivity?.offsetMs;
-    const micOnsetMs = firstExcerptActivity?.browserTimeMs;
+    const speechActivity = firstExcerptActivity;
+    const speechStart = speechActivity?.offsetMs;
+    const micOnsetMs = speechActivity?.browserTimeMs;
     firstExcerptActivity = undefined;
     latestExcerptActivity = undefined;
     const stale = last.offsetMs < latestOffset;
@@ -275,7 +278,9 @@ export function createSpfPolicy(call, {
       if (!recovery.assess(assessment)) pendingRecoveryAssessment = assessment;
       return;
     }
-    if (unclearCue.test(text) || incompleteRequest.test(text)) {
+    const noise = providerNoiseCue.test(current.text.trim());
+    if (noise && (!speechActivity || !fragments.every(fragment => fragment.speechActivity === speechActivity))) return;
+    if (noise || unclearCue.test(text) || incompleteRequest.test(text)) {
       const assessment = { ...analysis, intent: 'unclear_speech' };
       if (recovery.assess(assessment)) return;
       if (recovery.hasActivePlayback()) {

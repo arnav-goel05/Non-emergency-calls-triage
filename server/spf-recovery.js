@@ -84,7 +84,12 @@ export function createSpfRecovery({
   }
 
   function projectStatus() {
-    if (!active || closed || handedOff()) return;
+    const ownsConversation = active && !closed && !handedOff();
+    // Reserve native playout through the caption wait and the exact repeat.
+    // Existing audible segments still settle through the browser tracker.
+    call.holdProviderSpeech?.(ownsConversation && Boolean(callerSpeech ||
+      missingTranscript?.observedSpeech && !transcriptExpired || pendingPrompt === 'repeat' || replyToRepeat));
+    if (!ownsConversation) return;
     const status = conversationStatus();
     if (status === publishedStatus) return;
     publishedStatus = status;
@@ -137,7 +142,9 @@ export function createSpfRecovery({
     requestedPrompts.add(kind);
     pendingPrompt = kind;
     call.diagnostic(`policy.recovery_prompt.${kind}`, { id, eventId: evidenceId });
-    if (call.speak({ id, text: promptTexts[kind], deferDuringCallerTurn: true, requiresHealthyInput: true }) === false) {
+    if (call.speak({
+      id, text: promptTexts[kind], deferDuringCallerTurn: true, requiresHealthyInput: true, preemptProvider: kind === 'repeat',
+    }) === false) {
       pendingPrompt = undefined;
       if (kind === 'silence') silencePromptFailed = true;
       if (kind === 'repeat') repeatPromptFailed = true;
