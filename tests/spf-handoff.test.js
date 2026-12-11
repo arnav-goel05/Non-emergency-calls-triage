@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfHandoff, SPF_EMERGENCY_SOURCE } from '../server/spf-handoff.js';
+import { createSpfHandoffPeer } from '../public/spf-handoff.js';
 
 function fixture({ closeProvider } = {}) {
   const transcript = [];
@@ -18,6 +19,7 @@ function fixture({ closeProvider } = {}) {
       log.push({ event: 'close_provider', reason });
       return closeProvider?.();
     },
+    cutoffReplay: () => log.push({ event: 'cutoff_replay' }),
     end: reason => log.push({ event: 'end', reason }),
     diagnostic: (event, payload) => log.push({ event, ...payload }),
     broadcast: (event, role, payload) => log.push({ event, role, payload }),
@@ -135,7 +137,7 @@ test('a completed safety check still escalates when plausible danger remains and
   assert.equal(intake.updates.handoff.priority, 'urgent');
 });
 
-test('takeover requires authenticated claims, both browsers, notice completion and provider closure', async () => {
+test('takeover waits for both transports, the notice, provider closure, caller cutoff and both microphones', async () => {
   let finishProviderClose;
   const intake = fixture({ closeProvider: () => new Promise(resolve => { finishProviderClose = resolve; }) });
   intake.fragment('Can I speak to an operator?', 100);
@@ -155,11 +157,36 @@ test('takeover requires authenticated claims, both browsers, notice completion a
   intake.playback('handoff-notice');
   await Promise.resolve();
   assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.throws(() => intake.request('media', 'caller', { state: 'caller_cutoff' }), { status: 409 });
   finishProviderClose();
   await Promise.resolve();
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.equal(intake.updates.handoff.cutoffPending, true);
+  assert.throws(() => intake.request('media', 'operator', { state: 'caller_cutoff' }), { status: 403 });
+  for (const role of ['operator', 'caller']) {
+    assert.throws(() => intake.request('media', role, { state: 'tracks_active' }), { status: 409 });
+    assert.throws(() => intake.request('media', role, { state: 'playback_unmuted' }), { status: 409 });
+  }
+  assert.equal(intake.log.some(entry => entry.event === 'cutoff_replay'), false);
+  intake.request('media', 'caller', { state: 'caller_cutoff' });
+  intake.request('media', 'caller', { state: 'caller_cutoff' });
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.equal(intake.updates.handoff.cutoffPending, undefined);
+  assert.equal(intake.updates.handoff.activationPending, true);
+  intake.request('media', 'operator', { state: 'tracks_active' });
+  intake.request('media', 'operator', { state: 'tracks_active' });
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  assert.equal(intake.log.filter(entry => entry.event === 'cutoff_replay').length, 1);
+  intake.request('media', 'caller', { state: 'tracks_active' });
   assert.equal(intake.updates.handoff.status, 'connected');
-  assert.deepEqual(intake.log.filter(entry => ['cancel', 'handoff.audio_connected', 'close_provider'].includes(entry.event)).slice(-3).map(entry => entry.event), [
-    'cancel', 'handoff.audio_connected', 'close_provider',
+  assert.equal(intake.updates.handoff.activationPending, undefined);
+  assert.deepEqual(intake.log.filter(entry => [
+    'handoff.transport_ready', 'close_provider', 'cutoff_replay', 'handoff.caller_cutoff_confirmed',
+    'handoff.browser_tracks_active', 'handoff.audio_connected',
+  ].includes(entry.event)).map(entry => entry.event), [
+    'handoff.transport_ready', 'close_provider', 'cutoff_replay', 'handoff.caller_cutoff_confirmed',
+    'handoff.browser_tracks_active', 'handoff.browser_tracks_active', 'handoff.audio_connected',
   ]);
   assert.equal(intake.log.filter(entry => entry.event === 'handoff.browser_audio_ready').length, 2);
   assert.throws(() => intake.request('answer', 'operator'), { status: 409 });
@@ -224,4 +251,242 @@ test('late provider closure after a timed-out connection cannot publish a second
   await Promise.resolve();
   assert.equal(intake.updates.handoff.status, 'failed');
   assert.equal(intake.log.filter(entry => entry.event === 'close_provider').length, 1);
+});
+
+test('missing caller cutoff times out without sealing replay or showing a completed handoff', () => {
+  const intake = fixture();
+  intake.fragment('He is threatening to kill me.', 100);
+  intake.request('answer', 'operator');
+  signalBoth(intake);
+  intake.playback('handoff-notice');
+  for (const role of ['operator', 'caller']) intake.request('media', role, { state: 'connected' });
+  assert.equal(intake.updates.handoff.cutoffPending, true);
+  intake.tick(150);
+  assert.equal(intake.updates.handoff.status, 'failed');
+  assert.equal(intake.updates.handoff.cutoffPending, undefined);
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  assert.ok(intake.updates.handoff.fallback);
+  assert.throws(() => intake.request('media', 'caller', { state: 'caller_cutoff' }), { status: 409 });
+  assert.equal(intake.log.some(entry => entry.event === 'cutoff_replay'), false);
+});
+
+test('a failed microphone activation never records a completed transfer after the caller cutoff', () => {
+  const intake = fixture();
+  intake.fragment('He is threatening to kill me.', 100);
+  intake.request('answer', 'operator');
+  signalBoth(intake);
+  intake.playback('handoff-notice');
+  for (const role of ['operator', 'caller']) intake.request('media', role, { state: 'connected' });
+  intake.request('media', 'caller', { state: 'caller_cutoff' });
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  intake.request('media', 'operator', { state: 'tracks_active' });
+  intake.request('media', 'caller', { state: 'failed' });
+  assert.equal(intake.updates.handoff.status, 'failed');
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  assert.ok(intake.updates.handoff.fallback);
+  assert.equal(intake.log.some(entry => entry.event === 'handoff.audio_connected'), false);
+});
+
+test('one microphone acknowledgement cannot clear the connection timeout', () => {
+  const intake = fixture();
+  intake.fragment('He is threatening to kill me.', 100);
+  intake.request('answer', 'operator');
+  signalBoth(intake);
+  intake.playback('handoff-notice');
+  for (const role of ['operator', 'caller']) intake.request('media', role, { state: 'connected' });
+  intake.request('media', 'caller', { state: 'caller_cutoff' });
+  intake.request('media', 'operator', { state: 'tracks_active' });
+  intake.tick(150);
+  assert.equal(intake.updates.handoff.status, 'failed');
+  assert.equal(intake.updates.handoff.activationPending, undefined);
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  assert.throws(() => intake.request('media', 'caller', { state: 'tracks_active' }), { status: 409 });
+  assert.equal(intake.log.filter(entry => entry.event === 'cutoff_replay').length, 1);
+});
+
+class FixtureTrack extends EventTarget {
+  kind = 'audio';
+  muted = false;
+  enabled = true;
+  readyState = 'live';
+
+  clone() {
+    return new FixtureTrack();
+  }
+
+  stop() {
+    this.readyState = 'ended';
+  }
+}
+
+class FixtureStream {
+  constructor(tracks = []) {
+    this.tracks = tracks;
+  }
+
+  addTrack(track) { this.tracks.push(track); }
+  getTracks() { return this.tracks; }
+  getAudioTracks() { return this.tracks; }
+}
+
+async function browserFixture(t) {
+  const intake = fixture();
+  const callerMic = new FixtureStream([new FixtureTrack()]);
+  const operatorMic = new FixtureStream([new FixtureTrack()]);
+  const replaceGate = {};
+  const media = {};
+  const signals = {};
+  const peers = {};
+  const fixtures = [];
+  const events = [];
+
+  class FixturePeer extends EventTarget {
+    iceGatheringState = 'complete';
+    connectionState = 'new';
+
+    constructor() {
+      super();
+      fixtures.push(this);
+    }
+
+    async createOffer() { return { type: 'offer', sdp: 'v=0' }; }
+    async createAnswer() { return { type: 'answer', sdp: 'v=0' }; }
+    async setLocalDescription(description) { this.localDescription = description; }
+    async setRemoteDescription(description) { this.remoteDescription = description; }
+    close() { this.connectionState = 'closed'; }
+
+    addTrack(silence) {
+      assert.equal(silence.enabled, false);
+      const role = fixtures[0] === this ? 'operator' : 'caller';
+      return {
+        replaceTrack: async track => {
+          events.push(role + ':replace');
+          assert.equal(track, (role === 'operator' ? operatorMic : callerMic).getAudioTracks()[0]);
+          await replaceGate[role]?.promise;
+        },
+      };
+    }
+
+    receive() {
+      this.connectionState = 'connected';
+      this.dispatchEvent(Object.assign(new Event('track'), { track: new FixtureTrack() }));
+    }
+  }
+
+  for (const [name, value] of Object.entries({
+    RTCPeerConnection: FixturePeer,
+    MediaStream: FixtureStream,
+    navigator: { mediaDevices: { getUserMedia: async () => operatorMic } },
+  })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+
+  function deliver(role) {
+    peers[role].update({ ...intake.updates.handoff });
+  }
+
+  const roles = ['operator', 'caller'];
+  const nextTask = () => new Promise(resolve => setImmediate(resolve));
+  intake.fragment('He is threatening to kill me.', 100);
+  for (const role of roles) {
+    const other = role === 'operator' ? 'caller' : 'operator';
+    media[role] = { muted: true, async play() {}, pause() {} };
+    peers[role] = createSpfHandoffPeer({
+      role,
+      async request(route, body) {
+        if (route === 'handoff/media') events.push(role + ':' + body.state);
+        const result = intake.policy.onRequest({ route, role, method: 'POST', body });
+        if (route === 'handoff/answer') deliver('caller');
+        if (route === 'handoff/signal') signals[other](body);
+        return result;
+      },
+      subscribe(_event, listener) { signals[role] = listener; },
+      microphone: () => callerMic,
+      audio: media[role],
+      onCutoff() { events.push('caller:frozen'); },
+    });
+    deliver(role);
+    t.after(() => peers[role].close());
+  }
+
+  await peers.operator.answer();
+  await nextTask();
+  for (const rtc of fixtures) rtc.receive();
+  await nextTask();
+  intake.playback('handoff-notice');
+  await nextTask();
+  assert.equal(intake.updates.handoff.cutoffPending, true);
+
+  return { intake, deliver, media, replaceGate, events, nextTask };
+}
+
+test('Operator-first updates preserve the caller cutoff and hold both receivers muted through activation', async t => {
+  const { intake, deliver, media, replaceGate, events, nextTask } = await browserFixture(t);
+
+  deliver('operator');
+  assert.deepEqual(events, ['operator:connected', 'caller:connected']);
+  assert.ok(media.operator.muted && media.caller.muted);
+
+  deliver('caller');
+  await nextTask();
+  assert.deepEqual(events.slice(-2), ['caller:frozen', 'caller:caller_cutoff']);
+  assert.equal(intake.updates.handoff.activationPending, true);
+  assert.equal(intake.log.filter(entry => entry.event === 'cutoff_replay').length, 1);
+
+  deliver('operator');
+  await nextTask();
+  assert.deepEqual(events.slice(-2), ['operator:replace', 'operator:tracks_active']);
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.ok(media.operator.muted && media.caller.muted);
+
+  replaceGate.caller = Promise.withResolvers();
+  deliver('caller');
+  await nextTask();
+  assert.equal(events.at(-1), 'caller:replace');
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.ok(media.operator.muted && media.caller.muted);
+
+  replaceGate.caller.resolve();
+  await nextTask();
+  assert.equal(events.at(-1), 'caller:tracks_active');
+  assert.equal(intake.updates.handoff.status, 'connected');
+  assert.ok(media.operator.muted && media.caller.muted);
+
+  deliver('operator');
+  assert.equal(media.operator.muted, false);
+  assert.equal(media.caller.muted, true);
+  deliver('caller');
+  assert.equal(media.caller.muted, false);
+  assert.deepEqual(events.slice(-2), ['operator:playback_unmuted', 'caller:playback_unmuted']);
+});
+
+test('replaceTrack rejection reports a failure while both receivers remain muted', async t => {
+  const { intake, deliver, media, replaceGate, events, nextTask } = await browserFixture(t);
+  deliver('caller');
+  await nextTask();
+
+  replaceGate.operator = Promise.withResolvers();
+  deliver('operator');
+  deliver('caller');
+  await nextTask();
+  assert.equal(events.at(-1), 'caller:tracks_active');
+  assert.equal(intake.updates.handoff.status, 'connecting');
+
+  replaceGate.operator.reject(new Error('Fixture rejected microphone replacement.'));
+  await nextTask();
+  assert.equal(events.at(-1), 'operator:failed');
+  assert.equal(intake.updates.handoff.status, 'failed');
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  assert.equal(intake.log.some(entry => entry.event === 'handoff.audio_connected'), false);
+  deliver('caller');
+  deliver('operator');
+  assert.ok(media.operator.muted && media.caller.muted);
+  assert.equal(events.includes('operator:tracks_active'), false);
+  assert.equal(events.some(event => event.endsWith(':playback_unmuted')), false);
 });

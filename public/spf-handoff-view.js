@@ -131,12 +131,7 @@ export function installSpfHandoffView({
         peer = createSpfHandoffPeer({
           role, request, subscribe, audio,
           microphone: () => callerVoice?.microphone(),
-          onTakeover: () => {
-            if (callerMode) {
-              callerVoice?.finishReplay();
-              callerVoice?.closeProvider();
-            }
-          },
+          onCutoff: confirmation => callerVoice?.finishReplay(confirmation),
           onDiagnostic: detail => document.dispatchEvent(new CustomEvent('spf-handoff-media', { detail })),
           onState: state => {
             handoff = state;
