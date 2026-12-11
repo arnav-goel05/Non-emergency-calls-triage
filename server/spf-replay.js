@@ -95,10 +95,10 @@ function nearbyEnd(bursts, time, latest) {
   return Math.min(250, before <= latest ? time - before : Infinity, after <= latest ? after - time : Infinity);
 }
 
-function alignFragment(fragment, receipt, bursts, previous, caller) {
+function alignCallerFragment(fragment, receipt, bursts, previous) {
   const duration = fragment.endMs > fragment.offsetMs ? fragment.endMs - fragment.offsetMs : undefined;
-  const earliest = receipt - (caller ? 1500 + (duration ?? 0) : 900);
-  const latest = receipt + (caller ? 150 : 650);
+  const earliest = receipt - 1500 - (duration ?? 0);
+  const latest = receipt + 150;
   const carriedStart = previous && previous.start + fragment.offsetMs - previous.offset;
   const minimumStart = previous ? previous.start + 1 : 0;
   const candidates = [];
@@ -108,18 +108,13 @@ function alignFragment(fragment, receipt, bursts, previous, caller) {
     function candidate(start, continued) {
       if (start < minimumStart || start > latest) return;
       const end = duration === undefined ? burst.end : start + duration;
-      if (caller && duration !== undefined && end > latest) return;
-      const boundaryFit = duration === undefined ? 0 : caller
-        ? nearbyEnd(bursts, end, latest)
-        : Math.min(250, Math.abs(end - burst.end));
-      const receiptDistance = caller
-        ? Math.abs(receipt - end)
-        : Math.max(burst.start - receipt, receipt - burst.end, 0);
+      if (duration !== undefined && end > latest) return;
+      const boundaryFit = duration === undefined ? 0 : nearbyEnd(bursts, end, latest);
+      const receiptDistance = Math.abs(receipt - end);
       // Receipt times are a search constraint. The duration and decoded
       // boundaries distinguish nearby sounds even when captions arrive late.
       const score = boundaryFit + receiptDistance / 4 - (continued ? 120 : 0);
-      candidates.push({ start, end: caller && duration !== undefined ? end : Math.min(end, burst.end),
-        score, offset: fragment.offsetMs, eventId: fragment.eventId });
+      candidates.push({ start, end, score, offset: fragment.offsetMs, eventId: fragment.eventId });
     }
     const carriesIntoBurst = carriedStart >= burst.start && carriedStart < burst.end;
     candidate(burst.start, carriesIntoBurst && carriedStart === burst.start);
@@ -131,18 +126,181 @@ function alignFragment(fragment, receipt, bursts, previous, caller) {
   return best && (!next || next.score - best.score >= 40 || Math.abs(best.start - next.start) <= 50) ? best : undefined;
 }
 
-function sourceIntervals(fragments, marks, data, spans, activity, caller = false) {
-  const bursts = speechBursts(spans, 280);
+function captionOrder(a, b) {
+  return a.offsetMs - b.offsetMs || a.sequence - b.sequence;
+}
+
+function captionReceipt(fragment, marks, data) {
+  return marks.get(fragment.eventId) ?? data.offerOffsetMs + fragment.receiptMs;
+}
+
+function callerIntervals(fragments, marks, data) {
+  const bursts = speechBursts(data.caller, 280);
   const aligned = [];
-  for (const fragment of fragments.sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence)) {
-    const receipt = marks.get(fragment.eventId) ?? data.offerOffsetMs + fragment.receiptMs;
-    const match = alignFragment(fragment, receipt, bursts, aligned.at(-1), caller);
+  for (const fragment of fragments.sort(captionOrder)) {
+    const match = alignCallerFragment(fragment, captionReceipt(fragment, marks, data), bursts, aligned.at(-1));
     if (match) aligned.push(match);
   }
-  // Use the raw, decoded provider signal to establish timing, including
-  // muted portions. Only the heard track can contribute playable intervals.
   return aligned.flatMap(({ start, end, eventId }, index) =>
-    overlap(activity, start, Math.min(end, aligned[index + 1]?.start ?? Infinity), eventId));
+    overlap(data.caller, start, Math.min(end, aligned[index + 1]?.start ?? Infinity), eventId));
+}
+
+const assistantReceiptLag = 900;
+const assistantReceiptLead = 650;
+const alignmentMargin = 40;
+const onsetTolerance = 50;
+// Bound alignment work for sessions with densely overlapping caption windows.
+const maxPlacementWork = 120_000;
+const maxAlignmentCells = 500_000;
+const burstStart = burst => burst.start;
+
+function assistantRange(bursts, burst, caption, start) {
+  const { duration, receipt } = caption;
+  if (start > receipt + assistantReceiptLead) return;
+  const expectedEnd = duration === undefined ? burst.end : start + duration;
+  const boundary = bursts[firstEndingAfter(bursts, expectedEnd - 1, burstStart) - 1].end;
+  const end = Math.min(expectedEnd, boundary);
+  if (end <= receipt - assistantReceiptLag) return;
+  const boundaryPenalty = Math.min(250, Math.abs(expectedEnd - boundary));
+  const receiptPenalty = Math.max(start - receipt, receipt - end, 0) / 4;
+  // Matching a plausible fragment is stronger evidence than receipt proximity
+  // alone. A delay or truncated burst can make even a correct match imperfect.
+  return { start, end, score: 460 - boundaryPenalty - receiptPenalty };
+}
+
+function assistantPlacements(captions, bursts) {
+  const rows = captions.map(() => []);
+  let work = 0;
+  for (const [row, caption] of captions.entries()) {
+    const earliest = caption.receipt - assistantReceiptLag - (caption.duration ?? 0);
+    for (let index = firstEndingAfter(bursts, earliest, burstEnd); index < bursts.length; index++) {
+      const burst = bursts[index];
+      if (burst.start > caption.receipt + assistantReceiptLead) break;
+      if (++work > maxPlacementWork) return;
+      const range = assistantRange(bursts, burst, caption, burst.start);
+      if (!range) continue;
+      const ranges = [range];
+      let score = range.score;
+      rows[row].push({ ranges: [...ranges], start: burst.start, end: range.end, nextRow: row + 1, score });
+
+      // Interior starts need an onset anchor in the same decoded burst. Offer
+      // these fragments as a single placement so the anchor cannot be skipped.
+      for (let nextRow = row + 1; nextRow < captions.length; nextRow++) {
+        const next = captions[nextRow];
+        const previous = captions[nextRow - 1];
+        const start = burst.start + next.offset - caption.offset;
+        if (start >= burst.end || start <= ranges.at(-1).start ||
+            previous.duration === undefined || next.offset < previous.offset + previous.duration - onsetTolerance) break;
+        const continued = assistantRange(bursts, burst, next, start);
+        if (!continued) break;
+        work += ranges.length + 1;
+        if (work > maxPlacementWork) return;
+        const preceding = ranges.at(-1);
+        ranges[ranges.length - 1] = { ...preceding, end: Math.min(preceding.end, start) };
+        ranges.push(continued);
+        score += continued.score;
+        rows[row].push({ ranges: [...ranges], start: burst.start, end: continued.end, nextRow: nextRow + 1, score });
+      }
+    }
+  }
+  return rows;
+}
+
+function confidentlyPlaced(rows, startRow, endRow, matches) {
+  const boundaries = new Set();
+  for (let row = startRow; row < endRow; row++) {
+    for (const placement of rows[row]) {
+      boundaries.add(placement.start);
+      boundaries.add(placement.end);
+    }
+  }
+  const columns = new Map([...boundaries].sort((a, b) => a - b).map((time, column) => [time, column]));
+  const height = endRow - startRow + 1;
+  const width = columns.size;
+  if (!width || height * width > maxAlignmentCells) return;
+  const table = () => Array.from({ length: height }, () => new Float64Array(width));
+  const before = table();
+  const after = table();
+
+  // The prefix and suffix tables score monotone, non-overlapping paths with
+  // optional gaps in both the audio and the transcript.
+  for (let i = 0; i < height - 1; i++) {
+    for (let column = 0; column < width; column++) {
+      before[i][column] = Math.max(before[i][column], before[i][column - 1] ?? 0, before[i - 1]?.[column] ?? 0);
+    }
+    for (const { start, end, nextRow, score } of rows[startRow + i]) {
+      const target = before[nextRow - startRow];
+      const column = columns.get(end);
+      target[column] = Math.max(target[column], before[i][columns.get(start)] + score);
+    }
+  }
+
+  for (let i = height - 2; i >= 0; i--) {
+    for (const { start, end, nextRow, score } of rows[startRow + i]) {
+      const column = columns.get(start);
+      after[i][column] = Math.max(after[i][column], score + after[nextRow - startRow][columns.get(end)]);
+    }
+    for (let column = width - 1; column >= 0; column--) {
+      after[i][column] = Math.max(after[i][column], after[i][column + 1] ?? 0, after[i + 1][column]);
+    }
+  }
+
+  const competitive = after[0][0] - alignmentMargin;
+  const support = Array.from({ length: height - 1 }, () => ({ earliest: Infinity, start: -Infinity, end: Infinity }));
+  for (let i = 0; i < height - 1; i++) {
+    for (const { start, end, nextRow, score, ranges } of rows[startRow + i]) {
+      if (before[i][columns.get(start)] + score + after[nextRow - startRow][columns.get(end)] < competitive) continue;
+      for (const [offset, range] of ranges.entries()) {
+        const common = support[i + offset];
+        common.earliest = Math.min(common.earliest, range.start);
+        common.start = Math.max(common.start, range.start);
+        common.end = Math.min(common.end, range.end);
+      }
+    }
+  }
+  for (const [i, { earliest, start, end }] of support.entries()) {
+    // If a competitive path can skip this caption or place it at a distinct
+    // onset, there is insufficient evidence to attach it to the recording.
+    if (earliest === Infinity || start - earliest > onsetTolerance || end <= start) continue;
+    if (!before[i].some((score, column) => score + after[i + 1][column] >= competitive)) {
+      matches[startRow + i] = { start, end };
+    }
+  }
+}
+
+function assistantIntervals(fragments, marks, data) {
+  if (!data.provider.length) return [];
+  const captions = fragments.sort(captionOrder).map(fragment => ({
+    eventId: fragment.eventId,
+    offset: fragment.offsetMs,
+    duration: fragment.endMs > fragment.offsetMs ? fragment.endMs - fragment.offsetMs : undefined,
+    receipt: captionReceipt(fragment, marks, data),
+  }));
+  // Raw decoded audio includes muted output, which still occupies its place
+  // in the alignment. Only the heard track contributes playable samples.
+  const rows = assistantPlacements(captions, speechBursts(data.rawProvider, 280));
+  if (!rows) return [];
+  const suffixStarts = Array(rows.length + 1).fill(Infinity);
+  for (let row = rows.length - 1; row >= 0; row--) {
+    suffixStarts[row] = rows[row].reduce((start, placement) => Math.min(start, placement.start), suffixStarts[row + 1]);
+  }
+  // Independent windows can be solved separately. This keeps the matrix
+  // local even when the call has many unrelated turns.
+  const matches = [];
+  let startRow = 0;
+  let lastEnd = -Infinity;
+  let nextRow = 0;
+  for (const [row, placements] of rows.entries()) {
+    for (const placement of placements) {
+      lastEnd = Math.max(lastEnd, placement.end);
+      nextRow = Math.max(nextRow, placement.nextRow);
+    }
+    if (row + 1 < nextRow || lastEnd > suffixStarts[row + 1]) continue;
+    confidentlyPlaced(rows, startRow, row + 1, matches);
+    startRow = row + 1;
+    lastEnd = -Infinity;
+  }
+  return matches.flatMap(({ start, end }, row) => overlap(data.provider, start, end, captions[row].eventId));
 }
 
 export function createSpfReplay(body, fragments) {
@@ -150,10 +308,8 @@ export function createSpfReplay(body, fragments) {
   const marks = new Map(data.captions);
   const local = new Map(data.local.map(([id, start, end]) => [id, [start, end]]));
   const intervals = [
-    ...sourceIntervals(fragments.filter(fragment => fragment.streamId === 'caller:provider'), marks, data,
-      data.caller, data.caller, true),
-    ...sourceIntervals(fragments.filter(fragment => fragment.streamId === 'assistant:provider'), marks, data,
-      data.rawProvider, data.provider),
+    ...callerIntervals(fragments.filter(fragment => fragment.streamId === 'caller:provider'), marks, data),
+    ...assistantIntervals(fragments.filter(fragment => fragment.streamId === 'assistant:provider'), marks, data),
     ...fragments.filter(fragment => fragment.streamId === 'assistant:application').flatMap(fragment => {
       const range = local.get(fragment.eventId);
       return range ? overlap(data.application, ...range, fragment.eventId) : [];
