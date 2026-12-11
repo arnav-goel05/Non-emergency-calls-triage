@@ -128,7 +128,7 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
     // Recover only the complete report, leaving the surrounding credential
     // disclosure and unrelated mentions outside its evidence scope.
     const report = postCredentialContactReport.exec(tail);
-    if (report) safeClauses.push({ text: report[0], start: start + after, sharedSubject: false });
+    if (report) safeClauses.push({ text: report[0], start: start + after, sharedSubject: false, postCredentialContact: true });
   }
   return safeClauses;
 }
@@ -165,7 +165,8 @@ function boundTransferClause(clause) {
 }
 
 const transferClauses = (text, raw = text) => scamClauses(text).flatMap(({ text: clause, start }) =>
-  credentialFreeClauses(clause, raw.slice(start, start + clause.length), start).flatMap(boundTransferClause));
+  credentialFreeClauses(clause, raw.slice(start, start + clause.length), start)
+    .flatMap(excerpt => excerpt.postCredentialContact ? [excerpt] : boundTransferClause(excerpt)));
 const transferText = ({ text, sharedSubject }) => normalise(sharedSubject ? `I ${text}` : text);
 
 const sentAmount = new RegExp(`\\bi (?:have |had |just |already )*sent (?:them |the scammer )?(?:${amountNumber}) (?:(?:singapore|us|american|australian) )?dollars?\\b`);
@@ -184,12 +185,38 @@ const amountCue = /(?:\b(?:sgd|usd|aud)\s*|(?:s|us|a)?\$\s*)\d(?:[\d,.]*\d)?|\b(
 const methodCue = /\b(?:(?:by|using|via|through|with|in)(?: (?:my|a|the))? (paynow|paylah!?|bank transfer|credit card|debit card|paypal|wise|wire transfer|cash)\b|paynowed\b)/gi;
 const currencyCue = /\b(?:sgd|singapore dollars?|usd|(?:us|american) dollars?|aud|australian dollars?)\b|(?:us|s|a)\$(?=\s*\d)/gi;
 const contactCue = /\b(whatsapp|telegram|sms|text message|email|phone call|instagram|facebook|messenger|wechat)\b/gi;
-const identityCue = /\b(?:(?:claimed|pretended|said) to be|(?:claimed|said) (?:they|he|she) (?:was|were)) (?:from )?(my bank|the bank|a bank|bank staff|bank officer|dbs|posb|ocbc|uob|the police|police|spf|singapore police force|the government|a government official|a delivery company|singpost|a friend|a family member)\b/gi;
+const identityName = String.raw`(?:my bank|the bank|a bank|bank staff|bank officer|dbs|posb|ocbc|uob|the police|police|spf|singapore police force|the government|a government official|a delivery company|singpost|a friend|a family member)\b`;
+const identityCue = new RegExp(
+  String.raw`\b(?:(?:claimed|pretended|said) to be|(?:claimed|said) (?:they|he|she) (?:was|were)) (?:from )?(${identityName})`, 'gi',
+);
 const directContact = String.raw`(?:contacted|messaged|called|reached) (?:me|us)\b(?: (?:on|via|by|through) ${contactCue.source})?`;
+const contactHedge = String.raw`(?:(?:i(?: am|'m)|we(?: are|'re)) (?:not sure|unsure)|(?:i|we) (?:don't know|do not know|can't remember|cannot remember)|not sure|unsure|maybe|possibly)\b`;
 const postCredentialContactReport = new RegExp(
   String.raw`^(?:someone|they|he|she|the (?:scammer|person))\s+(?:on ${contactCue.source}\s+)?` +
-    String.raw`(?:${identityCue.source}|${directContact})(?=\s*$|,?\s+(?:and|then|so|but)\s+)`, 'i',
+    String.raw`(?:${identityCue.source}|${directContact})(?=\s*$|,?\s+(?:(?:and|then|so|but|however,?)\s+|${contactHedge}))`, 'i',
 );
+const adjacentContactHedge = new RegExp(
+  String.raw`^(?:[,.;][ \t]*|[ \t]+)(?:(?:and|but|however),?[ \t]+)?${contactHedge}([^,.;!?…\n]*)`, 'i',
+);
+const channelHedgeTopic = new RegExp(
+  String.raw`^(?:(?:on|via|by|through) )?(?:${contactCue.source}|(?:the |which )?(?:contact (?:channel|method)|platform|app)\b)`, 'i',
+);
+const identityHedgeTopic = new RegExp(
+  String.raw`^(?:from )?(?:${identityName}|(?:the |their )?(?:claimed )?identity\b|(?:who|which bank)\b)`, 'i',
+);
+
+function hedgesPostCredentialContact(clause, utterance, field) {
+  const hedge = adjacentContactHedge.exec(utterance.slice(clause.start + clause.text.length));
+  if (!hedge) return false;
+  // A bare hedge qualifies the report. A named topic can qualify one field
+  // without widening the evidence span or weakening an independent fact.
+  const topic = normalise(hedge[1]).split(/\s+(?:and|but|however|then)\s+/, 1)[0]
+    .replace(/^(?:if|whether|about|that) /, '');
+  if (!topic || /^(?:it|this|that)(?: (?:was|is) (?:right|correct|true))?$/.test(topic)) return true;
+  const subject = topic.replace(/^(?:it|this|that|they|he|she) (?:was|were|is) /, '');
+  return (field === SCAM_FIELDS.contactChannel ? channelHedgeTopic : identityHedgeTopic).test(subject);
+}
+
 const recordsCue = /\b(?:i (?:still )?have|i (?:kept|saved|took)|i(?:'ve| have) (?:saved|kept|got)) (?:the |a |my |some )?(?:transaction |payment |chat |bank )?(screenshot(?:s)?|messages|records|receipt(?:s)?|chat log(?:s)?)\b/gi;
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const exposureConflict = /\bor\b|\b(?:unsure|not sure|don['’]t know|cannot remember)\b/i;
@@ -393,8 +420,10 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
         [SCAM_FIELDS.records]: recordsCue,
       };
       const transferScoped = field === SCAM_FIELDS.transferMethod || field === SCAM_FIELDS.transferCurrency;
-      const clause = (transferScoped || hasCredential ? suppliedTransferClauses : clauses)
-        .findLast(clause => [...clause.matchAll(patterns[field])].some(match => normalise(match[1] ?? match[0]) === candidate));
+      const matches = clause => [...clause.matchAll(patterns[field])].some(match => normalise(match[1] ?? match[0]) === candidate);
+      const requiresScope = transferScoped || hasCredential;
+      const scope = requiresScope ? suppliedScope.findLast(excerpt => matches(transferText(excerpt))) : null;
+      const clause = requiresScope ? scope && transferText(scope) : clauses.findLast(matches);
       if (!clause || captured !== candidate) return null;
       const amountCurrency = field === SCAM_FIELDS.transferCurrency && correctedAmount &&
         [...correctedAmount.matchAll(currencyCue)].some(match => normalise(match[0]) === candidate);
@@ -403,7 +432,9 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
           !openAnswer && !paymentDetail.test(clause)) return null;
       if (field === SCAM_FIELDS.contactChannel && !scamContact.test(clause)) return null;
       const value = field === SCAM_FIELDS.transferCurrency ? currencyCode(candidate) : candidate;
-      return { value, ...flags(clause), affectsRouting: false };
+      const hedged = scope?.postCredentialContact && (field === SCAM_FIELDS.contactChannel || field === SCAM_FIELDS.claimedIdentity) &&
+        hedgesPostCredentialContact(scope, utterance, field);
+      return { value, ...flags(clause, hedged), affectsRouting: false };
     }
     default:
       return null;

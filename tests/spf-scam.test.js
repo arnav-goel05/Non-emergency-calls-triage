@@ -210,6 +210,41 @@ test('a direct contact report after a credential preserves the contact method', 
   assert.deepEqual(ledger.get(SCAM_FIELDS.contactChannel)?.evidence.map(({ text }) => text), ['Telegram']);
 });
 
+test('an adjacent hedge only affects the contact facts it qualifies after a credential', () => {
+  for (const [tail, channelStatus, identityStatus] of [
+    [', but I am not sure it was WhatsApp.', 'uncertain', 'confirmed'],
+    [', but I’m not sure.', 'uncertain', 'uncertain'],
+    ['. I am not sure they were from my bank.', 'confirmed', 'uncertain'],
+    [', but I am not sure I saved the WhatsApp screenshot.', 'confirmed', 'confirmed'],
+  ]) {
+    const { ledger, scam, receive } = scenario();
+    const text = 'I transferred S$480 through PayNow ten minutes ago using my OTP 987654, and Someone on WhatsApp claimed to be from my bank' + tail;
+    receive(text, 100);
+
+    for (const [field, status, expected] of [
+      [SCAM_FIELDS.transferAmount, 'confirmed', 'S$480'],
+      [SCAM_FIELDS.contactChannel, channelStatus, 'WhatsApp'],
+      [SCAM_FIELDS.claimedIdentity, identityStatus, 'my bank'],
+    ]) {
+      const fact = ledger.get(field);
+      assert.equal(fact?.status, status, tail);
+      const [span] = fact.evidence;
+      assert.equal(span.text, expected);
+      assert.equal(span.start, text.indexOf(expected));
+      assert.equal(text.slice(span.start, span.end), expected);
+    }
+
+    const bank = scam.decision();
+    assert.ok(scam.playback({ id: bank.id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    const review = scam.decision();
+    assert.match(review.text, /S\$480 ten minutes ago via PayNow/);
+    assert.equal(review.text.includes('WhatsApp'), channelStatus === 'confirmed', tail);
+    assert.equal(review.text.includes('claimed identity was your bank'), identityStatus === 'confirmed', tail);
+    assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, bank, review, scam.snapshot().reportDraft]), /987654/);
+  }
+});
+
 test('an unsupported or quoted contact after a credential does not enter the draft', () => {
   for (const tail of [
     'Someone on WhatsApp',
