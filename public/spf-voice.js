@@ -1,3 +1,5 @@
+import { createSpfReplayCapture } from './spf-replay-capture.js';
+
 const sampleMs = 40;
 // GPT-Live has no spoken-turn end event. Treat a sustained, measured pause
 // as a playback estimate and keep late provider speech evidence in that window.
@@ -72,11 +74,13 @@ function makeMeter(context, source) {
   };
 }
 
-function makeProviderOutput(context, stream) {
+function makeProviderOutput(context, stream, capture) {
   const source = context.createMediaStreamSource(stream);
   const delayLine = context.createDelay(outputDelayMs / 1000);
   delayLine.delayTime.value = outputDelayMs / 1000;
   const destination = context.createMediaStreamDestination();
+  const gate = context.createGain();
+  gate.gain.value = 0;
   // Chromium consumes decoded remote WebRTC audio only while the source
   // track is attached to a playing element. This element stays muted.
   const receiver = new Audio();
@@ -85,14 +89,20 @@ function makeProviderOutput(context, stream) {
   const input = makeMeter(context, source);
   const output = makeMeter(context, delayLine);
   source.connect(delayLine);
-  delayLine.connect(destination);
-  return { input, output, receiver, stream: destination.stream, close() {
+  delayLine.connect(gate);
+  gate.connect(destination);
+  if (capture) {
+    gate.connect(capture.node, 0, 1);
+    delayLine.connect(capture.node, 0, 3);
+  }
+  return { input, output, receiver, gate, stream: destination.stream, close() {
     receiver.pause();
     receiver.srcObject = null;
     input.close();
     output.close();
     source.disconnect();
     delayLine.disconnect();
+    gate.disconnect();
     destination.stream.getTracks().forEach(track => track.stop());
   } };
 }
@@ -115,8 +125,30 @@ async function gatherIce(peer, signal) {
   });
 }
 
-export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, onStatus, onError }) {
+export function createSpfCallerVoice({ request, replayTransport, remoteAudio, disclosureAudio, onStatus, onError }) {
   let run;
+  let pendingReplay;
+
+  function muteProvider(current, muted) {
+    if (current.providerOutput) current.providerOutput.gate.gain.value = muted ? 0 : 1;
+    current.providerMuted = muted;
+  }
+
+  function finishReplay(current) {
+    if (!current.replay || current.replayFinished) return current.replayFinished;
+    const transport = current.transport;
+    const recording = current.replay.finish();
+    current.replayFinished = recording;
+    pendingReplay = current;
+    void recording.then(async body => {
+      if (!body || current.replayAbort.signal.aborted) return;
+      await current.posts.catch(() => {});
+      if (!current.replayAbort.signal.aborted) await transport.upload(body, current.attempt, current.replayAbort.signal);
+    }).catch(() => {}).finally(() => {
+      if (pendingReplay === current) pendingReplay = undefined;
+    });
+    return recording;
+  }
 
   function queued(run, route, body, options) {
     // Preserve the observed ordering of connected, playback and interruption
@@ -136,8 +168,17 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
 
   function stopLocal(run) {
     if (!run.local) return;
+    const item = run.local;
     run.local = undefined;
-    speechSynthesis.cancel();
+    item.preparing?.abort();
+    if (item.source) {
+      item.source.onended = null;
+      item.source.stop();
+      item.source.disconnect();
+      run.replay?.endLocal(item.id);
+    } else if (item.utterance) {
+      speechSynthesis.cancel();
+    }
   }
 
   function clearProvider(run) {
@@ -150,31 +191,37 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     run.peer?.close();
     run.providerOutput?.close();
     run.providerOutput = undefined;
-    remoteAudio.muted = true;
+    muteProvider(run, true);
     remoteAudio.pause();
     remoteAudio.srcObject = null;
-    disclosureAudio.pause();
+    (run.disclosure ?? disclosureAudio).pause();
   }
 
-  function finish() {
+  function finish(preserveReplay = false) {
+    if (!preserveReplay) {
+      pendingReplay?.replayAbort.abort();
+      pendingReplay = undefined;
+    }
     if (!run) return;
     const current = run;
     run = undefined;
-    current.abort.abort();
+    if (!preserveReplay) current.replayAbort.abort();
     stopLocal(current);
+    const recording = preserveReplay ? finishReplay(current) : undefined;
+    current.abort.abort();
     clearProvider(current);
     clearInterval(current.sampler);
     clearTimeout(current.disconnectedTimer);
     current.micMeter?.close();
     for (const track of current.microphone?.getTracks() ?? []) track.stop();
-    void current.context?.close().catch(() => {});
+    void Promise.resolve(recording).catch(() => {}).finally(() => current.context?.close().catch(() => {}));
     onStatus();
   }
 
   function disconnectProvider(current, reason) {
     if (run !== current || current.providerClosed || current.providerClosing || current.providerLost) return;
     current.providerLost = true;
-    remoteAudio.muted = true;
+    muteProvider(current, true);
     // The server owns the call lifecycle. A late provider track/transport
     // event during takeover must never stop the shared caller microphone.
     void media(current, 'disconnected', reason);
@@ -184,7 +231,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     if (current.providerClosing || current.providerClosed) return;
     current.providerClosing = true;
     clearRecoveryNotice(current);
-    remoteAudio.muted = true;
+    muteProvider(current, true);
     current.tracker.interrupt('track_ended');
     try {
       await current.sender.replaceTrack(null);
@@ -203,7 +250,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     const gate = { id, blockedAt: now };
     current.interruption = gate;
     current.stalledProvider = undefined;
-    remoteAudio.muted = true;
+    muteProvider(current, true);
     if (!playing) {
       void queued(current, 'media', { kind: 'media', state: 'provider_yield', id }).then(result => {
         if (result?.outcome !== 'requested') gate.commandFailed = true;
@@ -279,7 +326,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
       const outputLevel = current.providerOutput?.output.measure() ?? 0;
       const remoteSignal = remoteLevel > 0.003;
       if (remoteSignal) current.lastRemoteSignal = now;
-      const echoLevel = remoteAudio.muted ? 0 : outputLevel * 0.65;
+      const echoLevel = current.providerMuted ? 0 : outputLevel * 0.65;
       const micSignal = !current.muted && (current.micMeter?.measure() ?? 0) > Math.max(0.015, echoLevel);
       if (micSignal) {
         current.lastMicSignal = now;
@@ -320,9 +367,9 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
           cutProvider(current, now, true);
         }
         checkProviderGate(current, remoteSignal, now);
-        remoteAudio.muted = !current.mediaReady || current.remoteStalled || callerHasFloor || callerMightStart ||
-          Boolean(current.interruption || applicationHasFloor);
-        if (!remoteAudio.muted && !remoteAudio.paused) {
+        muteProvider(current, !current.mediaReady || current.remoteStalled || remoteAudio.paused || callerHasFloor || callerMightStart ||
+          Boolean(current.interruption || applicationHasFloor));
+        if (!current.providerMuted && !remoteAudio.paused) {
           const outputSignal = outputLevel > 0.003;
           current.tracker.sample(outputSignal, now);
           if (outputSignal) {
@@ -343,15 +390,55 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     }, sampleMs);
   }
 
+  function beginLocal(current, item) {
+    if (run !== current || current.local !== item) return;
+    current.speechIds.add(item.id);
+    item.callerTurn = current.callerTurn;
+    void playback(current, { id: item.id, state: 'started' });
+  }
+
+  function completeLocal(current, item) {
+    if (run !== current || current.local !== item) return;
+    current.local = undefined;
+    current.replay?.endLocal(item.id);
+    if (item.callerTurn !== undefined && !item.id.startsWith('recovery:')) {
+      current.localResponseTurn = item.callerTurn;
+      clearRecoveryNotice(current);
+    }
+    const browserTimeMs = Math.round(performance.now());
+    void playback(current, { id: item.id, state: 'completed', browserTimeMs, durationMs: browserTimeMs - item.startedAt });
+  }
+
   function playLocal(current, item) {
+    if (item.preparing) return;
+    if (!current.providerClosed && !current.providerClosing && (item.priority === 'urgent' || current.stalledProvider)) {
+      cutProvider(current, performance.now());
+    }
+    if (!item.buffer || !current.applicationOutput) {
+      speakInBrowser(current, item);
+      return;
+    }
+    const source = current.context.createBufferSource();
+    source.buffer = item.buffer;
+    source.connect(current.applicationOutput);
+    item.source = source;
+    item.startedAt = Math.round(performance.now());
+    muteProvider(current, true);
+    current.replay?.startLocal(item.id);
+    source.onended = () => {
+      source.disconnect();
+      completeLocal(current, item);
+    };
+    source.start();
+    beginLocal(current, item);
+  }
+
+  function speakInBrowser(current, item) {
     if (!('speechSynthesis' in globalThis)) {
       current.speechIds.add(item.id);
       current.local = undefined;
       void playback(current, { id: item.id, state: 'stalled', reason: 'audio_unavailable' });
       return;
-    }
-    if (!current.providerClosed && !current.providerClosing && (item.priority === 'urgent' || current.stalledProvider)) {
-      cutProvider(current, performance.now());
     }
     const voice = speechSynthesis.getVoices().find((candidate) => candidate.localService && /^en[-_]/i.test(candidate.lang));
     if (!voice) {
@@ -367,23 +454,9 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     utterance.rate = 0.98;
     item.startedAt = Math.round(performance.now());
     item.utterance = utterance;
-    remoteAudio.muted = true;
-    utterance.onstart = () => {
-      if (run !== current || current.local !== item) return;
-      current.speechIds.add(item.id);
-      item.callerTurn = current.callerTurn;
-      void playback(current, { id: item.id, state: 'started' });
-    };
-    utterance.onend = () => {
-      if (run !== current || current.local !== item) return;
-      current.local = undefined;
-      if (item.callerTurn !== undefined && !item.id.startsWith('recovery:')) {
-        current.localResponseTurn = item.callerTurn;
-        clearRecoveryNotice(current);
-      }
-      const browserTimeMs = Math.round(performance.now());
-      void playback(current, { id: item.id, state: 'completed', browserTimeMs, durationMs: browserTimeMs - item.startedAt });
-    };
+    muteProvider(current, true);
+    utterance.onstart = () => beginLocal(current, item);
+    utterance.onend = () => completeLocal(current, item);
     utterance.onerror = () => {
       if (run !== current || current.local !== item) return;
       current.speechIds.add(item.id);
@@ -394,18 +467,23 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
   }
 
   async function disclose(current) {
+    const disclosure = current.disclosure ?? disclosureAudio;
     const complete = new Promise((resolve, reject) => {
-      disclosureAudio.addEventListener('ended', resolve, { once: true, signal: current.abort.signal });
-      disclosureAudio.addEventListener('error', () => reject(new Error('Could not play the AI disclosure.')), { once: true, signal: current.abort.signal });
+      disclosure.addEventListener('ended', resolve, { once: true, signal: current.abort.signal });
+      disclosure.addEventListener('error', () => reject(new Error('Could not play the AI disclosure.')), { once: true, signal: current.abort.signal });
       current.abort.signal.addEventListener('abort', () => reject(new Error('Call cancelled.')), { once: true });
     });
     const start = performance.now();
+    // A media element can be connected to one AudioContext over its lifetime.
+    // Use a fresh element for each recorded call and keep the original fallback.
+    current.replay?.startLocal('demo-disclosure');
     // Attach both handlers immediately so a missing audio asset can never leave
     // the disclosure promise unhandled.
     await Promise.all([
-      disclosureAudio.play().then(() => playback(current, { id: 'demo-disclosure', state: 'started' })),
+      disclosure.play().then(() => playback(current, { id: 'demo-disclosure', state: 'started' })),
       complete,
     ]);
+    current.replay?.endLocal('demo-disclosure');
     await playback(current, { id: 'demo-disclosure', state: 'completed', durationMs: Math.round(performance.now() - start) });
     current.disclosed = true;
   }
@@ -418,7 +496,8 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     }
     const current = {
       speechIds: new Set(),
-      attempt: token(), posts: Promise.resolve(), abort: new AbortController(), muted: false,
+      attempt: token(), posts: Promise.resolve(), abort: new AbortController(), replayAbort: new AbortController(),
+      transport: replayTransport?.(), muted: false,
       lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
     current.tracker = createSpfPlaybackTracker((event) => void playback(current, event));
@@ -442,9 +521,26 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         if (run !== current) return;
         onError('The microphone disconnected.');
         if (current.offered) void queued(current, 'hangup', {}).catch(() => {});
-        finish();
+        finish(current.offered);
       }, { signal: current.abort.signal });
-      current.micMeter = makeMeter(current.context, current.context.createMediaStreamSource(microphone));
+      const microphoneSource = current.context.createMediaStreamSource(microphone);
+      current.micMeter = makeMeter(current.context, microphoneSource);
+      if (current.transport && current.context.audioWorklet) {
+        try {
+          current.replay = await createSpfReplayCapture(current.context, current.replayAbort.signal);
+        } catch { /* Continue the call when this browser cannot capture replay. */ }
+        if (run !== current) return;
+      }
+      if (current.transport && current.context.createMediaElementSource) {
+        current.applicationOutput = current.context.createGain();
+        current.applicationOutput.connect(current.context.destination);
+        if (current.replay) {
+          current.applicationOutput.connect(current.replay.node, 0, 2);
+          microphoneSource.connect(current.replay.node, 0, 0);
+        }
+        current.disclosure = new Audio(disclosureAudio.currentSrc || disclosureAudio.src);
+        current.context.createMediaElementSource(current.disclosure).connect(current.applicationOutput);
+      }
       const peer = current.peer = new RTCPeerConnection();
       current.sender = peer.addTrack(track, microphone);
       const channel = peer.createDataChannel('oai-events');
@@ -459,6 +555,9 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         try { event = JSON.parse(data); } catch { return; }
         if (event?.type === 'session.started') providerStarted(true);
         if (event?.type === 'session.output_transcript.delta') current.tracker.noteProviderSpeech(performance.now());
+        if (event?.type === 'session.input_transcript.delta' || event?.type === 'session.output_transcript.delta') {
+          current.replay?.caption(event.event_id);
+        }
       });
       peer.addEventListener('track', ({ track: audioTrack }) => {
         if (run !== current || current.providerClosed || current.providerClosing) return;
@@ -467,10 +566,10 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
           disconnectProvider(current, 'track_ended');
         }, { signal: current.abort.signal });
         const stream = new MediaStream([audioTrack]);
-        remoteAudio.muted = true;
+        muteProvider(current, true);
         current.providerOutput?.close();
         try {
-          current.providerOutput = makeProviderOutput(current.context, stream);
+          current.providerOutput = makeProviderOutput(current.context, stream, current.replay);
         } catch {
           onError('The browser could not prepare call audio.');
           disconnectProvider(current, 'audio_unavailable');
@@ -479,7 +578,10 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         const { receiver } = current.providerOutput;
         observeProviderElement(receiver);
         remoteAudio.srcObject = current.providerOutput.stream;
-        Promise.all([receiver.play(), remoteAudio.play()]).catch(() => {
+        Promise.all([receiver.play(), remoteAudio.play()]).then(() => {
+          // The element plays a silent stream until the post-delay gate opens.
+          if (run === current && current.providerOutput?.receiver === receiver) remoteAudio.muted = false;
+        }).catch(() => {
           if (run !== current) return;
           onError('The browser blocked the call audio.');
           disconnectProvider(current, 'audio_unavailable');
@@ -503,7 +605,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
             current.remoteStalled = true;
             const stopped = current.tracker.stalled();
             if (stopped) current.stalledProvider = stopped;
-            remoteAudio.muted = true;
+            muteProvider(current, true);
             void media(current, 'stalled', 'media_stall');
           }, { signal: current.abort.signal });
         }
@@ -520,6 +622,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
       await gatherIce(peer, current.abort.signal);
       if (run !== current) return;
       current.offered = true;
+      current.replay?.offered();
       const response = await queued(current, 'offer', { sdp: peer.localDescription.sdp });
       if (run !== current) return;
       await peer.setRemoteDescription({ type: 'answer', sdp: response.sdp });
@@ -558,13 +661,14 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
     active: () => Boolean(run),
     microphone: () => run?.microphone ?? null,
     closeProvider: () => { if (run) clearProvider(run); },
+    finishReplay: () => { if (run) void finishReplay(run); },
     update(snapshot) {
       if (!run) return;
       if (snapshot.state === 'review' || snapshot.state === 'reset') {
         if (run.providerLost && ['track_ended', 'media_stall', 'sideband_lost', 'provider_closed'].includes(snapshot.reason)) {
           onError('The GPT-Live audio connection ended.');
         }
-        finish();
+        finish(snapshot.state === 'review');
         return;
       }
       if (snapshot.providerState === 'closing') void detachProvider(run);
@@ -585,7 +689,17 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
       if (run.local?.id === speech?.id && !holdingUnheard) return;
       if (run.local) stopLocal(run);
       if (speech?.id && !run.speechIds.has(speech.id)) {
-        run.local = { ...speech };
+        const current = run;
+        const item = current.local = { ...speech };
+        if (current.transport && current.applicationOutput) {
+          const abort = item.preparing = new AbortController();
+          const signal = AbortSignal.any([current.abort.signal, abort.signal, AbortSignal.timeout(3000)]);
+          void current.transport.speech(item.id, current.attempt, signal).then(bytes => {
+            if (!signal.aborted) return current.context.decodeAudioData(bytes);
+          }).then(buffer => { item.buffer = buffer; }).catch(() => {}).finally(() => {
+            item.preparing = undefined;
+          });
+        }
       }
     },
     hangup(keepalive = false) {
@@ -595,7 +709,7 @@ export function createSpfCallerVoice({ request, remoteAudio, disclosureAudio, on
         if (keepalive) void request('hangup', { attempt: current.attempt }, { keepalive: true }).catch(() => {});
         else void queued(current, 'hangup', {}).catch(() => {});
       }
-      finish();
+      finish(!keepalive);
     },
   };
 }

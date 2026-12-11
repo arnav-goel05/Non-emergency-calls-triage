@@ -212,6 +212,7 @@ export function createSpfPolicy(call, {
     if (bank.status !== 'not-required') nextSteps.push({
       title: bank.status === 'advice-delivered' ? 'Bank guidance given' : 'Contact your bank first',
       text: bank.text, sources: officialSources(bank.sources), evidence: bank.evidence,
+      transcriptFlag: { tone: 'amber', label: 'Contact your bank first', speechId: bank.id },
     });
     if (reportDraft) nextSteps.push({
       title: ({

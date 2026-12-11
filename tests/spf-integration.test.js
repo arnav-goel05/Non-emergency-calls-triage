@@ -127,6 +127,12 @@ async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30,
   }
   return {
     clock, commands, relay, caller, operator, playback, play, media, say, fragment, delegate,
+    attempt, hangup: () => caller('/hangup', { attempt }),
+    downloadReplay: (token = session.operatorToken) => fetch(base + '/replay', { headers: { Authorization: 'Bearer ' + token } }),
+    uploadReplay: (body, { token = session.callerToken, id = attempt } = {}) => fetch(base + '/replay', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-SPF-Attempt': id }, body,
+    }),
+    token: { operator: session.operatorToken, caller: session.callerToken },
     state: async () => (await operator()).data,
     speech: async () => (await caller()).data.speech,
     callerEvents: () => snapshots(base, session.callerToken),
@@ -291,9 +297,98 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   assert.equal(ready.outcome.reportSubmitted, false);
   assert.match((await call.speech()).text, /still need to file/);
   assert.match(ready.nextSteps[0].sources[0].url, /scamshield/);
+  assert.deepEqual(ready.nextSteps[0].transcriptFlag, {
+    tone: 'amber', label: 'Contact your bank first', speechId: bank.id,
+  });
+  const amount = ready.details.find(detail => detail.label === 'Transfer amount');
+  assert.ok(amount?.evidence.length);
+  assert.ok(amount.superseded[0].evidence.length);
   const diagnostics = JSON.stringify(await call.operator('/diagnostics'));
   assert.doesNotMatch(diagnostics, /four hundred|transferred/);
   assert.equal((await call.caller('/diagnostics')).status, 403);
+});
+
+function replayBody(metadata) {
+  const rate = 16000;
+  const audio = Buffer.alloc(44 + 2 * rate * metadata.durationMs / 1000);
+  audio.write('RIFF', 0);
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write('WAVEfmt ', 8);
+  audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20);
+  audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(rate, 24);
+  audio.writeUInt32LE(2 * rate, 28);
+  audio.writeUInt16LE(2, 32);
+  audio.writeUInt16LE(16, 34);
+  audio.write('data', 36);
+  audio.writeUInt32LE(audio.length - 44, 40);
+  for (const [start, end] of [...metadata.caller, ...metadata.application, ...metadata.provider]) {
+    for (let index = start * rate / 1000; index < end * rate / 1000; index++) {
+      audio.writeInt16LE(index % 64 < 32 ? 1400 : -1400, 44 + index * 2);
+    }
+  }
+  const details = Buffer.from(JSON.stringify(metadata));
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32LE(details.length);
+  return { audio, body: Buffer.concat([prefix, details, audio]) };
+}
+
+test('SPF replay is attempt-bound and operator-only, and excludes silence, gated output and an interrupted tail', async t => {
+  const call = await scenario(t);
+  const emit = (id, speaker, start_ms, end_ms) => call.relay.emit({
+    type: `session.${speaker}_transcript.delta`, event_id: id, start_ms, end_ms, delta: id,
+  });
+  emit('caller_statement', 'input', 900, 1150);
+  emit('provider_playing', 'output', 2000, 2350);
+  emit('interrupted_tail', 'output', 2400, 2750);
+  emit('fully_gated', 'output', 3900, 4200);
+  emit('text_only', 'output', 5500, 5900);
+  const media = replayBody({
+    durationMs: 7000,
+    offerOffsetMs: 150,
+    waveform: Array(140).fill(20),
+    caller: [[1000, 1250]],
+    provider: [[2400, 2750]],
+    application: [[120, 420]],
+    rawProvider: [[2400, 3400], [3900, 4500]],
+    local: [['demo-disclosure', 100, 450]],
+    captions: [['caller_statement', 1320], ['provider_playing', 2400], ['interrupted_tail', 2900],
+      ['fully_gated', 3950], ['text_only', 6000]],
+  });
+  assert.equal((await call.uploadReplay(media.body)).status, 409);
+  assert.equal((await call.downloadReplay()).status, 404);
+  assert.equal((await call.hangup()).status, 200);
+  assert.equal((await call.uploadReplay(media.body, { token: call.token.operator })).status, 403);
+  assert.equal((await call.uploadReplay(media.body, { id: '0'.repeat(32) })).status, 409);
+  assert.equal((await call.uploadReplay(Buffer.from('broken'))).status, 400);
+
+  const operator = await call.operatorEvents();
+  try {
+    assert.equal((await call.uploadReplay(media.body)).status, 201);
+    const { replay, transcript } = await operator.until(state => Boolean(state.replay));
+    assert.equal(replay.durationMs, 7000);
+    assert.deepEqual(replay.intervals, [
+      { startMs: 120, endMs: 420, eventId: 'demo-disclosure' },
+      { startMs: 1000, endMs: 1250, eventId: 'caller_statement' },
+      { startMs: 2400, endMs: 2750, eventId: 'provider_playing' },
+    ]);
+    assert.ok(['interrupted_tail', 'fully_gated', 'text_only'].every(id => transcript.some(entry => entry.eventId === id)));
+    assert.equal((await call.caller()).data.replay, undefined);
+    assert.equal((await call.downloadReplay(call.token.caller)).status, 403);
+    const recording = await call.downloadReplay();
+    assert.equal(recording.headers.get('content-type'), 'audio/wav');
+    assert.equal(recording.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(Buffer.from(await recording.arrayBuffer()), media.audio);
+    assert.equal((await call.uploadReplay(media.body)).status, 409);
+    const { data } = await call.operator('/diagnostics');
+    assert.doesNotMatch(JSON.stringify(data), /waveform|offerOffsetMs|caller_statement.*delta/);
+    assert.equal((await call.operator('/reset', {})).status, 200);
+    assert.equal((await call.downloadReplay()).status, 404);
+    assert.equal((await call.uploadReplay(media.body)).status, 404);
+  } finally {
+    await operator.close();
+  }
 });
 
 test('SPF urgent override retains evidence, takes both browser roles and stops provider events', async t => {

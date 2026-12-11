@@ -10,6 +10,7 @@ import { createSessionService } from './sessions.js';
 import { createGptLiveProvider } from './spf-live-provider.js';
 import { createSpfPolicy } from './spf-policy.js';
 import { createSpfSessions } from './spf-sessions.js';
+import { createSpfSpeechAudio } from './spf-speech-audio.js';
 import { createVoiceProxy } from './voice-ws.js';
 import { sanitizeSecretText } from './gemini-live.js';
 import { resolveEligibleStation, resolveIncidentMap } from './sg-geocoder.js';
@@ -62,6 +63,16 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
+function sendWav(res, audio) {
+  setCommonHeaders(res);
+  res.writeHead(200, {
+    'Content-Type': 'audio/wav',
+    'Content-Length': audio.length,
+    'Cache-Control': 'no-store',
+  });
+  res.end(audio);
+}
+
 function readBearerToken(req, url, { allowQueryToken = false } = {}) {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
@@ -74,7 +85,7 @@ function readBearerToken(req, url, { allowQueryToken = false } = {}) {
   return '';
 }
 
-async function readJsonBody(req, maxBytes = 64 * 1024) {
+async function readBody(req, maxBytes) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
@@ -84,8 +95,11 @@ async function readJsonBody(req, maxBytes = 64 * 1024) {
     }
     chunks.push(chunk);
   }
-  if (chunks.length === 0) return {};
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks, total);
+}
+
+async function readJsonBody(req, maxBytes = 64 * 1024) {
+  const raw = (await readBody(req, maxBytes)).toString('utf8').trim();
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
@@ -149,6 +163,7 @@ export function createAtlasServer(options = {}) {
       },
     })),
     now: options.spfNow,
+    speechAudio: options.spfSpeechAudio ?? createSpfSpeechAudio(),
   });
   const sessions = createSessionService({
     db,
@@ -241,8 +256,27 @@ export function createAtlasServer(options = {}) {
           sse.subscribe({ sessionId: id, role, req, res, initialSnapshot: session.snapshot(role) });
           return;
         }
-        if (['reset', 'diagnostics', 'basemap'].includes(route) && role !== 'operator') {
+        if ((['reset', 'diagnostics', 'basemap'].includes(route) || route === 'replay' && method === 'GET') && role !== 'operator') {
           sendJson(res, 403, { error: 'Operator authorization required.' });
+          return;
+        }
+        if (route === 'replay' && method === 'GET') {
+          const audio = session.replayAudio();
+          if (audio) sendWav(res, audio);
+          else sendJson(res, 404, { error: 'Call recording is unavailable.' });
+          return;
+        }
+        if ((route === 'replay' || route === 'speech-audio') && method === 'POST') {
+          if (role !== 'caller') {
+            sendJson(res, 403, { error: 'Caller authorization required.' });
+            return;
+          }
+          if (route === 'speech-audio') {
+            sendWav(res, await session.prepareSpeech(await readJsonBody(req)));
+          } else {
+            await session.uploadReplay(req.headers['x-spf-attempt'], Number(req.headers['content-length']), max => readBody(req, max));
+            sendJson(res, 201, { ok: true });
+          }
           return;
         }
         if (route === 'basemap' && method === 'GET') {

@@ -2,7 +2,9 @@
 
 ## SPF non-emergency intake on GPT-Live
 
-Run `npm ci`, set `OPENAI_API_KEY` in the ignored `.env.local` with access to `gpt-live-1.1`, and start the server with `npm run dev`. Open [Atlas](http://127.0.0.1:8787/) in Chrome, start a demo session, and open **Caller** or copy its link to a second window. Click **Start call**, grant microphone access, and use fictional details after the spoken disclosure. The **Operator** view displays speaker-separated excerpts during the call and keeps them available for review until reset or restart.
+Run `npm ci`, set `OPENAI_API_KEY` in the ignored `.env.local` with access to `gpt-live-1.1`, and start the server with `npm run dev`. Open [Atlas](http://127.0.0.1:8787/) in Chrome, start a demo session, and open **Caller** or copy its link to a second window. Click **Start call**, grant microphone access, and use fictional details after the spoken disclosure. The **Operator** view displays speaker-separated excerpts during the call. After a completed intake, **Call transcript** can replay the recording and seek to recorded statements. Reset or launch another scenario to discard the temporary recording. The caller link cannot retrieve it.
+
+Recordable application guidance uses the server's built-in `say` voice on macOS. Where that voice is unavailable, the call can use Chrome's local English voice and those prompts remain text-only in replay. The microphone, GPT-Live replies heard by the caller, and the bundled disclosure go through browser audio capture.
 
 WebRTC carries audio between the caller and OpenAI. The server connects to GPT-Live for transcript events with session storage disabled. The app keeps call transcripts in memory. Its SQLite diagnostics record identifiers, statuses and timings; the session's operator token is required to read them at `/api/spf/sessions/<sessionId>/diagnostics`. The initial disclosure is a bundled synthetic audio clip, and approved application prompts use the browser's local English voice.
 

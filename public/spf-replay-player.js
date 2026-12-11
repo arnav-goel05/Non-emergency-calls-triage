@@ -1,0 +1,204 @@
+const timeLabel = value => {
+  const seconds = Math.floor(value || 0);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
+
+export function createSpfReplayPlayer({ element, transcript, load }) {
+  const player = element('replay-player');
+  const audio = element('replay-audio');
+  const waveform = element('replay-waveform');
+  const control = element('replay-seek');
+  const play = element('replay-play');
+  const follow = element('replay-follow');
+  const status = element('replay-status');
+  const messages = element('messages');
+  let summary;
+  let opening;
+  let url;
+  let animation;
+  let following = true;
+  let sessionId;
+  let ready = false;
+
+  const duration = () => Number.isFinite(audio.duration) ? audio.duration : (summary?.durationMs ?? 0) / 1000;
+
+  function draw() {
+    if (!summary) return;
+    const { width, height } = waveform.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    const widthPx = Math.round(width * scale);
+    const heightPx = Math.round(height * scale);
+    if (waveform.width !== widthPx || waveform.height !== heightPx) {
+      waveform.width = widthPx;
+      waveform.height = heightPx;
+    }
+    const ctx = waveform.getContext('2d');
+    if (!ctx || !width || !height) return;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const x = Math.min(width - 3, Math.max(3, audio.currentTime / duration() * width));
+    const spacing = width / summary.waveform.length;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.min(3, Math.max(1, spacing * 0.35));
+    for (const [index, sample] of summary.waveform.entries()) {
+      const position = spacing * (index + 0.5);
+      const bar = Math.max(0.5, sample / 255 * height * 0.29);
+      ctx.strokeStyle = position <= x ? '#164bfc' : '#b9c8ec';
+      ctx.beginPath();
+      ctx.moveTo(position, height * 0.60 - bar);
+      ctx.lineTo(position, height * 0.60 + bar);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#164bfc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, height * 0.17);
+    ctx.lineTo(x, height * 0.91);
+    ctx.stroke();
+    ctx.fillStyle = '#164bfc';
+    ctx.beginPath();
+    ctx.arc(x, height * 0.17, Math.min(5, height * 0.13), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function sync() {
+    const time = audio.currentTime;
+    const seconds = duration();
+    const playing = !audio.paused && !audio.ended;
+    play.dataset.playing = String(playing);
+    play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    control.max = seconds;
+    control.value = time;
+    control.setAttribute('aria-valuetext', timeLabel(time) + ' of ' + timeLabel(seconds));
+    element('replay-elapsed').textContent = timeLabel(time);
+    element('replay-duration').textContent = timeLabel(seconds);
+    const ms = time * 1000;
+    const intervals = summary?.intervals ?? [];
+    const active = ready && !audio.ended ? intervals.findLast(interval => interval.startMs <= ms && ms < interval.endMs) : undefined;
+    transcript.setPlayback(active?.eventId, following && playing);
+    draw();
+  }
+
+  function tick() {
+    sync();
+    animation = !audio.paused && !audio.ended ? requestAnimationFrame(tick) : undefined;
+  }
+
+  function seek(seconds) {
+    if (!ready || !Number.isFinite(seconds)) return;
+    audio.currentTime = Math.max(0, Math.min(seconds, duration()));
+    sync();
+  }
+
+  function inspect() {
+    if (!ready || !following) return;
+    following = false;
+    follow.hidden = false;
+  }
+
+  function setReady(value) {
+    ready = value;
+    for (const input of [control, play, element('replay-back'), element('replay-next')]) input.disabled = !ready;
+  }
+
+  function reset() {
+    opening?.abort();
+    opening = undefined;
+    if (url) {
+      audio.pause();
+      audio.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      url = undefined;
+      audio.load();
+    }
+    audio.playbackRate = 1;
+    audio.volume = 1;
+    element('replay-speed').value = '1';
+    element('replay-volume').value = '1';
+    element('replay-volume-popover').open = false;
+    summary = undefined;
+    sessionId = undefined;
+    following = true;
+    follow.hidden = true;
+    status.hidden = true;
+    player.hidden = true;
+    setReady(false);
+    sync();
+  }
+
+  function render(data) {
+    if (sessionId && sessionId !== data.id) reset();
+    sessionId = data.id;
+    if (!data.replay) {
+      status.textContent = 'Call recording unavailable.';
+      status.hidden = data.state !== 'review';
+      return;
+    }
+    if (summary) {
+      sync();
+      return;
+    }
+    summary = data.replay;
+    status.hidden = true;
+    player.hidden = false;
+    setReady(false);
+    sync();
+    const controller = opening = new AbortController();
+    void load(controller.signal).then(blob => {
+      if (opening !== controller) return;
+      url = URL.createObjectURL(blob);
+      audio.src = url;
+    }).catch(() => {
+      if (opening !== controller) return;
+      player.hidden = true;
+      status.textContent = 'Call recording could not be loaded.';
+      status.hidden = false;
+    });
+  }
+
+  control.addEventListener('input', () => seek(Number(control.value)));
+  element('replay-back').addEventListener('click', () => seek(audio.currentTime - 5));
+  element('replay-next').addEventListener('click', () => seek(audio.currentTime + 5));
+  element('replay-volume').addEventListener('input', event => { audio.volume = Number(event.target.value); });
+  element('replay-speed').addEventListener('change', event => { audio.playbackRate = Number(event.target.value); });
+  play.addEventListener('click', () => {
+    if (!audio.paused) audio.pause();
+    else void audio.play().catch(() => {
+      status.textContent = 'Call recording could not be played.';
+      status.hidden = false;
+    });
+  });
+  audio.addEventListener('loadedmetadata', () => {
+    setReady(Boolean(url));
+    sync();
+  });
+  audio.addEventListener('error', () => {
+    if (!url) return;
+    setReady(false);
+    player.hidden = true;
+    status.textContent = 'Call recording could not be played.';
+    status.hidden = false;
+  });
+  for (const name of ['play', 'pause', 'seeking', 'seeked', 'timeupdate', 'ended']) {
+    audio.addEventListener(name, () => {
+      if (animation !== undefined) cancelAnimationFrame(animation);
+      tick();
+    });
+  }
+  const resize = new ResizeObserver(draw);
+  resize.observe(waveform);
+  for (const name of ['wheel', 'touchmove']) messages.addEventListener(name, inspect, { passive: true });
+  messages.addEventListener('pointerdown', event => { if (event.target === messages) inspect(); });
+  messages.addEventListener('keydown', event => {
+    if (['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) inspect();
+  });
+  follow.addEventListener('click', () => {
+    following = true;
+    follow.hidden = true;
+    const ms = audio.currentTime * 1000;
+    const active = summary?.intervals.findLast(interval => interval.startMs <= ms && ms < interval.endMs);
+    transcript.setPlayback(active?.eventId, true);
+  });
+
+  return { render, reset, inspect, seek: timeMs => seek(timeMs / 1000) };
+}

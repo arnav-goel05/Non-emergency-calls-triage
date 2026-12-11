@@ -4,6 +4,7 @@ import { installSpfHandoffView } from './spf-handoff-view.js';
 import { createSpfScenarios } from './spf-scenarios.js';
 import { createSpfMap } from './spf-map.js';
 import { createSpfTranscript } from './spf-transcript.js';
+import { createSpfReplayPlayer } from './spf-replay-player.js';
 
 const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
@@ -23,6 +24,18 @@ let sessionChanging = false;
 let operatorAnswering = false;
 const transcript = sharedCaller ? null : createSpfTranscript({
   container: element('messages'), empty: element('empty'), note: element('transcript-note'),
+  seek: time => replay?.seek(time), inspect: () => replay?.inspect(),
+});
+const replay = sharedCaller ? null : createSpfReplayPlayer({
+  element, transcript,
+  async load(signal) {
+    const response = await fetch(sessionUrl('replay'), {
+      headers: { Authorization: 'Bearer ' + credentials.operatorToken },
+      cache: 'no-store', signal,
+    });
+    if (!response.ok) throw new Error('Call recording unavailable.');
+    return response.blob();
+  },
 });
 const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'), {
   headers: { Authorization: 'Bearer ' + credentials.operatorToken },
@@ -90,6 +103,30 @@ function errorText(text) {
 
 export const callerVoice = createSpfCallerVoice({
   request: (route, body, options) => requestAs('caller', route, body, options),
+  replayTransport() {
+    const id = credentials.id;
+    const authorization = 'Bearer ' + credentials.callerToken;
+    const url = '/api/spf/sessions/' + id + '/';
+    return {
+      async speech(speechId, attempt, signal) {
+        const response = await fetch(url + 'speech-audio', {
+          method: 'POST', signal, cache: 'no-store',
+          headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: speechId, attempt }),
+        });
+        if (!response.ok) throw new Error('Recordable speech unavailable.');
+        return response.arrayBuffer();
+      },
+      async upload(body, attempt, signal) {
+        const response = await fetch(url + 'replay', {
+          method: 'POST', signal, cache: 'no-store',
+          headers: { Authorization: authorization, 'X-SPF-Attempt': attempt },
+          body,
+        });
+        if (!response.ok) throw new Error('Call recording unavailable.');
+      },
+    };
+  },
   remoteAudio: element('voice-audio'),
   disclosureAudio: element('disclosure-audio'),
   onStatus(value = '') {
@@ -245,6 +282,7 @@ function applySnapshot(data) {
     renderResults('details', 'details-empty', data.details);
     renderResults('next-steps', 'steps-empty', data.nextSteps);
     transcript.render(data);
+    replay.render(data);
   } else {
     callerVoice.update(data);
     if (data.state === 'review') localStatus = '';
@@ -261,6 +299,7 @@ function clearSession() {
   localCallerStream = undefined;
   snapshot = undefined;
   retainedDashboard = undefined;
+  replay?.reset();
   transcript?.reset();
   for (const id of ['overview', 'details', 'next-steps']) element(id).replaceChildren();
   element('caller-link').value = '';
@@ -325,6 +364,12 @@ async function setView(view) {
   if (!credentials || currentView === view || handoffLocksView()) return;
   const previous = currentView;
   currentView = view;
+  if (view === 'caller') {
+    replay?.reset();
+    if (retainedDashboard?.replay) {
+      retainedDashboard = { ...retainedDashboard, replay: undefined };
+    }
+  }
   localCallerStream?.close();
   localCallerStream = undefined;
   if (view === 'operator' && callerVoice.active()) watchLocalCaller();

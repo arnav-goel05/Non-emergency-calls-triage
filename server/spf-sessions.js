@@ -1,3 +1,4 @@
+import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 const makeToken = (bytes) => randomBytes(bytes).toString('hex');
@@ -54,8 +55,10 @@ function fail(status, error) {
   throw Object.assign(new Error(error), { status, spfPublic: true });
 }
 
-export function createSpfSessions({ provider, observability, sse, createPolicy, now = Date.now }) {
+export function createSpfSessions({ provider, observability, sse, createPolicy, speechAudio, now = Date.now }) {
   const sessions = new Map();
+  const replayMemoryLimit = 128 * 1024 * 1024;
+  let replayBytes = 0;
 
   function create() {
     if (sessions.size >= 100) fail(503, 'Reset an existing demo before creating another session.');
@@ -97,6 +100,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let policy;
     let speechTimer;
     let disclosureDone = false;
+    let replay;
+    let replayUpload = false;
+    let replayClosed = false;
+    const speechAudioRequests = new Map();
 
     const offset = () => startedAt === null ? 0 : Math.max(0, now() - startedAt);
     const isActive = () => state === 'joining' || state === 'active';
@@ -122,7 +129,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         id, state, reason, startedAt, endedAt, muted, serverTime: now(), providerState,
       };
       if (role === 'operator') {
-        return { ...base, ...dashboard, transcript: transcript() };
+        return { ...base, ...dashboard, transcript: transcript(), replay: replay?.summary };
       }
       // Only explicit caller display text may cross this role boundary.
       const callerHandoff = dashboard.handoff && {
@@ -172,11 +179,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       // Application playback and provider captions report time from different
       // origins. Receipt bounds place a provider batch between playback starts.
       return transcriptBatches.flatMap(({ entries, firstReceipt, lastReceipt }) => {
-        if (firstReceipt === undefined) return entries;
+        if (firstReceipt === undefined) return entries.map(({ receiptMs, ...fragment }) => fragment);
         const ordered = [...entries].sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence);
         const initialOffset = ordered[0].offsetMs;
         const displayTime = value => Math.min(lastReceipt, firstReceipt + value - initialOffset);
-        return ordered.map(fragment => ({
+        return ordered.map(({ receiptMs, ...fragment }) => ({
           ...fragment, displayOffsetMs: displayTime(fragment.offsetMs),
           displayEndMs: displayTime(Math.max(fragment.offsetMs, fragment.endMs ?? fragment.offsetMs)),
         }));
@@ -188,16 +195,16 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         finish('playback_timeout');
         return;
       }
-      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, sequence: fragmentCount++ };
+      const receiptMs = offset();
+      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, receiptMs, sequence: fragmentCount++ };
       if (streamId.endsWith(':provider')) {
-        const receipt = offset();
         let batch = transcriptBatches.at(-1);
         if (batch?.firstReceipt === undefined) {
-          batch = { entries: [], firstReceipt: receipt };
+          batch = { entries: [], firstReceipt: receiptMs };
           transcriptBatches.push(batch);
         }
         batch.entries.push(fragment);
-        batch.lastReceipt = receipt;
+        batch.lastReceipt = receiptMs;
       } else {
         transcriptBatches.push({ entries: [fragment] });
       }
@@ -235,6 +242,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!activeSpeech) return;
       const item = activeSpeech;
       const heard = playout.get(item.id);
+      speechAudioRequests.get(item)?.controller.abort();
+      speechAudioRequests.delete(item);
       activeSpeech = undefined;
       clearTimeout(speechTimer);
       if (heard?.state !== status) {
@@ -367,6 +376,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       reason = cause;
       endedAt = startedAt !== null ? now() : null;
       clearTimeout(lease);
+      replayClosed = true;
       cancelSpeech(cause);
       closeProvider(cause);
       diagnostic('voice.call_ended', { reason: cause });
@@ -388,6 +398,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       sse.closeSession(id, cause);
       sessions.delete(id);
       fragmentCount = 0;
+      if (replay) replayBytes -= replay.wav.length;
+      replay = undefined;
+      for (const { controller } of speechAudioRequests.values()) controller.abort();
+      speechAudioRequests.clear();
       transcriptBatches.length = 0;
       eventIds.clear();
       playout.clear();
@@ -551,6 +565,50 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!isActive() || !attempt || body.attempt !== attempt) fail(409, 'This call attempt is no longer active.');
     }
 
+    function replayAllowed(attemptId) {
+      if (!attempt || attemptId !== attempt || state === 'reset') fail(409, 'This call attempt has ended.');
+      if (!replayClosed) fail(409, 'This call is still active.');
+      if (replay) fail(409, 'A recording is already available.');
+    }
+
+    async function uploadReplay(attemptId, bytes, read) {
+      replayAllowed(attemptId);
+      if (replayUpload) fail(409, 'A recording upload is already in progress.');
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) fail(411, 'A recording size is required.');
+      if (bytes > maxReplayBytes) fail(413, 'Recording is too large.');
+      if (replayBytes + bytes > replayMemoryLimit) fail(503, 'No memory is available for this recording.');
+      replayBytes += bytes;
+      replayUpload = true;
+      try {
+        const body = await read(bytes);
+        replayAllowed(attemptId);
+        if (body.length !== bytes) fail(400, 'Recording is incomplete.');
+        replay = createSpfReplay(body, transcriptBatches.flatMap(batch => batch.entries));
+        replayBytes += replay.wav.length;
+        publish();
+      } finally {
+        replayBytes -= bytes;
+        replayUpload = false;
+      }
+    }
+
+    async function prepareSpeech(body) {
+      assertAttempt(body);
+      const item = activeSpeech;
+      if (!item || item.id !== body.id || !speechAudio) fail(404, 'Recordable guidance is unavailable.');
+      let pending = speechAudioRequests.get(item);
+      if (!pending) {
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2900)]);
+        pending = { controller, audio: Promise.resolve().then(() => speechAudio(item.text, signal)).catch(() => null) };
+        speechAudioRequests.set(item, pending);
+      }
+      const audio = await pending.audio;
+      assertAttempt(body);
+      if (activeSpeech !== item || !audio || audio.length > 4 * 1024 * 1024) fail(404, 'Recordable guidance is unavailable.');
+      return audio;
+    }
+
     function media(body) {
       assertAttempt(body);
       if (body.kind === 'playback') return playback(body);
@@ -673,6 +731,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     const scoped = {
       id, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, closeProvider, end: finish, diagnostic,
+      cutoffReplay() {
+        replayClosed = true;
+      },
       broadcast(name, role, payload) {
         if (!/^[a-z][a-z-]{0,49}$/.test(name) || !['operator', 'caller'].includes(role) || state === 'reset') return;
         sse.broadcast(id, name, (recipient) => recipient === role ? payload : null);
@@ -681,6 +742,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     policy = createPolicy(scoped);
     sessions.set(id, {
       id, callerToken, operatorToken, snapshot, offer, media, finish, reset, assertAttempt,
+      replayAudio: () => replay?.wav, uploadReplay, prepareSpeech,
       customRequest: (request) => policy?.onRequest?.(request),
     });
     notify({ type: 'call', state });

@@ -80,6 +80,36 @@
         </aside>
         <section class="panel transcript" aria-labelledby="transcript-heading">
           <header class="panel-heading"><h2 id="transcript-heading">Call transcript</h2></header>
+          <div class="spf-replay" id="replay-player" role="group" aria-label="Call replay" hidden>
+            <div class="spf-replay-waveform">
+              <canvas id="replay-waveform" aria-hidden="true"></canvas>
+              <input id="replay-seek" type="range" min="0" max="0" value="0" step="0.01" aria-label="Playback position">
+            </div>
+            <div class="spf-replay-controls">
+              <span class="spf-replay-clock"><span id="replay-elapsed">0:00</span> / <span id="replay-duration">0:00</span></span>
+              <div class="spf-replay-transport">
+                <button type="button" id="replay-back" aria-label="Back five seconds"><span aria-hidden="true">◁</span> 5s</button>
+                <button type="button" id="replay-play" class="spf-replay-play" aria-label="Play"><span aria-hidden="true"></span></button>
+                <button type="button" id="replay-next" aria-label="Forward five seconds"><span aria-hidden="true">▷</span> 5s</button>
+              </div>
+              <div class="spf-replay-options">
+                <details class="spf-replay-volume" id="replay-volume-popover">
+                  <summary aria-label="Volume"><span class="spf-replay-speaker" aria-hidden="true"></span></summary>
+                  <input type="range" id="replay-volume" min="0" max="1" value="1" step="0.05" aria-label="Playback volume">
+                </details>
+                <select id="replay-speed" aria-label="Playback speed">
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" id="replay-follow" class="secondary spf-replay-follow" hidden>Follow playback</button>
+            <audio id="replay-audio" preload="metadata" hidden></audio>
+          </div>
+          <p class="spf-replay-status" id="replay-status" role="status" hidden></p>
           <p class="panel-empty" id="empty">No conversation yet.</p>
           <ol class="turns" id="messages" aria-label="Approximate transcript with timestamps" tabindex="0" hidden></ol>
           <p class="spf-transcript-note" id="transcript-note" hidden>Automatic transcript. Check excerpts for recognition errors.</p>

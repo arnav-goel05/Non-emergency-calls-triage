@@ -34,7 +34,7 @@ function flagFor(detail, fact, prior = false) {
   };
 }
 
-function flagsByEvent(details) {
+function flagsByEvent(details, nextSteps) {
   const flags = new Map();
   for (const detail of details) {
     const versions = [flagFor(detail, detail), ...(detail.superseded ?? []).map(prior => flagFor(detail, prior, true))];
@@ -45,13 +45,38 @@ function flagsByEvent(details) {
       }
     }
   }
+  for (const step of nextSteps) {
+    if (!step.transcriptFlag) continue;
+    const { label, tone, speechId } = step.transcriptFlag;
+    const flag = { text: label, tone };
+    for (const id of [speechId, ...(step.evidence ?? []).map(item => item.eventId)]) {
+      if (!flags.has(id)) flags.set(id, new Set());
+      flags.get(id).add(flag);
+    }
+  }
   return flags;
 }
 
-export function createSpfTranscript({ container, empty, note }) {
+export function createSpfTranscript({ container, empty, note, seek, inspect }) {
   const fragmentNodes = new Map();
   let evidenceAnchors = [];
   let renderedKey;
+  let timedEvents = new Map();
+  let activeRow;
+
+  function setPlayback(eventId, follow) {
+    const row = fragmentNodes.get(eventId)?.closest('li');
+    if (activeRow !== row) {
+      activeRow?.classList.remove('spf-turn-playing');
+      activeRow = row;
+      row?.classList.add('spf-turn-playing');
+    }
+    if (!row || !follow) return;
+    const viewport = container.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    if (bounds.top < viewport.top) container.scrollTop += bounds.top - viewport.top;
+    else if (bounds.bottom > viewport.bottom) container.scrollTop += Math.min(bounds.bottom - viewport.bottom, bounds.top - viewport.top);
+  }
 
   function applyHighlights() {
     const byEvent = new Map();
@@ -86,6 +111,7 @@ export function createSpfTranscript({ container, empty, note }) {
       : [];
     applyHighlights();
     const first = evidenceAnchors.map(anchor => fragmentNodes.get(anchor.eventId)).find(Boolean);
+    if (first) inspect?.();
     first?.closest('li')?.focus({ preventScroll: true });
     first?.scrollIntoView({ block: 'nearest' });
   }
@@ -104,6 +130,23 @@ export function createSpfTranscript({ container, empty, note }) {
       bubble.append(part);
       for (const flag of flags.get(fragment.eventId) ?? []) evidence.set(flag.text, flag.tone);
     }
+    const playable = group.fragments.map(fragment => timedEvents.get(fragment.eventId)).filter(time => time !== undefined);
+    const start = playable.length ? Math.min(...playable) : undefined;
+    if (start !== undefined) {
+      row.dataset.playable = '';
+      bubble.setAttribute('role', 'button');
+      bubble.tabIndex = 0;
+      bubble.addEventListener('keydown', event => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        seek?.(start);
+      });
+      bubble.addEventListener('click', event => {
+        const part = event.target.closest('.spf-fragment');
+        const time = part ? timedEvents.get(part.dataset.eventId) : start;
+        if (time !== undefined) seek?.(time);
+      });
+    }
     row.append(bubble);
     if (evidence.size) {
       const flagList = textNode('div', '', 'spf-evidence-flags');
@@ -114,7 +157,7 @@ export function createSpfTranscript({ container, empty, note }) {
       }
       row.append(flagList);
     }
-    const seconds = Math.max(0, Math.floor(group.start / 1000));
+    const seconds = Math.max(0, Math.floor((start ?? group.start) / 1000));
     const timestamp = textNode('time', `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
     timestamp.dateTime = `PT${seconds}S`;
     const meta = textNode('div', '', 'spf-turn-meta');
@@ -123,13 +166,18 @@ export function createSpfTranscript({ container, empty, note }) {
     return row;
   }
 
-  function render({ transcript: fragments = [], details = [] }) {
-    const key = JSON.stringify([fragments, details]);
+  function render({ transcript: fragments = [], details = [], nextSteps = [], replay }) {
+    const notices = nextSteps.filter(step => step.transcriptFlag);
+    const key = JSON.stringify([fragments, details, notices, replay?.intervals]);
     if (renderedKey === key) return;
+    timedEvents = new Map();
+    for (const { eventId, startMs } of replay?.intervals ?? []) {
+      if (!timedEvents.has(eventId)) timedEvents.set(eventId, startMs);
+    }
     renderedKey = key;
     const stickToBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
     const focused = [...fragmentNodes].find(([, node]) => node.closest('li') === document.activeElement)?.[0];
-    const flags = flagsByEvent(details);
+    const flags = flagsByEvent(details, notices);
     fragmentNodes.clear();
     container.replaceChildren(...groupFragments(fragments).map(group => renderTurn(group, flags)));
     empty.hidden = fragments.length > 0;
@@ -148,7 +196,9 @@ export function createSpfTranscript({ container, empty, note }) {
     container.hidden = true;
     note.hidden = true;
     empty.hidden = false;
+    timedEvents.clear();
+    activeRow = undefined;
   }
 
-  return { render, highlight, reset };
+  return { render, highlight, reset, setPlayback };
 }

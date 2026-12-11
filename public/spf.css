@@ -126,3 +126,147 @@
   .spf .studio .views { grid-column: 1 / -1; }
   .spf .studio .studio-tools { grid-column: 1 / -1; grid-row: 3; justify-self: start; }
 }
+
+.spf .spf-replay {
+  position: relative;
+  flex: none;
+  margin-inline: var(--transcript-pad);
+  padding-bottom: clamp(8px, 1.24cqi, 17px);
+  border-bottom: 1px solid #a9b9e0;
+}
+.spf .spf-replay-waveform {
+  position: relative;
+  height: clamp(23px, 4.4cqi, 59px);
+}
+.spf .spf-replay-waveform canvas,
+.spf .spf-replay-waveform input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+.spf .spf-replay-waveform input {
+  opacity: 0;
+  cursor: pointer;
+}
+.spf .spf-replay-waveform:focus-within {
+  outline: 2px solid #264cc3;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.spf .spf-replay-controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: clamp(4px, .9cqi, 12px);
+  font-size: clamp(13px, 2.16cqi, 29px);
+  font-variant-numeric: tabular-nums;
+}
+.spf .spf-replay-controls button,
+.spf .spf-replay-controls summary,
+.spf .spf-replay-controls select {
+  display: inline-grid;
+  place-content: center;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.spf .spf-replay-controls button:not(.spf-replay-play) {
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(2px, .6cqi, 8px);
+  white-space: nowrap;
+}
+.spf .spf-replay-controls button span {
+  line-height: 1;
+}
+.spf .spf-replay-controls button.spf-replay-play {
+  width: clamp(30px, 4.8cqi, 64px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: #fff;
+  background: #071f55;
+}
+.spf .spf-replay-play span {
+  display: block;
+  width: 0;
+  height: 0;
+  margin-left: .12em;
+  border-block: .39em solid transparent;
+  border-inline-start: .62em solid currentColor;
+}
+.spf .spf-replay-play[data-playing="true"] span {
+  margin-left: 0;
+  width: .59em;
+  height: .77em;
+  border: 0;
+  border-inline: .17em solid currentColor;
+  border-radius: .07em;
+}
+.spf .spf-replay-transport,
+.spf .spf-replay-options {
+  display: flex;
+  align-items: center;
+  gap: clamp(4px, 2.8cqi, 38px);
+}
+.spf .spf-replay-options {
+  justify-self: end;
+}
+.spf .spf-replay-clock {
+  white-space: nowrap;
+}
+.spf .spf-replay-volume {
+  position: relative;
+}
+.spf .spf-replay-volume summary {
+  list-style-type: none;
+  min-width: 24px;
+}
+.spf .spf-replay-volume summary::-webkit-details-marker {
+  display: none;
+}
+.spf .spf-replay-volume input {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  right: 0;
+  width: 110px;
+}
+.spf .spf-replay-controls select {
+  appearance: none;
+}
+.spf .spf-replay-controls :focus-visible,
+.spf .spf-turn-bubble[role="button"]:focus-visible {
+  outline: 2px solid #264cc3;
+  outline-offset: 2px;
+}
+.spf .spf-turn-bubble[role="button"] { cursor: pointer; }
+.spf .spf-turn-playing .spf-turn-bubble { background: #dbe5fd; }
+.spf .spf-replay-follow { margin-top: 5px; }
+.spf .spf-replay-status { margin: 0; padding: 0 var(--transcript-pad) 5px; color: #3b4b73; font-size: 13px; }
+.spf .spf-replay-speaker {
+  position: relative;
+  display: block;
+  width: 1.2em;
+  height: 1em;
+}
+.spf .spf-replay-speaker::before {
+  content: "";
+  position: absolute;
+  inset: 0 .44em 0 0;
+  background: currentColor;
+  clip-path: polygon(0 32%, 31% 32%, 76% 8%, 100% 8%, 100% 92%, 76% 92%, 31% 68%, 0 68%, 0 32%, 13% 42%, 13% 58%, 37% 58%, 84% 84%, 88% 84%, 88% 16%, 84% 16%, 37% 42%, 13% 42%);
+}
+.spf .spf-replay-speaker::after {
+  content: "";
+  position: absolute;
+  inset: .18em 0 .18em .73em;
+  border-right: .085em solid currentColor;
+  border-radius: 50%;
+}

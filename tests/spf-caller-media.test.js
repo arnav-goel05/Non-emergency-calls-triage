@@ -43,6 +43,11 @@ function browser(t, outcomes = {}) {
     createAnalyser() {
       return { getFloatTimeDomainData(values) { values.fill(this.input.level()); } };
     }
+    createGain() {
+      const gain = { value: 1 };
+      const result = node(() => result.input.level() * gain.value);
+      return Object.assign(result, { gain });
+    }
     createDelay() {
       const delayTime = { value: 0 };
       return { ...node(() => providerSamples.get(now - delayTime.value * 1000) ?? 0), delayTime };
@@ -51,6 +56,7 @@ function browser(t, outcomes = {}) {
       const stream = new Stream([new Track()]);
       const destination = { stream };
       stream.level = () => destination.input.level();
+      stream.gated = () => destination.input.gain?.value === 0;
       return destination;
     }
   }
@@ -118,7 +124,7 @@ function browser(t, outcomes = {}) {
         now += 40;
         providerSamples.set(now, levels.provider);
         sample();
-        if (!audio.muted) heard.push(audio.srcObject.level());
+        if (!audio.muted && audio.srcObject) heard.push(audio.srcObject.level());
       }
     },
     flush: () => new Promise(resolve => setImmediate(resolve)),
@@ -173,26 +179,26 @@ test('remote playback survives an ordinary pause and suppresses stale sound duri
   const completions = () => state.posts.filter(item => item.id === 'provider-1' && item.state === 'completed');
   assert.equal(completions().length, 0);
   state.tick(360, { provider: 0.025, microphone: 0.04 });
-  assert.equal(state.audio.muted, false);
+  assert.equal(state.audio.srcObject.gated(), false);
   state.tick(320, { microphone: 0 });
   state.tick(1280, { microphone: 0.04 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(440, { provider: 0 });
   state.tick(160, { provider: 0.025 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
   await state.flush();
   assert.deepEqual(state.posts.filter(item => item.reason === 'local_interruption').map(item => item.id), ['provider-1']);
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2000 });
   state.tick(160);
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(320, { microphone: 0 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(280, { provider: 0 });
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2500 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(40, { provider: 0.025 });
-  assert.equal(state.audio.muted, false);
+  assert.equal(state.audio.srcObject.gated(), false);
   state.tick(200);
   await state.flush();
   assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
@@ -206,12 +212,12 @@ test('provider output survives a post-drain onset one sample before matching fre
   state.tick(680, { microphone: 0, provider: 0 });
   const before = state.heard.length;
   state.tick(40, { provider: 0.018 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2500 });
   state.tick(40, { provider: 0.025 });
   state.tick(1800);
   await state.flush();
-  assert.equal(state.audio.muted, false);
+  assert.equal(state.audio.srcObject.gated(), false);
   // The delayed stream starts from the original early sample, not the later burst.
   assert.equal(state.heard.slice(before).find(level => level > 0), 0.018);
   assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
@@ -224,7 +230,7 @@ test('provider output does not start during a natural pause within caller speech
   state.tick(640, { microphone: 0.04 });
   state.tick(600, { microphone: 0 });
   state.tick(160, { provider: 0.025 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(640, { microphone: 0.04 });
   await state.flush();
   assert.equal(state.posts.some(item => item.id === 'provider-1' && item.state === 'started'), false);
@@ -246,7 +252,7 @@ test('failed yield and a no-op playback report produce bounded visible recovery'
   await state.flush();
   assert.match(state.errors.at(-1), /AI audio did not come through/);
   assert.equal(state.statuses.at(-1), 'AI audio unavailable');
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
   assert.equal(state.utterance, undefined);
   assert.equal(state.posts.some(item => item.kind === 'playback' && item.id === 'provider-1'), false);
@@ -273,7 +279,7 @@ test('first raw caller activity suppresses pending native playback until the cal
   await state.voice.start();
   state.tick(200, { provider: 0.025 });
   state.tick(40, { microphone: 0.04 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   assert.equal(state.heard.some(level => level > 0), false);
   state.tick(160);
   await state.flush();
@@ -291,14 +297,14 @@ test('too-late proof leaves the burst muted, and fresh proof can recover a later
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2500 });
   state.tick(3100);
   await state.flush();
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   assert.equal(state.statuses.at(-1), 'AI audio unavailable');
   state.tick(400, { provider: 0 });
   state.tick(40, { provider: 0.018 });
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 8000 });
   state.tick(240, { provider: 0.025 });
   await state.flush();
-  assert.equal(state.audio.muted, false);
+  assert.equal(state.audio.srcObject.gated(), false);
   assert.equal(state.statuses.at(-1), undefined);
   assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
 });
@@ -310,7 +316,7 @@ test('missing output captions lead to a single local recovery while the micropho
   state.tick(1280, { microphone: 0.04 });
   state.tick(1200, { microphone: 0, provider: 0 });
   state.tick(1800, { provider: 0.025 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   await state.flush();
   const blocked = () => state.posts.filter(item => item.state === 'playback_blocked');
   assert.deepEqual(blocked().map(item => item.id), ['provider-1']);
@@ -320,7 +326,7 @@ test('missing output captions lead to a single local recovery while the micropho
   state.utterance.onend();
   state.tick(400, { provider: 0 });
   state.tick(2000, { provider: 0.025 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
   await state.flush();
   assert.equal(blocked().length, 1);
@@ -341,32 +347,32 @@ test('urgent local speech suppresses a stalled provider tail before and after th
   state.tick(800);
   state.utterance.onend();
   state.tick(40);
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   await state.flush();
   assert.deepEqual(state.posts.filter(item => item.id === 'provider-1').map(item => item.state), ['started', 'stalled', 'provider_yield']);
   assert.equal(state.posts.some(item => item.id === 'provider-2'), false);
   state.tick(280, { provider: 0 });
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-1', freshProviderStart: 2000 });
   state.tick(40, { provider: 0.025 });
-  assert.equal(state.audio.muted, false);
+  assert.equal(state.audio.srcObject.gated(), false);
 });
 
 test('provider output that begins while the caller already has the floor stays unheard', async (t) => {
   const state = browser(t);
   await state.voice.start();
   state.tick(640, { microphone: 0.04 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(7800, { provider: 0.025 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   await state.flush();
   assert.deepEqual(state.posts.filter(item => item.state === 'provider_yield').map(item => item.id), ['provider-gate-1']);
   assert.equal(state.posts.some(item => item.id === 'provider-1'), false);
   state.tick(400, { microphone: 0 });
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   state.tick(280, { provider: 0 });
   state.voice.update({ state: 'active', freshProviderSpeech: 'provider-gate-1', freshProviderStart: 9000 });
   state.tick(40, { provider: 0.025 });
-  assert.equal(state.audio.muted, false);
+  assert.equal(state.audio.srcObject.gated(), false);
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
   state.tick(200);
   await state.flush();
@@ -385,7 +391,7 @@ test('provider command failure does not begin recovery speech while the caller i
   state.tick(320, { microphone: 0 });
   await state.flush();
   assert.ok(state.posts.some(item => item.id === 'provider-1' && item.state === 'playback_blocked'));
-  assert.equal(state.audio.muted, true);
+  assert.equal(state.audio.srcObject.gated(), true);
   assert.equal(state.microphone.getAudioTracks()[0].enabled, true);
 });
 
