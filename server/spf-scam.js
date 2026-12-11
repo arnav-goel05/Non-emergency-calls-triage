@@ -39,8 +39,15 @@ const reportedTransfer = /\b(?:said|claimed|thought|assumed|told (?:me|us)|heard
 const payer = /\b(?:i|we)(?:\s+|'(?:ve|d)\s+)(?:(?:had|have|just|already|did|actually|might|may|could|think|i)\s+)*$/;
 const ownedPayment = /\b(?:my|our) (?:bank )?(?:account|payment|transfer|money)\b/;
 const otherTransfer = /\b(?:he|she|they|someone|somebody|you|(?:my|the) (?:friend|scammer|caller))\s+(?:(?:has|had|just|already)\s+)*(?:transferred|paid|wired|paynowed|lost|sent|made)\b/;
-const compromised = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|(?:shared|gave|entered|disclosed)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
-const noCompromise = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose)\b.{0,50}\b(?<credential>bank(?:ing)? (?:details|credentials|password|login)|card (?:details|number)|pin|otp|one[ -]time (?:password|code))\b|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b/i;
+const credentialNoun = /\b(?:bank(?:ing)? (?:details|credentials|password|login)|(?:bank )?account number|(?:credit |debit )?card (?:details|number)|one[ -]time (?:password|passcode|code|pin)|(?:verification|authentication|security) code|password|passcode|otp(?: code)?|pin(?: code)?)\b/i;
+const disclosureVerb = /(?:shared|gave|entered|disclosed|told|texted|provided|read out)\b/i;
+const credentialLead = /(?:i|we|he|she|they|you|my|our|the|their|his|her|did|never|not|using|with|after|before|while|without)\b/i;
+const disclosureLead = String.raw`(?:${credentialLead.source}|${disclosureVerb.source}|(?:read|recited|said|sent|showed|spoke|typed|copied|pasted|keyed|revealed)\b)`;
+const credentialGap = String.raw`(?:(?![.!?;]|\b(?:and|then|so|but)\s+${disclosureLead}|\b(?:would|will|should|can|could|never|did not|didn't)\b).){0,50}?`;
+const disclosedCredential = new RegExp(String.raw`\b(?:${disclosureVerb.source}|read(?=${credentialGap}${credentialNoun.source}\s+(?:aloud|out)\b))\b${credentialGap}(?<credential>${credentialNoun.source})`, 'i');
+const nonCredentialCompromise = /\b(?:(?:account|card) (?:is |was |has been )?(?:compromised|hacked)|unauthori[sz]ed (?:transaction|payment|transfer))\b/i;
+const compromise = text => disclosedCredential.exec(text) ?? nonCredentialCompromise.exec(text);
+const noCompromise = new RegExp(String.raw`\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:share|give|enter|disclose|tell|text|provide|read out)\b${credentialGap}(?<credential>${credentialNoun.source})|(?:account|card) (?:is|was|has) not (?:been )?(?:compromised|hacked))\b`, 'i');
 const noAccountAccess = /\b(?:nobody|no one)\s+(?:got into|accessed|logged in to|logged into)\s+(?:my|our)\s+(?:bank(?:ing)? account|(?:credit |debit )?card)\b/i;
 const accountDenialHedge = /\b(?:or (?:at least )?|at least )(?:i|we) (?:just )?hope\b/i;
 const timeWords = 'a few|a couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half an|an|a|\\d{1,3}';
@@ -74,45 +81,39 @@ function scamClauses(text) {
 }
 
 const splitClauses = text => scamClauses(text).map(clause => normalise(clause.text));
-const credentialValue = /\b(?:(?:my|our|the)\s+(?:(?:bank(?:ing)?\s+)?(?:password|login|passcode)|pin|otp|one[ -]time (?:password|code)|(?:bank )?account number|(?:credit |debit )?card number))\s*(?:is\b|was\b|:|(?=(?:s?\$\s*)?\d))/i;
+const disclosureStart = new RegExp(String.raw`^${disclosureLead}`, 'i');
+const explicitCaller = /^(?:i|we)\b/i;
 
-function credentialDisclosure(text) {
-  const denial = noCompromise.exec(text);
-  if (denial?.groups?.credential) {
-    const action = denial[0].slice(0, -denial.groups.credential.length);
-    const tail = text.slice(denial.index + denial[0].length);
-    const bareDenial = /\b(?:share|give|enter|disclose)\s+(?:(?:my|our|the|any)\s+)?$/i.test(action) &&
-      !tail.trim();
-    if (!bareDenial) return denial;
-  }
-  const exposure = compromised.exec(text);
-  return exposure?.groups?.credential ? exposure : credentialValue.exec(text);
-}
+function credentialFreeClauses(text, raw, start, sharedSubject = false) {
+  const mention = credentialNoun.exec(raw);
+  if (!mention) return [{ text, start, sharedSubject }];
 
-function separateTransferClauses(text, start, sharedSubject = false) {
-  const exposure = credentialDisclosure(text);
-  if (!exposure) return [{ text, start, sharedSubject }];
-
-  const prefix = text.slice(0, exposure.index);
-  const before = { text: prefix.replace(/\s*,?\s+\b(?:and|then|so)\s+(?:(?:i|we)\s+)?$/i, ''), start, sharedSubject };
-  const suffixStart = exposure.index + exposure[0].length;
-  const suffix = text.slice(suffixStart);
-  // A coordinated payment can share the subject of "I shared ... and paid".
-  // Inherit it only from a direct caller statement and never add it to evidence.
-  const subjectContinues = sharedSubject ||
-    /^(?:i|we)(?:'ve| (?:have|had))?(?: (?:just|already|also))?$/.test(normalise(prefix));
-  for (const boundary of suffix.matchAll(/\b(?:and|then|so)\s+/gi)) {
-    const after = suffixStart + boundary.index + boundary[0].length;
+  // A credential value can occur on either side of the noun. The raw text
+  // also includes quotes that would otherwise be masked during validation.
+  const before = text.slice(0, mention.index);
+  const boundaries = /\s*,?\s+\b(?:and|then|so|but)\s+|,\s+/gi;
+  const boundary = [...before.matchAll(boundaries)].find(match => {
+    const following = before.slice(match.index + match[0].length);
+    return disclosureStart.test(following) || !following.trim();
+  }) ?? /\s+(?:using|with|after|before|while|without)\s+(?:(?:my|our|the|their)\s+)?$/i.exec(before);
+  const safeBefore = boundary ? [{ text: text.slice(0, boundary.index), start, sharedSubject }] : [];
+  const disclosure = disclosedCredential.exec(text);
+  const subjectContinues = sharedSubject || disclosure &&
+    payer.test(text.slice(0, disclosure.index).trimStart().toLowerCase().replace(/\s+/g, ' '));
+  const suffixStart = mention.index + mention[0].length;
+  for (const separator of text.slice(suffixStart).matchAll(/\b(?:and|then|so|but)\s+/gi)) {
+    const after = suffixStart + separator.index + separator[0].length;
     const tail = text.slice(after);
-    if (/^(?:i|we)\b/i.test(tail)) return [before, ...separateTransferClauses(tail, start + after)];
+    if (explicitCaller.test(tail)) return [...safeBefore, ...credentialFreeClauses(tail, raw.slice(after), start + after)];
     if (subjectContinues && transfer.exec(normalise(tail))?.index === 0) {
-      return [before, ...separateTransferClauses(tail, start + after, true)];
+      return [...safeBefore, ...credentialFreeClauses(tail, raw.slice(after), start + after, true)];
     }
   }
-  return [before];
+  return safeBefore;
 }
 
-const transferClauses = text => scamClauses(text).flatMap(({ text, start }) => separateTransferClauses(text, start));
+const transferClauses = (text, raw = text) => scamClauses(text).flatMap(({ text: clause, start }) =>
+  credentialFreeClauses(clause, raw.slice(start, start + clause.length), start));
 const transferText = ({ text, sharedSubject }) => normalise(sharedSubject ? `I ${text}` : text);
 
 const sentAmount = new RegExp(`\\bi (?:have |had |just |already )*sent (?:them |the scammer )?(?:${amountNumber}) (?:(?:singapore|us|american|australian) )?dollars?\\b`);
@@ -147,7 +148,7 @@ export function isScamIntake(text) {
     !disclaimerContext.test(text) && (
       /\b(?:someone|they|he|she) (?:[^.!?]{0,65} )?(?:claimed|pretended) to be\b/i.test(text) ||
       /\b(?:suspicious (?:payment request|bank message)|unauthori[sz]ed (?:transaction|payment|transfer))\b/i.test(text) ||
-      bankContext.test(text) && compromised.test(normalise(text))
+      bankContext.test(text) && compromise(normalise(text))
     );
 }
 
@@ -213,6 +214,26 @@ function currencyCode(value) {
   return 'AUD';
 }
 
+function transferAssertion(clause) {
+  if (otherTransfer.test(clause) || reportedTransfer.test(clause) || conditionalTransfer.test(clause)) return null;
+  if (noTransfer.test(clause)) return 'not_transferred';
+  const explicit = transfer.exec(clause);
+  if (sentAmount.test(clause) || explicit && (
+    payer.test(clause.slice(0, explicit.index)) || /^i did transfer\b/.test(explicit[0]) ||
+    /^money /.test(explicit[0]) && ownedPayment.test(clause)
+  )) return 'transferred';
+  return null;
+}
+
+function callerCompromise(clause, exposure) {
+  if (!exposure.groups?.credential) return directExposure.test(clause);
+  if (exposure.groups.credential === 'pin' && /\b(?:map|location)\b/.test(clause)) return false;
+  const prefix = clause.slice(0, exposure.index);
+  if (payer.test(prefix)) return true;
+  const priorTransfer = /^(.*?)\s*,?\s+\b(?:and|then|so|but)\s+$/.exec(prefix);
+  return priorTransfer && transferAssertion(priorTransfer[1]) !== null;
+}
+
 export function validateScamFact({ field, value, text, context, contextRanges, uncertain = false, answerField, correctingAmount = false }) {
   if (typeof value !== 'string' || typeof text !== 'string' || !text.trim()) return null;
   const { exact, conversation } = callerAssertionEvidence({ text, context, contextRanges }, { omitReportedClaims: true });
@@ -220,41 +241,38 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
   const utterance = conversation.replace(/[’‘]/g, "'");
   const candidate = normalise(value);
   const clauses = splitClauses(utterance);
-  const scopedClauses = transferClauses(utterance);
-  const suppliedScope = !scamClauses(utterance).some(clause => credentialDisclosure(clause.text))
+  const rawUtterance = context ?? text;
+  const hasCredential = credentialNoun.test(rawUtterance);
+  const scopedClauses = transferClauses(utterance, rawUtterance);
+  const suppliedScope = !hasCredential
     ? scopedClauses
     : scopedClauses.filter(clause => contextRanges
       ? contextRanges.every(({ start, end }) => clause.start <= start && end <= clause.start + clause.text.length)
-      : normalise(clause.text).includes(captured));
+      : normalise(clause.text).includes(normalise(text)));
   const suppliedTransferClauses = suppliedScope.map(transferText);
   const flags = (clause, hedged = false) => ({ uncertain: uncertain || hedged || uncertainWords.test(clause) });
-  const openAnswer = field === answerField ||
-    field === SCAM_FIELDS.transferCurrency && answerField === SCAM_FIELDS.transferAmount;
+  const openAnswer = !hasCredential && (field === answerField ||
+    field === SCAM_FIELDS.transferCurrency && answerField === SCAM_FIELDS.transferAmount);
   const directDetail = pattern => openAnswer && pattern.test(candidate) &&
-    suppliedTransferClauses.findLast(clause => includesPhrase(clause, candidate) && !uncertainWords.test(clause) &&
-      !/\b(?:pin|otp|password|passcode|account number|card number)\b/.test(clause));
-  const transferAssertion = clause => {
-    if (otherTransfer.test(clause) || reportedTransfer.test(clause) || conditionalTransfer.test(clause)) return null;
-    if (noTransfer.test(clause)) return 'not_transferred';
-    const explicit = transfer.exec(clause);
-    if (sentAmount.test(clause) || explicit && (
-      payer.test(clause.slice(0, explicit.index)) || /^i did transfer\b/.test(explicit[0]) ||
-      /^money /.test(explicit[0]) && ownedPayment.test(clause)
-    )) return 'transferred';
-    return null;
-  };
+    suppliedTransferClauses.findLast(clause => includesPhrase(clause, candidate) && !uncertainWords.test(clause));
   const transferClause = scopedClauses.map(transferText).findLast(transferAssertion);
-  const correctionParts = utterance.split(correctionPhrase);
+  const correctionSource = hasCredential ? scopedClauses.map(transferText).join('\n') : utterance;
+  const correctionParts = correctionSource.split(correctionPhrase);
   const corrected = correctionParts.at(-1).split(negatedDetail)[0];
-  const correctedAmount = correctingAmount && standaloneAmountCorrection.exec(normalise(utterance))?.[1];
-  const supportedDetail = (pattern) => (
-    pattern.test(candidate) && includesPhrase(captured, candidate) && suppliedTransferClauses.length &&
-    transferAssertion(transferClause ?? '') !== 'not_transferred' &&
-    (correctionParts.length > 1 ? transferClauses(corrected).map(transferText) : suppliedTransferClauses)
+  const correctedAmount = !hasCredential && correctingAmount && standaloneAmountCorrection.exec(normalise(utterance))?.[1];
+  const supportedDetail = pattern => {
+    if (!pattern.test(candidate) || !includesPhrase(captured, candidate) ||
+        transferAssertion(transferClause ?? '') === 'not_transferred') return null;
+    if (hasCredential) {
+      if (correctionParts.length > 1 && !includesPhrase(normalise(corrected), candidate)) return null;
+      return suppliedTransferClauses.findLast(clause => includesPhrase(clause, candidate) &&
+        transferAssertion(clause) === 'transferred');
+    }
+    return (correctionParts.length > 1 ? transferClauses(corrected).map(transferText) : suppliedTransferClauses)
       .findLast(clause => includesPhrase(clause, candidate) &&
       (transferAssertion(clause) === 'transferred' || /\b(?:the (?:amount|transfer|payment) (?:was|went through)|it was)\b/.test(clause) ||
-        correctionParts.length > 1 && transferAssertion(transferClause ?? '') === 'transferred'))
-  );
+        correctionParts.length > 1 && transferAssertion(transferClause ?? '') === 'transferred'));
+  };
 
   switch (field) {
     case SCAM_FIELDS.transferStatus:
@@ -264,10 +282,11 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       }
       return null;
     case SCAM_FIELDS.accountCompromised: {
-      const clause = clauses.findLast(clause => accountDenial(clause) || compromised.test(clause));
+      const clause = clauses.findLast(clause => accountDenial(clause) || compromise(clause));
       if (!clause || !captured || !clause.includes(captured) && !captured.includes(clause) ||
-          reportedExposure.test(clause) || candidate === 'compromised' && !directExposure.test(clause)) return null;
+          reportedExposure.test(clause)) return null;
       const denied = Boolean(accountDenial(clause));
+      if (!denied && !callerCompromise(clause, compromise(clause))) return null;
       return candidate === (denied ? 'not_compromised' : 'compromised')
         ? { value: candidate, ...flags(clause, denied && accountDenialHedge.test(clause)) } : null;
     }
@@ -278,7 +297,7 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
     case SCAM_FIELDS.transferAmount: {
       const clause = supportedDetail(amountExpression) || directDetail(amountExpression) ||
         (correctedAmount === candidate && includesPhrase(captured, candidate) ? correctedAmount : null) ||
-        (openAnswer && /^[1-9]\d{0,5}(?:\.\d{1,2})?$/.test(candidate) && candidate === captured && clauses.includes(candidate)
+        (openAnswer && /^[1-9]\d{0,5}(?:\.\d{1,2})?$/.test(candidate) && candidate === captured && suppliedTransferClauses.includes(candidate)
           ? candidate : null);
       return clause ? { value: candidate, ...flags(clause), affectsRouting: false } : null;
     }
@@ -295,9 +314,10 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
         [SCAM_FIELDS.records]: recordsCue,
       };
       const transferScoped = field === SCAM_FIELDS.transferMethod || field === SCAM_FIELDS.transferCurrency;
-      const clause = (transferScoped ? suppliedTransferClauses : clauses)
+      const clause = (transferScoped || hasCredential ? suppliedTransferClauses : clauses)
         .findLast(clause => [...clause.matchAll(patterns[field])].some(match => normalise(match[1] ?? match[0]) === candidate));
       if (!clause || captured !== candidate) return null;
+      if (transferScoped && hasCredential && transferAssertion(clause) !== 'transferred') return null;
       const amountCurrency = field === SCAM_FIELDS.transferCurrency && correctedAmount &&
         [...correctedAmount.matchAll(currencyCue)].some(match => normalise(match[0]) === candidate);
       if (transferScoped && !amountCurrency && transferAssertion(clause) !== 'transferred' && clause !== supportedDetail(new RegExp('^' + escapeRegExp(candidate) + '$')) &&
@@ -360,9 +380,9 @@ function captureFacts(ledger, current, answerField) {
 
   const clauses = scamClauses(text.replace(/[’‘]/g, "'")).filter(clause => clause.text.trim()).reverse().map(clause => {
     const denial = accountDenial(clause.text);
-    return { ...clause, exposure: denial ?? compromised.exec(clause.text), denied: Boolean(denial) };
+    return { ...clause, exposure: denial ?? compromise(clause.text), denied: Boolean(denial) };
   });
-  const transferExcerpts = transferClauses(text.replace(/[’‘]/g, "'")).reverse();
+  const transferExcerpts = transferClauses(text.replace(/[’‘]/g, "'"), current.text).reverse();
   for (const excerpt of transferExcerpts) {
     const start = excerpt.start + excerpt.text.length - excerpt.text.trimStart().length;
     if (excerpt.text.trim() && binaryValues[SCAM_FIELDS.transferStatus].some(value =>
@@ -398,12 +418,20 @@ function captureFacts(ledger, current, answerField) {
   scan(SCAM_FIELDS.records, recordsCue);
   if (confirmed(ledger, SCAM_FIELDS.transferStatus)?.value !== 'transferred') return;
   correctingAmount = Boolean(confirmed(ledger, SCAM_FIELDS.transferAmount));
-  scan(SCAM_FIELDS.transferTiming, timingCue, true);
-  const amount = scan(SCAM_FIELDS.transferAmount, amountCue, true);
+  const hasCredential = credentialNoun.test(current.text);
+  const scanTransfer = (field, pattern, trimPrefix) => {
+    if (!hasCredential) return scan(field, pattern, trimPrefix);
+    for (const { text: excerpt, start } of transferExcerpts) {
+      const result = scan(field, pattern, trimPrefix, excerpt, start);
+      if (result) return result;
+    }
+  };
+  scanTransfer(SCAM_FIELDS.transferTiming, timingCue, true);
+  const amount = scanTransfer(SCAM_FIELDS.transferAmount, amountCue, true);
   if (!amount && answerField === SCAM_FIELDS.transferAmount) {
-    scan(SCAM_FIELDS.transferAmount, /^\s*([1-9]\d{0,5}(?:\.\d{1,2})?)\.?\s*$/g);
+    scanTransfer(SCAM_FIELDS.transferAmount, /^\s*([1-9]\d{0,5}(?:\.\d{1,2})?)\.?\s*$/g);
   }
-  scan(SCAM_FIELDS.transferMethod, methodCue);
+  scanTransfer(SCAM_FIELDS.transferMethod, methodCue);
   if (amount) scan(SCAM_FIELDS.transferCurrency, currencyCue, false, amount.candidate, amount.start);
 }
 
