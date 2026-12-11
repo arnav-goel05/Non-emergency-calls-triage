@@ -63,7 +63,6 @@ function fixtureClock() {
 
 function flowFor(state, speech) {
   if (state.handoff) return `${state.handoff.priority}-${state.handoff.status}`;
-  if (state.urgency === 'uncertain' && speech.at(-1)?.id === 'handoff-safety-question') return 'safety-question';
   if (state.outcome?.code === 'no_response') return 'no-response';
   if (state.outcome?.status === 'draft-ready') return 'filing';
   const action = state.nextSteps?.[0];
@@ -127,7 +126,7 @@ export async function runBaseline(fixture, createSpfPolicy) {
     if (eventId === 'scam-draft-review') return item.id.startsWith('scam-report-review-');
     return item.id === eventId;
   };
-  function play(eventId, state = 'completed') {
+  function play(eventId, interrupted = false) {
     const item = currentSpeech;
     if (eventId !== 'demo-disclosure' && !matchesSpeech(eventId, item)) {
       skippedPlayback.push({ expected: eventId, actual: item?.id ?? null });
@@ -136,8 +135,10 @@ export async function runBaseline(fixture, createSpfPolicy) {
     const id = item?.id ?? eventId;
     playback(id, 'started');
     clock.advance(400);
-    if (state === 'interrupted') startedInterruption = id;
-    if (state !== 'completed') return;
+    if (interrupted) {
+      startedInterruption = id;
+      return;
+    }
     currentSpeech = undefined;
     playback(id, 'completed');
   }
@@ -187,7 +188,7 @@ export async function runBaseline(fixture, createSpfPolicy) {
         append(step, onset + 1);
         clock.advance(850);
       } else if (step.kind.endsWith('playback')) {
-        play(step.id, step.kind === 'playback' ? 'completed' : step.kind.split('_')[0]);
+        play(step.id, step.kind === 'interrupted_playback');
       } else {
         if (step.state === 'muted') {
           media('muted');
