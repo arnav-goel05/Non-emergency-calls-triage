@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createSpfTranscript } from '../public/spf-transcript.js';
+
+test('the Operator transcript updates evidence on existing turns and focuses the selected excerpt', t => {
+  const document = { createElement: tag => new Element(tag) };
+  class Element {
+    children = [];
+    dataset = {};
+    constructor(tag) { this.tag = tag; }
+    get firstElementChild() { return this.children.find(node => node instanceof Element); }
+    append(...children) {
+      for (const child of children) {
+        if (child instanceof Element) child.parent = this;
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...children) {
+      this.children = [];
+      this.append(...children);
+    }
+    closest(tag) { return this.tag === tag ? this : this.parent?.closest(tag); }
+    focus() { document.activeElement = this; }
+    scrollIntoView() { this.scrolled = true; }
+  }
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: document, configurable: true });
+  t.after(() => {
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else delete globalThis.document;
+  });
+
+  const container = new Element('ol');
+  const empty = new Element('p');
+  const note = new Element('p');
+  const view = createSpfTranscript({ container, empty, note });
+  const fragments = [
+    { eventId: 'first', text: 'I think it was the North South Line.', speaker: 'caller', streamId: 'caller:provider', offsetMs: 2400 },
+    { eventId: 'question', text: 'Which MRT line?', speaker: 'assistant', streamId: 'assistant:application', offsetMs: 4300 },
+    { eventId: 'corrected', text: 'It was the Downtown Line.', speaker: 'caller', streamId: 'caller:provider', offsetMs: 7800 },
+  ];
+  const first = { value: 'North-South Line', uncertain: true, evidence: [{ eventId: 'first', start: 19, end: 35 }] };
+  const current = { label: 'MRT line', value: 'Downtown Line', evidence: [{ eventId: 'corrected', start: 11, end: 24 }], superseded: [first] };
+  view.render({ transcript: fragments, details: [{ label: 'MRT line', ...first }] });
+  assert.equal(container.children[0].children[1].children[0].textContent, 'MRT line · North-South Line · Uncertain');
+  view.highlight(first.evidence);
+
+  view.render({ transcript: fragments, details: [current] });
+  const [initial, atlas, corrected] = container.children;
+  assert.deepEqual(container.children.map(row => row.dataset.speaker), ['caller', 'assistant', 'caller']);
+  assert.equal(atlas.children[1].children[0], 'Atlas AI · ');
+  assert.equal(atlas.children[1].children[1].textContent, '0:04');
+  const originalFlag = initial.children[1].children[0];
+  assert.equal(originalFlag.textContent, 'MRT line · North-South Line · Superseded · Uncertain');
+  assert.equal(originalFlag.dataset.tone, 'amber');
+  assert.equal(corrected.children[1].children[0].textContent, 'MRT line · Downtown Line');
+  assert.equal(document.activeElement, initial);
+  assert.equal(initial.children[0].children[0].firstElementChild.textContent, 'North South Line');
+
+  view.highlight(current.evidence);
+  assert.equal(document.activeElement, corrected);
+  assert.equal(corrected.children[0].children[0].firstElementChild.textContent, 'Downtown Line');
+  assert.equal(corrected.children[0].children[0].scrolled, true);
+  view.reset();
+  assert.equal(container.children.length, 0);
+  assert.equal(container.hidden, true);
+  assert.equal(empty.hidden, false);
+});

@@ -3,13 +3,13 @@ import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
 import { createSpfScenarios } from './spf-scenarios.js';
 import { createSpfMap } from './spf-map.js';
+import { createSpfTranscript } from './spf-transcript.js';
 
 const element = (id) => document.getElementById(id);
 const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
 const sessionKey = 'atlas-spf-session';
 const clock = createCallClock();
 const listeners = new Map();
-const fragmentNodes = new Map();
 const credentialPattern = /^([a-f0-9]{24})\.([a-f0-9]{64})$/;
 let credentials;
 let currentView = sharedCaller ? 'caller' : 'operator';
@@ -17,12 +17,13 @@ let eventStream;
 let localCallerStream;
 let snapshot;
 let roleRevision = 0;
-let evidenceAnchors = [];
-let transcriptVersion;
 let retainedDashboard;
 let localStatus = '';
 let sessionChanging = false;
 let operatorAnswering = false;
+const transcript = sharedCaller ? null : createSpfTranscript({
+  container: element('messages'), empty: element('empty'), note: element('transcript-note'),
+});
 const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'), {
   headers: { Authorization: 'Bearer ' + credentials.operatorToken },
 }));
@@ -205,87 +206,8 @@ function renderResults(id, emptyId, records) {
   }));
 }
 
-function applyHighlights() {
-  const byEvent = new Map();
-  for (const anchor of evidenceAnchors) {
-    if (!byEvent.has(anchor.eventId)) byEvent.set(anchor.eventId, []);
-    byEvent.get(anchor.eventId).push(anchor);
-  }
-  for (const [id, node] of fragmentNodes) {
-    const ranges = byEvent.get(id);
-    const original = node.dataset.text;
-    if (!ranges) {
-      if (node.firstElementChild) node.textContent = original;
-      continue;
-    }
-    const contents = [];
-    let end = 0;
-    for (const range of ranges.sort((a, b) => (a.start ?? 0) - (b.start ?? 0))) {
-      const start = Math.max(end, Math.min(original.length, range.start ?? 0));
-      const nextEnd = Math.max(start, Math.min(original.length, range.end ?? original.length));
-      contents.push(original.slice(end, start), textNode('mark', original.slice(start, nextEnd)));
-      end = nextEnd;
-    }
-    contents.push(original.slice(end));
-    node.replaceChildren(...contents);
-  }
-}
-
 export function highlightFragments(anchors) {
-  evidenceAnchors = Array.isArray(anchors) ? anchors.map((anchor) => typeof anchor === 'string' ? { eventId: anchor } : anchor) : [];
-  applyHighlights();
-  const first = evidenceAnchors.map((anchor) => fragmentNodes.get(anchor.eventId)).find(Boolean);
-  first?.closest('li')?.focus({ preventScroll: true });
-  first?.scrollIntoView({ block: 'nearest' });
-}
-
-function renderTranscript(fragments) {
-  if (transcriptVersion === fragments.length) return;
-  transcriptVersion = fragments.length;
-  const container = element('messages');
-  const stickToBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
-  const groups = [];
-  const previousBySpeaker = new Map();
-  for (const fragment of fragments) {
-    if (fragment.streamId === 'assistant:application') previousBySpeaker.clear();
-    const start = fragment.displayOffsetMs ?? fragment.offsetMs;
-    const end = fragment.displayEndMs ?? fragment.endMs ?? start;
-    const previous = previousBySpeaker.get(fragment.speaker);
-    if (previous && previous.streamId === fragment.streamId && start - previous.end <= 1550) {
-      previous.fragments.push(fragment);
-      previous.end = Math.max(previous.end, end);
-    } else {
-      const group = {
-        speaker: fragment.speaker, streamId: fragment.streamId, start, end, fragments: [fragment],
-      };
-      previousBySpeaker.set(fragment.speaker, group);
-      groups.push(group);
-    }
-  }
-  fragmentNodes.clear();
-  container.replaceChildren(...groups.map((group) => {
-    const row = document.createElement('li');
-    row.className = 'turn';
-    row.tabIndex = -1;
-    const timestamp = textNode('time', formatTime(group.start));
-    timestamp.dateTime = `PT${Math.floor(group.start / 1000)}S`;
-    const text = document.createElement('p');
-    text.append(textNode('strong', group.speaker === 'caller' ? 'Caller' : 'Atlas AI'), ' ');
-    for (const fragment of group.fragments) {
-      const part = textNode('span', fragment.text, 'spf-fragment');
-      part.dataset.eventId = fragment.eventId;
-      part.dataset.text = fragment.text;
-      fragmentNodes.set(fragment.eventId, part);
-      text.append(part);
-    }
-    row.append(timestamp, text);
-    return row;
-  }));
-  element('empty').hidden = fragments.length > 0;
-  element('transcript-note').hidden = fragments.length === 0;
-  container.hidden = fragments.length === 0;
-  applyHighlights();
-  if (stickToBottom && evidenceAnchors.length === 0) container.scrollTop = container.scrollHeight;
+  transcript?.highlight(anchors);
 }
 
 function handoffLocksView() {
@@ -322,7 +244,7 @@ function applySnapshot(data) {
     renderOverview(data);
     renderResults('details', 'details-empty', data.details);
     renderResults('next-steps', 'steps-empty', data.nextSteps);
-    renderTranscript(data.transcript ?? []);
+    transcript.render(data);
   } else {
     callerVoice.update(data);
     if (data.state === 'review') localStatus = '';
@@ -339,10 +261,8 @@ function clearSession() {
   localCallerStream = undefined;
   snapshot = undefined;
   retainedDashboard = undefined;
-  transcriptVersion = undefined;
-  evidenceAnchors = [];
-  fragmentNodes.clear();
-  for (const id of ['messages', 'overview', 'details', 'next-steps']) element(id).replaceChildren();
+  transcript?.reset();
+  for (const id of ['overview', 'details', 'next-steps']) element(id).replaceChildren();
   element('caller-link').value = '';
   localStatus = '';
   credentials = undefined;

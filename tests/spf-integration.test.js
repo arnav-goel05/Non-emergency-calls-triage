@@ -187,6 +187,44 @@ test('SPF HTTP and SSE show an evidenced MRT correction, suppress stale routing 
   }
 });
 
+test('SPF keeps the actual MRT rehearsal evidence for the uncertain line and confirmed correction', async t => {
+  const call = await scenario(t);
+  const [opening] = call.say('I left a grey backpack on an MRT train about twenty minutes ago. Can you tell me who to contact?');
+  await call.play((await call.speech()).id);
+  const [original] = call.say('I think it was the North South Line. I don’t have any reason to think someone stole it.');
+  const initial = await call.state();
+  const item = initial.details.find(detail => detail.label === 'Lost item');
+  assert.equal(item.value, 'grey backpack');
+  assert.equal(item.evidence[0].eventId, opening.event_id);
+  const uncertainLine = initial.details.find(detail => detail.label === 'MRT line');
+  assert.equal(uncertainLine.value, 'North-South Line');
+  assert.equal(uncertainLine.uncertain, true);
+  assert.equal(uncertainLine.evidence[0].eventId, original.event_id);
+
+  const clarification = await call.speech();
+  assert.match(clarification.text, /Which MRT line/);
+  await call.play(clarification.id);
+  const [correction] = call.say('Sorry, I checked my journey. It was the Downtown Line, not the North South Line.');
+  const current = await call.speech();
+  assert.match(current.text, /SBS Transit Lost & Found/);
+  await call.play(current.id);
+
+  const dashboard = await call.state();
+  const line = dashboard.details.find(detail => detail.label === 'MRT line');
+  assert.equal(line.value, 'Downtown Line');
+  assert.equal(line.uncertain, false);
+  assert.equal(line.evidence[0].eventId, correction.event_id);
+  assert.deepEqual(line.superseded, [{
+    value: 'North-South Line', uncertain: true, evidence: uncertainLine.evidence,
+  }]);
+  assert.ok(dashboard.transcript.some(fragment => fragment.eventId === original.event_id));
+  assert.ok(dashboard.transcript.some(fragment => fragment.eventId === correction.event_id));
+  assert.ok(dashboard.transcript.some(fragment => fragment.speaker === 'assistant' && fragment.text === current.text));
+  assert.equal(dashboard.outcome.route, 'sbs-transit');
+  assert.equal(dashboard.handoff, null);
+  assert.equal(Object.hasOwn((await call.caller()).data, 'transcript'), false);
+});
+
 test('SPF keeps an unstarted routing question on hold until a caller correction settles', async t => {
   const call = await scenario(t);
   call.say('I lost my bag on an MRT train. I don’t think someone stole it.');
