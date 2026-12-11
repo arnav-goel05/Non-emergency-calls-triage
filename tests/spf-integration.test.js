@@ -65,6 +65,8 @@ async function snapshots(url, token) {
   };
 }
 
+const scamRows = state => state.details.flatMap(group => group.rows ?? []);
+
 async function scenario(t, { providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio } = {}) {
   const clock = fixtureClock();
   const commands = [];
@@ -264,7 +266,7 @@ test('SPF keeps an unstarted routing question on hold until a caller correction 
 
 test('SPF bank guidance completes once before draft review and correction', async t => {
   const call = await scenario(t);
-  call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');
+  call.say('I think I’ve been scammed. I transferred S$480 by PayNow about ten minutes ago. Someone on WhatsApp claimed to be from my bank. I still have the transaction screenshot.');
   const bank = await call.speech();
   assert.equal(bank.id, 'scam-bank-first');
   assert.match(bank.text, /^Call your bank immediately/);
@@ -275,16 +277,20 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   call.clock.tick(31);
   assert.equal((await call.speech()).id, bank.id);
   await call.playback(bank.id, 'completed');
+  const offer = await call.speech();
+  assert.equal(offer.id, 'scam-offer-report-draft');
+  await call.play(offer.id);
+  call.say('Can you help me prepare a police report summary?');
   const review = await call.speech();
-  assert.match(review.text, /four hundred and eighty dollars ten minutes ago/);
+  assert.match(review.text, /S\$480 ten minutes ago via PayNow/);
   // An early yes while the readback is still playing has no effect.
   await call.playback(review.id, 'started');
   call.say('Yes.');
   assert.notEqual((await call.state()).outcome.status, 'draft-ready');
   await call.playback(review.id, 'completed');
-  call.say('Correction, it was four hundred and eighty-five dollars.');
+  call.say('Correction, it was S$485.');
   const corrected = await call.speech();
-  assert.match(corrected.text, /four hundred and eighty-five dollars/);
+  assert.match(corrected.text, /S\$485/);
   await call.playback(corrected.id, 'started');
   call.clock.tick(80);
   const browserEnd = call.clock.now();
@@ -305,16 +311,135 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   assert.equal(ready.outcome.status, 'draft-ready');
   assert.equal(ready.outcome.reportSubmitted, false);
   assert.match((await call.speech()).text, /still need to file/);
-  assert.match(ready.nextSteps[0].sources[0].url, /scamshield/);
+  assert.equal(ready.urgency, 'Routine');
+  assert.equal(ready.nextSteps[0].playbackStatus, 'played');
+  assert.equal(ready.nextSteps[0].tone, 'amber');
+  assert.match(ready.nextSteps[0].sources[1].url, /scamshield.*bank/);
+  const filing = ready.nextSteps[1];
+  assert.equal(filing.title, 'File the police report');
+  assert.match(filing.sources[0].url, /police\.gov\.sg/);
+  assert.equal(filing.playbackStatus, 'pending');
+  await call.play(filing.speechId);
+  const currentFiling = (await call.state()).nextSteps[1];
+  assert.equal(currentFiling.playbackStatus, 'played');
+  assert.ok((await call.state()).transcript.some(event => event.eventId === currentFiling.speechId));
   assert.deepEqual(ready.nextSteps[0].transcriptFlag, {
     tone: 'amber', label: 'Contact your bank first', speechId: bank.id,
   });
-  const amount = ready.details.find(detail => detail.label === 'Transfer amount');
-  assert.ok(amount?.evidence.length);
-  assert.ok(amount.superseded[0].evidence.length);
+  const amount = scamRows(ready).find(detail => detail.label === 'Transfer amount');
+  assert.equal(amount.value, 'S$485');
+  assert.equal(amount.superseded[0].value, 'S$480');
+  assert.notEqual(amount.evidence[0].eventId, amount.superseded[0].evidence[0].eventId);
+  assert.equal(scamRows(ready).find(row => row.label === 'Contact method').value, 'WhatsApp');
+  assert.equal(scamRows(ready).find(row => row.label === 'Claimed identity').value, 'my bank');
+  assert.equal(scamRows(ready).find(row => row.label === 'Supporting records').value, 'screenshot');
+  assert.ok(ready.details[0].gaps.includes('Recipient (optional)'));
+  assert.ok(ready.details[0].gaps.includes('Transaction reference (optional)'));
   const diagnostics = JSON.stringify(await call.operator('/diagnostics'));
   assert.doesNotMatch(diagnostics, /four hundred|transferred/);
   assert.equal((await call.caller('/diagnostics')).status, 403);
+});
+
+test('SPF confirms transfer and card exposure separately before showing ScamShield', async t => {
+  const call = await scenario(t);
+  call.say('I received a suspicious payment request on WhatsApp.');
+  await call.play('scam-check-transfer');
+  const [answer] = call.say('No.');
+  const account = await call.speech();
+  assert.equal(account.id, 'scam-check-account');
+  assert.doesNotMatch(account.text, /PIN|OTP|password|number/);
+  await call.play(account.id);
+  call.say('No.');
+  const help = await call.state();
+  assert.equal(scamRows(help).find(row => row.label === 'Money transfer').evidence[0].eventId, answer.event_id);
+  assert.equal(help.nextSteps.length, 1);
+  assert.equal(help.nextSteps[0].speechId, 'scamshield-check');
+  assert.equal(help.nextSteps[0].playbackStatus, 'pending');
+  assert.match(help.nextSteps[0].text, /1799/);
+  await call.play('scamshield-check');
+  assert.equal((await call.state()).nextSteps[0].playbackStatus, 'played');
+  assert.equal(await call.speech(), undefined);
+});
+
+test('SPF keeps a declined draft out of the report questionnaire', async t => {
+  const call = await scenario(t);
+  call.say('I think I was scammed. I transferred the money.');
+  const pending = await call.state();
+  assert.equal(pending.urgency, 'Routine');
+  assert.equal(pending.nextSteps[0].playbackStatus, 'pending');
+  assert.match(pending.nextSteps[0].sources[1].url, /bank-s-anti-scam-hotline/);
+  await call.playback('scam-bank-first', 'started');
+  assert.equal((await call.state()).nextSteps[0].playbackStatus, 'playing');
+  call.say('Yes.');
+  await call.playback('scam-bank-first', 'completed');
+  const offer = await call.speech();
+  assert.equal(offer.id, 'scam-offer-report-draft');
+  await call.play(offer.id);
+  call.say('No, thanks.');
+  assert.equal(await call.speech(), undefined);
+  const dashboard = await call.state();
+  assert.equal(dashboard.outcome.status, 'guidance-given');
+  assert.deepEqual(dashboard.nextSteps.map(action => action.title), ['Contact your bank first']);
+  assert.ok(dashboard.details[0].gaps.includes('Amount'));
+  assert.ok(dashboard.details[0].gaps.includes('Approximate time'));
+  assert.ok(dashboard.details[0].gaps.includes('Recipient (optional)'));
+});
+
+test('SPF asks only missing draft basics and moves on when the caller does not know', async t => {
+  const call = await scenario(t);
+  call.say('I was scammed. I transferred the money by PayNow.');
+  await call.play('scam-bank-first');
+  await call.play('scam-offer-report-draft');
+  call.say('Yes.');
+  const amount = await call.speech();
+  assert.equal(amount.id, 'scam-report-amount');
+  await call.play(amount.id);
+  call.say('S$485.');
+  const timing = await call.speech();
+  assert.equal(timing.id, 'scam-report-timing');
+  await call.play(timing.id);
+  call.say("I don't know.");
+  const review = await call.speech();
+  assert.match(review.id, /^scam-report-review-/);
+  assert.match(review.text, /S\$485 via PayNow/);
+  const dashboard = await call.state();
+  assert.ok(dashboard.details[0].gaps.includes('Approximate time'));
+  assert.equal(scamRows(dashboard).find(row => row.label === 'Currency').value, 'SGD');
+});
+
+test('SPF preserves self-reported banking exposure without putting a credential in captured details', async t => {
+  const call = await scenario(t);
+  call.say('I clicked a scam link. My friend said he gave the scammer his PIN.');
+  assert.equal((await call.speech()).id, 'scam-check-transfer');
+  await call.play('scam-check-transfer');
+  call.say('No.');
+  await call.play('scam-check-account');
+  call.say('I gave 123456 to the scammer as my OTP.');
+  assert.equal((await call.speech()).id, 'scam-bank-first');
+  const state = await call.state();
+  assert.equal(scamRows(state).find(row => row.label === 'Bank account or card').value, 'Reported compromise');
+  assert.doesNotMatch(JSON.stringify([state.details, state.nextSteps]), /123456/);
+});
+
+test('SPF uses the fallback wording once when a scam question is interrupted before completion', async t => {
+  const call = await scenario(t);
+  call.say('I think this was a scam.');
+  const initial = await call.speech();
+  assert.equal(initial.id, 'scam-check-transfer');
+  await call.playback(initial.id, 'started');
+  const interrupt = ({ id }) => call.caller('/media', {
+    attempt: call.attempt, kind: 'playback', id, state: 'interrupted', reason: 'local_interruption',
+  });
+  assert.equal((await interrupt(initial)).status, 200);
+  call.say('Yes.');
+  const retry = await call.speech();
+  assert.equal(retry.id, 'scam-check-transfer:fallback');
+  assert.equal(retry.text, initial.text);
+  await call.playback(retry.id, 'started');
+  assert.equal((await interrupt(retry)).status, 200);
+  call.say('Yes.');
+  assert.equal(await call.speech(), undefined);
+  assert.equal((await call.state()).nextSteps.length, 0);
 });
 
 function replayBody(metadata) {
@@ -402,7 +527,7 @@ test('SPF replay is attempt-bound and operator-only, and excludes silence, gated
 
 test('SPF replay identifies only application guidance heard through browser speech', async t => {
   const call = await scenario(t);
-  const [caller] = call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');
+  const [caller] = call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago. Can you help me prepare a police report summary?');
   const bank = await call.speech();
   await call.play(bank.id);
   const review = await call.speech();
@@ -553,7 +678,7 @@ test('SPF reset closes incomplete recording uploads and frees their shared reser
 test('SPF bank guidance and dynamic scam readback return PCM when native speech fails', async t => {
   const fallback = createSpfSpeechAudio({ nativeSpeech: async () => { throw new Error('Voice unavailable'); } });
   const call = await scenario(t, { speechAudio: fallback });
-  call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago.');
+  call.say('I think I’ve been scammed. I transferred four hundred and eighty dollars by PayNow about ten minutes ago. Can you help me prepare a police report summary?');
   const bank = await call.speech();
   const bankResponse = await call.speechAudio(bank.id);
   await call.play(bank.id);
@@ -974,7 +1099,7 @@ test('SPF urgent takeover with no provider finalization keeps human audio unavai
 
 test('SPF uses observed mic onset for draft confirmation and keeps readback order in the operator transcript', async t => {
   const call = await scenario(t);
-  call.fragment('I was scammed. I transferred $480 today.', 'input', 0);
+  call.fragment('I was scammed. I transferred $480 today. Can you help me prepare a police report summary?', 'input', 0);
   call.clock.tick(31);
   await call.play((await call.speech()).id);
 
@@ -1030,7 +1155,7 @@ test('SPF can accept a fresh joke decline whose captions use the provider clock'
 
 test('SPF restarts interrupted bank guidance after a correction and requires audible completion before draft review', async t => {
   const call = await scenario(t);
-  call.say('I was scammed. I transferred $480 ten minutes ago.');
+  call.say('I was scammed. I transferred $480 ten minutes ago. Can you help me prepare a police report summary?');
   const bank = await call.speech();
   assert.equal(bank.id, 'scam-bank-first');
   await call.playback(bank.id, 'started');
@@ -1051,7 +1176,7 @@ test('SPF restarts interrupted bank guidance after a correction and requires aud
   const resumed = await call.speech();
   assert.notEqual(resumed.id, bank.id);
   assert.equal(resumed.text, bank.text);
-  assert.equal((await call.state()).details.find(({ label }) => label === 'Transfer amount').value, '$485');
+  assert.equal(scamRows(await call.state()).find(({ label }) => label === 'Transfer amount').value, '$485');
 
   await call.play(resumed.id);
   const review = await call.speech();
@@ -1059,7 +1184,7 @@ test('SPF restarts interrupted bank guidance after a correction and requires aud
   call.delegate('repeat_lookup');
   call.say('Okay.');
   assert.equal((await call.speech()).id, review.id);
-  assert.equal((await call.state()).nextSteps[0].title, 'Bank guidance given');
+  assert.equal((await call.state()).nextSteps[0].title, 'Contact your bank first');
 });
 
 test('SPF suppresses stale native audio recovery after a spoken draft review and still recovers on an unserved turn', async t => {
@@ -1069,7 +1194,7 @@ test('SPF suppresses stale native audio recovery after a spoken draft review and
 
   await call.media('speech_started', 1000);
   assert.deepEqual((await post('provider_yield')).data, { ok: true, outcome: 'requested' });
-  call.fragment('I was scammed. I transferred $480 ten minutes ago.');
+  call.fragment('I was scammed. I transferred $480 ten minutes ago. Can you help me prepare a police report summary?');
   await call.media('speech_ended');
   call.clock.tick(31);
   await call.play('scam-bank-first');
@@ -1092,7 +1217,7 @@ test('SPF suppresses stale native audio recovery after a spoken draft review and
 
 test('SPF holds native recovery behind a same-clock confirmation while the last caption settles', async t => {
   const call = await scenario(t, { fragmentQuietMs: 850, noCaptionMs: 1800 });
-  call.fragment('I was scammed. I transferred $480 ten minutes ago.', 'input', 10);
+  call.fragment('I was scammed. I transferred $480 ten minutes ago. Can you help me prepare a police report summary?', 'input', 10);
   call.clock.tick(850);
   await call.play('scam-bank-first');
   const review = await call.speech();
@@ -1126,7 +1251,7 @@ test('SPF holds native recovery behind a same-clock confirmation while the last 
 
 test('SPF matches a grouped correction across two microphone bursts and preserves the next audible answer', async t => {
   const call = await scenario(t, { fragmentQuietMs: 850, noCaptionMs: 1800 });
-  call.fragment('I was scammed. I transferred $480 ten minutes ago.', 'input', 10);
+  call.fragment('I was scammed. I transferred $480 ten minutes ago. Can you help me prepare a police report summary?', 'input', 10);
   call.clock.tick(850);
   await call.play('scam-bank-first');
   const old = await call.speech();

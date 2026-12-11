@@ -25,11 +25,17 @@ function scenario() {
     return evidence;
   }
 
-  return { scam: createScamIntake(ledger), hear, capture, discloseTransfer };
+  const scam = createScamIntake(ledger);
+  function receive(text, offsetMs, options) {
+    const evidence = hear(text, offsetMs);
+    return scam.receive({ text, evidence: () => evidence }, options);
+  }
+
+  return { scam, hear, capture, discloseTransfer, receive };
 }
 
 test('bank guidance has the first stable speech ID until playback completes', () => {
-  const { scam, hear, capture } = scenario();
+  const { scam, hear, capture, receive } = scenario();
   const evidence = hear('I transferred money five minutes ago.', 50);
   assert.ok(capture(SCAM_FIELDS.transferStatus, 'transferred', evidence));
   const bank = scam.decision();
@@ -40,15 +46,20 @@ test('bank guidance has the first stable speech ID until playback completes', ()
   assert.equal(scam.snapshot().reportDraft, null);
 
   assert.ok(capture(SCAM_FIELDS.transferTiming, 'five minutes ago', evidence));
-  assert.equal(scam.playback({ id: bank.id, state: 'started' }), false);
+  assert.equal(scam.playback({ id: bank.id, state: 'started' }), true);
   assert.equal(scam.playback({ id: 'scam-report-review-1', state: 'completed' }), false);
   assert.equal(scam.decision().id, bank.id);
   assert.equal(scam.decision().text, bank.text);
-  assert.equal(scam.playback({ id: bank.id, state: 'interrupted' }), false);
-  assert.equal(scam.decision().id, bank.id);
+    assert.equal(scam.decision().id, bank.id);
   assert.equal(scam.playback({ id: bank.id, state: 'completed' }), true);
   assert.equal(scam.playback({ id: bank.id, state: 'completed' }), false);
 
+  const offer = scam.decision();
+  assert.equal(offer.id, 'scam-offer-report-draft');
+  assert.equal(scam.snapshot().reportDraft, null);
+  receive('Can you help me prepare a police report summary?', 400);
+  assert.equal(scam.decision().id, 'scam-report-amount');
+  receive('S$485.', 500, { question: scam.decision() });
   const followUp = scam.decision();
   assert.match(followUp.text, /five minutes ago/);
   assert.equal(followUp.sources[0], SCAM_SOURCES.report);
@@ -58,9 +69,10 @@ test('bank guidance has the first stable speech ID until playback completes', ()
 });
 
 test('a caller correction invalidates the old draft, and only a new reviewed revision can become ready', () => {
-  const { scam, hear, capture, discloseTransfer } = scenario();
+  const { scam, hear, capture, discloseTransfer, receive } = scenario();
   const transfer = discloseTransfer();
   assert.equal(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 250 }), true);
+  receive('Can you help me prepare a police report summary?', 265);
   const firstDraft = scam.decision();
   assert.match(firstDraft.text, /600 dollars ten minutes ago/);
   const early = hear('Yes.', 290);
@@ -100,7 +112,7 @@ test('a caller correction invalidates the old draft, and only a new reviewed rev
   const changed = hear('I was mistaken, the payment failed.', 710);
   assert.ok(capture(SCAM_FIELDS.transferStatus, 'not_transferred', changed));
   assert.equal(scam.snapshot().reportDraft, null);
-  assert.equal(scam.snapshot().bank.status, 'advice-delivered');
+  assert.equal(scam.snapshot().bank.status, 'not-required');
 });
 
 test('account compromise gets the same bank advice without asking for a credential value', () => {
@@ -160,9 +172,10 @@ test('a suspicion about being scammed does not make a separate affirmed transfer
 });
 
 test('draft review checks the latest complete caller utterance and preserves exact multi-fragment evidence', () => {
-  const { scam, hear, discloseTransfer } = scenario();
+  const { scam, hear, discloseTransfer, receive } = scenario();
   discloseTransfer();
   scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 250 });
+  receive('Can you help me prepare a police report summary?', 265);
   const draft = scam.decision();
   scam.playback({ id: draft.id, state: 'completed', offsetMs: 400 });
   const head = hear('Yes', 410, 'caller', { streamId: 'qualified', sequence: 1 });
@@ -178,9 +191,10 @@ test('draft review checks the latest complete caller utterance and preserves exa
 });
 
 test('a report approval cannot use a partial span or an older caller utterance', () => {
-  const { scam, hear, discloseTransfer } = scenario();
+  const { scam, hear, discloseTransfer, receive } = scenario();
   discloseTransfer();
   scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 250 });
+  receive('Can you help me prepare a police report summary?', 265);
   const draft = scam.decision();
   scam.playback({ id: draft.id, state: 'completed', offsetMs: 400 });
   const initial = hear('Yes.', 410);
