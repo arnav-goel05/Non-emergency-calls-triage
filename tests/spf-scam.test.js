@@ -140,6 +140,78 @@ test('a cross-clause credential is absent from transfer fields, bank speech and 
   assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, bank, review, scam.snapshot()]), /987654/);
 });
 
+test('a detached currency-looking adjunct does not become transfer evidence before or after its explanation', () => {
+  for (const separate of [false, true]) {
+    const { ledger, scam, receive } = scenario();
+    const payment = 'I transferred S$480 through PayNow ten minutes ago';
+    const assertion = payment + ', with S$987654.';
+    receive(separate ? assertion : assertion + ' It was my OTP.', 100);
+    const assertSafeFacts = () => {
+      const status = ledger.get(SCAM_FIELDS.transferStatus);
+      assert.equal(status.value, 'transferred');
+      assert.deepEqual(status.evidence.map(({ text }) => text), [payment]);
+      assert.deepEqual(ledger.get(SCAM_FIELDS.transferAmount).evidence.map(({ text }) => text), ['S$480']);
+      assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, scam.snapshot()]), /987654/);
+    };
+    assertSafeFacts();
+    if (separate) receive('It was my OTP.', 150);
+    assertSafeFacts();
+    assert.ok(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    const readback = scam.decision();
+    assert.match(readback.text, /money transfer of S\$480 ten minutes ago via PayNow/);
+    assert.doesNotMatch(JSON.stringify(readback), /987654/);
+  }
+});
+
+test('credential usage leaves the independently reported transfer in the draft', () => {
+  for (const adjunct of ['using my OTP S$987654', 'with S$987654 as my OTP']) {
+    const { ledger, scam, receive } = scenario();
+    const payment = 'I transferred S$480 through PayNow ten minutes ago';
+    receive(payment + ' ' + adjunct + '.', 100);
+    assert.deepEqual(ledger.get(SCAM_FIELDS.transferStatus).evidence.map(({ text }) => text), [payment]);
+    assert.ok(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    assert.match(scam.decision().text, /money transfer of S\$480 ten minutes ago via PayNow/);
+    assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, scam.snapshot(), scam.decision()]), /987654/);
+  }
+});
+
+test('a credential request preserves exact contact evidence and a separate transfer denial', () => {
+  const { ledger, scam, receive } = scenario();
+  receive('The scammer contacted me on WhatsApp to ask for my OTP. I did not send any money.', 100);
+  assert.deepEqual(ledger.get(SCAM_FIELDS.contactChannel).evidence.map(({ text }) => text), ['WhatsApp']);
+  assert.equal(ledger.get(SCAM_FIELDS.transferStatus).value, 'not_transferred');
+  assert.equal(ledger.get(SCAM_FIELDS.accountCompromised), null);
+  assert.equal(scam.decision().id, 'scam-check-account');
+});
+
+test('only a clear amount correction survives an adjacent credential disclosure', () => {
+  for (const [correction, expected] of [
+    ['Actually, it was S$485 and I shared my OTP 987654.', 'S$485'],
+    ['Correction, it was S$485. I shared my OTP 987654.', 'S$485'],
+    ['Correction, it might have been S$485 and I shared my OTP 987654.', 'S$480'],
+    ['It was S$485 and I shared my OTP 987654.', 'S$480'],
+    ['Actually, it was S$987654. It was my OTP.', 'S$480'],
+  ]) {
+    const { ledger, scam, receive } = scenario();
+    receive('I transferred S$480 through PayNow ten minutes ago.', 100);
+    assert.ok(scam.playback({ id: scam.decision().id, state: 'completed', offsetMs: 200 }));
+    receive('Can you help me prepare a police report summary?', 300);
+    const original = scam.decision();
+    assert.ok(scam.playback({ id: original.id, state: 'completed', offsetMs: 350 }));
+    receive(correction, 450);
+    const revised = scam.decision();
+    assert.ok((revised ?? original).text.includes(expected), correction);
+    assert.deepEqual(ledger.get(SCAM_FIELDS.transferAmount).evidence.map(({ text }) => text), [expected], correction);
+    if (expected === 'S$485') {
+      assert.notEqual(revised?.id, original.id);
+      assert.deepEqual(ledger.get(SCAM_FIELDS.accountCompromised).evidence.map(({ text }) => text), ['OTP']);
+    }
+    assert.doesNotMatch(JSON.stringify([ledger.snapshot().fields, revised, scam.snapshot()]), /987654/);
+  }
+});
+
 test('a monetary-looking disclosure cannot supply details missing from a transfer', () => {
   const { ledger, scam, receive } = scenario();
   receive('I transferred money and S$987654 is the code. It was my OTP.', 100);
