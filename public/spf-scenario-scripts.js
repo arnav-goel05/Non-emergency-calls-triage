@@ -82,6 +82,12 @@ export const scenarioScripts = {
       {
         expect: 'the operator to connect on the same call',
         until: ({ snapshot }) => snapshot?.handoff?.priority === 'urgent' && snapshot.handoff.status === 'connected',
+      },
+      {
+        expect: 'both handoff audio receivers to be ready',
+        timeoutMs: 5000,
+        until: ({ snapshot, events }) => snapshot?.handoff?.status === 'connected' && events.some(({ type, data }) =>
+          type === 'spf-scenario-handoff-ready' && data.transferId === snapshot.handoff.transferId),
         run: ({ speak }) => speak(clip('neighbour-turns-urgent', 'operator-check'), {
           speaker: 'operator', text: operatorCheck,
         }),

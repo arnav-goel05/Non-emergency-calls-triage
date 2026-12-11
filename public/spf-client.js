@@ -599,6 +599,7 @@ async function launchScenario(scenario) {
       const session = credentials;
       const handoff = scenario.id === 'neighbour-turns-urgent' ? createSpfScenarioHandoff({
         callerVoice,
+        onPlaybackReady: detail => scenarioRunner?.observeEvent('spf-scenario-handoff-ready', detail),
         request: (role, route, body, options) => requestAs(role, route, body, options, session),
         subscribeSignal: (role, callback) => {
           handoffSignals.set(role, callback);

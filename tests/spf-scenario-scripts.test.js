@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { stat } from 'node:fs/promises';
 import test from 'node:test';
+import { createSpfScenarioRunner } from '../public/spf-scenario-runner.js';
 import { scenarioScripts } from '../public/spf-scenario-scripts.js';
 
 const audio = (id, state, text) => ({ id, state, text, channel: 'local' });
 const ended = (id, text) => audio(id, 'ended', text);
 const playing = (id, text) => audio(id, 'playing', text);
 const waiting = priority => ({ transferId: 'transfer-1', priority, status: 'waiting', evidenceIds: ['danger-fragment'] });
-const accepted = (step, { output = [], snapshot } = {}) => Boolean(step.until({ output, snapshot }));
+const accepted = (step, { output = [], snapshot, events = [] } = {}) => Boolean(step.until({ output, snapshot, events }));
 
 test('scam checkpoints require the complete bank prompt, both exact readbacks and the finished filing instruction', () => {
   const [, bank, offer, initial, corrected, filing] = scenarioScripts['recent-scam-transfer'].steps;
@@ -98,16 +99,20 @@ test('MRT correction requires an in-progress relevant reply and waits for the cu
 });
 
 test('answered handoff starts only after the notice, then puts the operator and caller on the confirmed connection', async () => {
-  const [, , answer, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
+  const [, , answer, connection, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
   const snapshot = { handoff: waiting('urgent') };
   assert.equal(accepted(answer, { snapshot, output: [playing('handoff-notice')] }), false);
   assert.equal(accepted(answer, { snapshot, output: [ended('handoff-notice')] }), true);
   const exchange = [];
   await answer.run({ answer: async () => exchange.push('answer') });
-  assert.equal(accepted(operator, { snapshot: { handoff: { ...snapshot.handoff, status: 'connecting' } } }), false);
-  assert.equal(accepted(operator, { snapshot: { handoff: { ...snapshot.handoff, status: 'failed' } } }), false);
+  assert.equal(accepted(connection, { snapshot: { handoff: { ...snapshot.handoff, status: 'connecting' } } }), false);
+  assert.equal(accepted(connection, { snapshot: { handoff: { ...snapshot.handoff, status: 'failed' } } }), false);
   const connected = { handoff: { ...snapshot.handoff, status: 'connected' } };
-  assert.equal(accepted(operator, { snapshot: connected }), true);
+  assert.equal(accepted(connection, { snapshot: connected }), true);
+  assert.equal(accepted(operator, { snapshot: connected }), false);
+  const readiness = transferId => ({ type: 'spf-scenario-handoff-ready', data: { transferId } });
+  assert.equal(accepted(operator, { snapshot: connected, events: [readiness('old-transfer')] }), false);
+  assert.equal(accepted(operator, { snapshot: connected, events: [readiness(connected.handoff.transferId)] }), true);
   const speak = async (_url, { speaker, text }) => exchange.push({ speaker, text });
   await operator.run({ speak });
   assert.equal(accepted(caller, { snapshot: connected }), true);
@@ -117,6 +122,56 @@ test('answered handoff starts only after the notice, then puts the operator and 
     { speaker: 'operator', text: 'This is the demo operator. Can you hear me?' },
     { speaker: 'caller', text: 'Yes, I can hear you. I’m still inside my flat.' },
   ]);
+});
+
+test('pausing receiver readiness preserves the remaining wait and lets the same transfer recover', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  function tick(ms) {
+    now += ms;
+    t.mock.timers.tick(ms);
+  }
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const [, , , connection, operator] = scenarioScripts['neighbour-turns-urgent'].steps;
+  const statuses = [];
+  const clips = [];
+  const runner = createSpfScenarioRunner({
+    script: { steps: [connection, operator] },
+    voice: { start: async () => true, hangup() {} },
+    request: async () => {},
+    onStatus: status => statuses.push(status),
+    async speakAfterHandoff(url, { beforePlay }) {
+      await beforePlay();
+      clips.push(url);
+    },
+  });
+  t.after(() => runner.cancel());
+  const handoff = { ...waiting('urgent'), status: 'connected' };
+  runner.observeSnapshot({ handoff });
+  await runner.start();
+  await flush();
+  tick(3200);
+  runner.pause();
+  tick(9000);
+  assert.equal(statuses.at(-1).status, 'paused');
+  assert.deepEqual(clips, []);
+
+  runner.resume();
+  await flush();
+  tick(1799);
+  assert.equal(statuses.at(-1).status, 'playing');
+  tick(1);
+  assert.equal(statuses.at(-1).status, 'waiting');
+  assert.equal(statuses.at(-1).checkpoint, operator.expect);
+
+  runner.observeEvent('spf-scenario-handoff-ready', { transferId: handoff.transferId });
+  await flush();
+  assert.deepEqual(clips, []);
+  runner.resume();
+  await flush();
+  assert.equal(statuses.at(-1).status, 'completed');
+  assert.equal(clips[0].split('/').at(-1), 'operator-check.mp3');
 });
 
 test('every scripted voice action has a packaged recording', async () => {
