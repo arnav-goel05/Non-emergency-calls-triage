@@ -15,7 +15,12 @@ const EMERGENCY_GUIDANCE = Object.freeze({
 const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
-const dangerNow = /\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to (?:my|our|the) (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt|attack|hit|punch|kick|beat|strangle|choke)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b/i;
+// Limit nominal modifiers to a few words and stop at clause and verb markers.
+const nounWord = String.raw`(?!(?:and|or|but|nor|that|who|am|is|are|was|were|has|have|do|does|did)\b)[a-z]+(?:[-'][a-z]+)*`;
+const nounPhrase = `${nounWord}(?: ${nounWord}){0,3}`;
+const determiner = '(?:my|our|your|his|her|their|the|this|that|a|an)';
+const premisesOwner = `(?:(?:${determiner} )?${nounPhrase}(?:'s|s')|${determiner})`;
+const dangerNow = new RegExp(String.raw`\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to ${premisesOwner} (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt|attack|hit|punch|kick|beat|strangle|choke)|(?:smash(?:ing)?|kick(?:ing)?) (?:my |the )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b`, 'i');
 // A current threat without the intended harm, or a statement of unsafety,
 // requires the safety question rather than a confirmed-danger handoff.
 const unspecifiedThreat = /\bthreatening (?:me|us|him|her|them|someone|people|(?:my|our) \w+)\b/i;
@@ -51,7 +56,12 @@ const conditional = /\b(?:if|whether)\b/i;
 const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
 const independentDanger = /^(?:has|got|cannot|can't)\b/i;
 const denial = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i;
-const negativeSubject = /\b(?:nobody|no one)(?: else)?(?:'s| (?:is|was))?(?: (?:actually|currently|still|right now|in))?\s*$/i;
+// A subject can include short adverbial and locative modifiers before its verb.
+const subjectLocation = `(?:(?:at|by|in|near|on|outside|inside|from) ${determiner} ${nounPhrase}|here|there|nearby|upstairs|downstairs|outside|inside)`;
+const negativeActor = `(?:nobody|no one)(?: (?:else|at all|${subjectLocation})){0,3}`;
+const negativeSubject = new RegExp(String.raw`\b${negativeActor}(?:'s| (?:is|was))?(?: (?:actually|currently|still|right now|in))?\s*$`, 'i');
+const positiveActor = `(?:he|she|they|i|we|someone|somebody|${determiner} ${nounPhrase})(?: ${subjectLocation})?`;
+const independentSubject = new RegExp(String.raw`^(?:${negativeActor}|${positiveActor})(?: (?:am|is|are|was|were|isn't|aren't|has|have|do|does|don't|doesn't)|'(?:m|s|re))\b`, 'i');
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
 const noCurrentDanger = /^(?:(?:yes|no|yeah|nope)[, ]+)?(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|(?:he|she|someone|everyone|my \w+|our \w+) is) not (?:in (?:immediate )?danger|at risk)\b|^(?:(?:yes|no|yeah|nope)[, ]+)?(?:he|she|someone|everyone|my \w+|our \w+) isn't in (?:immediate )?danger\b/i;
 const yesAnswer = /^(?:(?:yes|yeah|yep)(?:[,]? (?:i am|we are|(?:my|our) (?:child(?:ren)?|son|daughter|partner|friend|neighbou?r)|someone|he is|she is|they are))?|i am|we are)[.!,\s]*$/i;
@@ -73,7 +83,7 @@ function dangerAssertion(value) {
   const clauses = [];
   let start = 0;
   let transition = false;
-  for (const boundary of visible.matchAll(/\b(?:but|however|actually)\b|(?<coordination>,?\s+and|,)(?=\s*(?:he|she|they|someone|somebody|nobody|no one|my neighbou?r|i|we)\s+(?:is|am|are|isn['’]t|aren['’]t)\b)|[.!?;\n…]+|,(?=\s*(?:my|our|the|he|she|they|someone|somebody|i|we)\b)/gi)) {
+  for (const boundary of visible.matchAll(/\b(?:but|however|actually)\b|(?<coordination>,?[ \t]+and\b|,)|[.!?;\n…]+/gi)) {
     const after = boundary.index + boundary[0].length;
     const end = /^[.!?;]/.test(boundary[0]) ? after : boundary.index;
     const clause = { start, end, transition };
@@ -82,15 +92,16 @@ function dangerAssertion(value) {
       // A new subject ends the scope of a denial. Keep ordinary conjunctions
       // inside an affirmative report (including door impact and resulting damage).
       const leading = normalise(visible.slice(start, end));
-      const cue = dangerNow.exec(leading) ?? unspecifiedThreat.exec(leading);
+      const cue = dangerNow.exec(leading) ?? unspecifiedThreat.exec(leading) ?? unsafeStatement.exec(leading);
       const beforeCue = cue ? leading.slice(0, cue.index) : '';
       const following = normalise(visible.slice(after));
-      const afterCue = dangerNow.exec(following) ?? unspecifiedThreat.exec(following);
+      if (!independentSubject.test(following)) continue;
+      const afterCue = dangerNow.exec(following) ?? unspecifiedThreat.exec(following) ?? unsafeStatement.exec(following);
       const beforeFollowingCue = afterCue ? following.slice(0, afterCue.index) : '';
       if (!retraction.test(leading) && !negativeSubject.test(beforeCue) && !denial.test(beforeCue) &&
           !(cue && afterCue && (negativeSubject.test(beforeFollowingCue) || denial.test(beforeFollowingCue))) &&
           !(safeAnswer.test(leading) && unsafeStatement.test(following))) continue;
-    } else if (boundary[0] === ',' && !retraction.test(normalise(visible.slice(start, end)))) continue;
+    }
     clauses.push(clause);
     start = after;
     transition = /^[a-z]/i.test(boundary[0]);
@@ -154,10 +165,10 @@ function dangerAssertion(value) {
       if (cue === impact) assertions.delete('door-impact');
       continue;
     }
-    if (historic.test(text)) continue;
-    if (cue && (clearCue || !pastLink.test(beforeCue) && (presentLink.test(beforeCue) ||
+    if (historic.test(text) || pastLink.test(beforeCue)) continue;
+    if (cue && (clearCue || presentLink.test(beforeCue) ||
         presentFeeling.test(cue[0]) || uncertainty.test(text) ||
-        qualifiedDanger.test(cue[0]) && !unsafeStatement.test(cue[0])))) {
+        qualifiedDanger.test(cue[0]) && !unsafeStatement.test(cue[0]))) {
       const grounded = {
         level: !clearCue || uncertainty.test(text) ? 'unclear' : 'urgent',
         start: clause.start + original.length - original.trimStart().length, end: clause.end,

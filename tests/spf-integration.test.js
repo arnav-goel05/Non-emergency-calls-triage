@@ -1278,6 +1278,38 @@ test('SPF treats an unsafe statement as credible despite a later broad safety de
   assert.deepEqual(state.nextSteps, []);
 });
 
+test('SPF interrupts playing mediation when a contraction expresses current unsafety beside a broad denial', async t => {
+  for (const statement of [
+    "No one is in danger and I'm not safe.",
+    "I'm not safe and no one is in danger.",
+    "I'm not safe, no one is in danger.",
+    "I don't feel safe, no one is in danger.",
+  ]) {
+    await t.test(statement, async t => {
+      const call = await scenario(t);
+      call.say('My neighbour is making noise. They are playing loud music right now. No one is in danger.');
+      const referral = await call.speech();
+      assert.equal(referral.id, 'neighbour-community-resolution');
+      await call.playback(referral.id, 'started');
+
+      const [caption] = call.say(statement);
+      const state = await call.state();
+      assert.equal(state.urgency, 'uncertain');
+      assert.equal(state.handoff, null);
+      assert.deepEqual(state.nextSteps, []);
+      assert.equal(state.transcript.find(entry => entry.eventId === referral.id)?.playbackState, 'interrupted');
+      const detail = state.details.find(row => row.label === 'Current safety');
+      assert.match(detail.value, /^I(?:'m not safe| don't feel safe)\.?$/);
+      const [{ eventId, start, end }] = detail.evidence;
+      assert.equal(eventId, caption.event_id);
+      assert.equal(caption.delta.slice(start, end), detail.value);
+      const question = await call.speech();
+      assert.equal(question.id, 'handoff-safety-question');
+      assert.equal(question.text, 'Is anyone in immediate danger right now?');
+    });
+  }
+});
+
 test('SPF keeps mediation available after historical, quoted and denied unspecified threats', async t => {
   const call = await scenario(t);
   call.say('My neighbour is making noise. They are playing loud music right now. No one is in danger.');
@@ -1289,6 +1321,8 @@ test('SPF keeps mediation available after historical, quoted and denied unspecif
     'Maybe he was threatening me.',
     'The actor said, “He is threatening me right now.”',
     'He is not threatening me right now.',
+    'No one is in danger and I was not safe last night.',
+    'No one is in danger and the actor said, “I’m not safe.”',
   ]) {
     call.say(statement);
     const state = await call.state();
@@ -2448,6 +2482,9 @@ test('SPF HTTP and SSE keep a negative danger subject routine until a later repo
     'No one is kicking my door right now.',
     'Nobody is kicking my door right now.',
     'Nobody is actually kicking my door.',
+    'No one at all is kicking my door right now.',
+    'Nobody in the corridor is kicking my door right now.',
+    'No one else on my floor is kicking my door or breaking into my flat.',
   ]) {
     const [denial] = call.say(statement);
     const streamed = await operatorSse.until(state => state.transcript.some(row => row.eventId === denial.event_id));
@@ -2510,13 +2547,17 @@ test('SPF preserves independently asserted forced entry beside a denied door kic
   for (const [statement, danger] of [
     ['Nobody is kicking my door, someone is breaking into my flat right now.', 'someone is breaking into my flat right now.'],
     ['Someone is breaking into my flat right now. Nobody is kicking my door.', 'Someone is breaking into my flat right now.'],
+    ['Nobody is kicking my door and my upstairs neighbour is breaking into my flat right now.', 'my upstairs neighbour is breaking into my flat right now.'],
+    ['Nobody at all is kicking my door and the man in the corridor is breaking into her apartment right now.', 'the man in the corridor is breaking into her apartment right now.'],
   ]) {
     await t.test(statement, async t => {
       const call = await scenario(t);
       call.say('My neighbour is shouting in the corridor.');
-      const [caption] = call.say(statement);
+      const caption = call.fragment(statement);
       const state = await call.state();
       assert.equal(state.handoff?.priority, 'urgent');
+      assert.equal(state.handoff.dangerConfirmed, true);
+      assert.deepEqual(state.handoff.evidenceIds, [caption.event_id]);
       const detail = state.details.find(row => row.label === 'Current danger');
       assert.equal(detail.value, danger);
       const [{ eventId, start, end }] = detail.evidence;
@@ -2526,10 +2567,34 @@ test('SPF preserves independently asserted forced entry beside a denied door kic
   }
 });
 
+test('SPF HTTP recognizes a live physical break-in at another home', async t => {
+  const call = await scenario(t);
+  call.say('My neighbour is shouting in the corridor.');
+  for (const statement of [
+    'Someone is breaking into my neighbour’s home network right now.',
+    'Someone was breaking into my neighbour’s flat.',
+    'Someone was breaking into my neighbour’s flat last night.',
+    'The actor said, “Someone is breaking into my neighbour’s flat right now.”',
+    'Someone is breaking into my neighbour’s flat right now, but it is in a movie.',
+    'Nobody in the corridor is breaking into my neighbour’s flat right now.',
+  ]) {
+    call.say(statement);
+    assert.equal((await call.state()).handoff, null, statement);
+    assert.equal((await call.speech()).id, 'neighbour-intake', statement);
+  }
+  const danger = call.fragment('Someone is breaking into my neighbour’s flat right now.');
+  const state = await call.state();
+  assert.equal(state.handoff?.priority, 'urgent');
+  assert.equal(state.handoff.dangerConfirmed, true);
+  assert.deepEqual(state.handoff.evidenceIds, [danger.event_id]);
+  assert.equal(state.details.find(row => row.label === 'Current danger').value, danger.delta);
+  assert.equal((await call.speech()).id, 'handoff-notice');
+});
+
 test('SPF leaves ambiguous entry into a flat on the safety-check path', async t => {
   const call = await scenario(t);
   call.say('My neighbour is shouting in the corridor.');
-  call.say('I think someone is breaking into my flat.');
+  call.say('I think someone is breaking into my neighbour’s flat.');
   const state = await call.state();
   assert.equal(state.handoff, null);
   assert.equal(state.urgency, 'uncertain');
