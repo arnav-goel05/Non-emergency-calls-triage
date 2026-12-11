@@ -553,6 +553,8 @@ test('SPF urgent override retains evidence, takes both browser roles and stops p
   assert.equal((await call.caller('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 409);
   assert.equal((await call.media('disconnected')).status, 200);
   assert.equal((await call.media('provider_detached')).status, 200);
+  assert.equal((await call.state()).handoff.status, 'connecting');
+  assert.equal((await call.caller('/handoff/media', { ...body, state: 'caller_cutoff' })).status, 200);
   assert.equal((await call.state()).handoff.status, 'connected');
   for (const participant of [call.operator, call.caller]) {
     assert.equal((await participant('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 200);
@@ -565,9 +567,11 @@ test('SPF urgent override retains evidence, takes both browser roles and stops p
   assert.ok(audioIndex >= 0 && closingIndex >= 0);
   assert.ok(diagnostics[audioIndex].id < diagnostics[closingIndex].id);
   const finalized = diagnostics.find(record => record.event === 'voice.provider_closed');
+  const cutoff = diagnostics.find(record => record.event === 'handoff.caller_cutoff_confirmed');
+  assert.ok(cutoff.id > finalized.id);
   const playback = diagnostics.filter(record => record.event === 'handoff.playback_unmuted');
   assert.deepEqual(playback.map(record => record.payload.role), ['operator', 'caller']);
-  assert.ok(playback.every(record => record.id > finalized.id));
+  assert.ok(playback.every(record => record.id > cutoff.id));
   call.say('Late provider audio cannot resume.');
   assert.ok(!(await call.state()).transcript.some(fragment => fragment.text.includes('Late provider')));
 });
@@ -575,7 +579,8 @@ test('SPF urgent override retains evidence, takes both browser roles and stops p
 test('SPF neighbour escalation orders exact caller evidence, spoken notice and confirmed intake cutoff', async t => {
   const call = await scenario(t);
   const updates = await call.operatorEvents();
-  t.after(() => updates.close());
+  const callerUpdates = await call.callerEvents();
+  t.after(() => Promise.all([updates.close(), callerUpdates.close()]));
   const [routine] = call.say('I’m calling about a neighbour who keeps shouting in the corridor. It’s been noisy this evening.');
   const intake = await updates.until(data => data.intent === 'Neighbour complaint');
   assert.equal(intake.urgency, 'Routine');
@@ -623,18 +628,34 @@ test('SPF neighbour escalation orders exact caller evidence, spoken notice and c
   assert.equal(speaking.handoff.connectedOffsetMs, undefined);
   assert.equal((await call.uploadReplay(recording.body)).status, 409);
 
+  const confirmCutoff = () => call.caller('/handoff/media', { ...transfer, state: 'caller_cutoff' });
+  assert.equal((await confirmCutoff()).status, 409);
   await call.playback(notice.id, 'completed');
   assert.equal((await call.media('provider_detached')).status, 200);
+  const awaitingCutoff = await updates.until(data => data.providerState === 'closed' && data.handoff?.cutoffPending);
+  assert.equal(awaitingCutoff.handoff.status, 'connecting');
+  assert.equal(awaitingCutoff.handoff.connectedOffsetMs, undefined);
+  assert.equal((await call.operator('/handoff/media', { ...transfer, state: 'caller_cutoff' })).status, 403);
+  call.clock.tick(500);
+  for (const participant of [call.operator, call.caller]) {
+    assert.equal((await participant('/handoff/media', { ...transfer, state: 'playback_unmuted' })).status, 409);
+  }
+  assert.equal((await call.uploadReplay(recording.body)).status, 409);
+  const callerCutoff = await callerUpdates.until(data => data.handoff?.cutoffPending);
+  assert.equal(callerCutoff.handoff.status, 'connecting');
+  assert.equal((await confirmCutoff()).status, 200);
+  // The Operator can get the connected snapshot while the Caller SSE has not
+  // consumed its copy. The Caller has already confirmed its local cutoff.
   const connected = await updates.until(data => data.handoff?.status === 'connected');
   assert.equal(connected.id, requested.id);
   assert.equal(connected.handoff.transferId, transfer.transferId);
   assert.equal(connected.state, 'active');
   assert.ok(connected.handoff.connectedOffsetMs >= noticeFragment.offsetMs);
 
-  for (const participant of [call.operator, call.caller]) {
-    assert.equal((await participant('/handoff/media', { ...transfer, state: 'playback_unmuted' })).status, 200);
-  }
-  assert.equal((await call.caller()).data.handoff.status, 'connected');
+  assert.equal(connected.handoff.connectedOffsetMs, connected.serverTime - connected.startedAt);
+  assert.equal((await call.operator('/handoff/media', { ...transfer, state: 'playback_unmuted' })).status, 200);
+  await callerUpdates.until(data => data.handoff?.status === 'connected');
+  assert.equal((await call.caller('/handoff/media', { ...transfer, state: 'playback_unmuted' })).status, 200);
   call.say('Yes, I can hear you. I’m still inside my flat.');
   call.fragment('This is the demo operator. Can you hear me?', 'output');
   assert.equal((await call.uploadReplay(recording.body)).status, 201);
@@ -824,6 +845,7 @@ test('SPF urgent takeover with no provider finalization keeps human audio unavai
   assert.equal((await call.media('provider_detached')).status, 200);
   assert.equal((await call.state()).handoff.status, 'failed');
   assert.equal((await call.state()).providerState, 'closed');
+  assert.equal((await call.caller('/handoff/media', { ...body, state: 'caller_cutoff' })).status, 409);
   assert.equal((await call.caller('/handoff/media', { ...body, state: 'playback_unmuted' })).status, 409);
   assert.equal((await call.speech()).id, 'handoff-emergency-fallback');
   await call.play('handoff-emergency-fallback');

@@ -18,6 +18,7 @@ function fixture({ closeProvider } = {}) {
       log.push({ event: 'close_provider', reason });
       return closeProvider?.();
     },
+    cutoffReplay: () => log.push({ event: 'cutoff_replay' }),
     end: reason => log.push({ event: 'end', reason }),
     diagnostic: (event, payload) => log.push({ event, ...payload }),
     broadcast: (event, role, payload) => log.push({ event, role, payload }),
@@ -135,7 +136,7 @@ test('a completed safety check still escalates when plausible danger remains and
   assert.equal(intake.updates.handoff.priority, 'urgent');
 });
 
-test('takeover requires authenticated claims, both browsers, notice completion and provider closure', async () => {
+test('takeover waits for both browsers, the notice, provider closure and caller cutoff confirmation', async () => {
   let finishProviderClose;
   const intake = fixture({ closeProvider: () => new Promise(resolve => { finishProviderClose = resolve; }) });
   intake.fragment('Can I speak to an operator?', 100);
@@ -155,9 +156,19 @@ test('takeover requires authenticated claims, both browsers, notice completion a
   intake.playback('handoff-notice');
   await Promise.resolve();
   assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.throws(() => intake.request('media', 'caller', { state: 'caller_cutoff' }), { status: 409 });
   finishProviderClose();
   await Promise.resolve();
+  assert.equal(intake.updates.handoff.status, 'connecting');
+  assert.equal(intake.updates.handoff.cutoffPending, true);
+  assert.throws(() => intake.request('media', 'operator', { state: 'caller_cutoff' }), { status: 403 });
+  assert.throws(() => intake.request('media', 'operator', { state: 'playback_unmuted' }), { status: 409 });
+  assert.equal(intake.log.some(entry => entry.event === 'cutoff_replay'), false);
+  intake.request('media', 'caller', { state: 'caller_cutoff' });
+  intake.request('media', 'caller', { state: 'caller_cutoff' });
   assert.equal(intake.updates.handoff.status, 'connected');
+  assert.equal(intake.updates.handoff.cutoffPending, undefined);
+  assert.equal(intake.log.filter(entry => entry.event === 'cutoff_replay').length, 1);
   assert.deepEqual(intake.log.filter(entry => ['cancel', 'handoff.audio_connected', 'close_provider'].includes(entry.event)).slice(-3).map(entry => entry.event), [
     'cancel', 'handoff.audio_connected', 'close_provider',
   ]);
@@ -224,4 +235,21 @@ test('late provider closure after a timed-out connection cannot publish a second
   await Promise.resolve();
   assert.equal(intake.updates.handoff.status, 'failed');
   assert.equal(intake.log.filter(entry => entry.event === 'close_provider').length, 1);
+});
+
+test('missing caller cutoff times out without sealing replay or showing a completed handoff', () => {
+  const intake = fixture();
+  intake.fragment('He is threatening to kill me.', 100);
+  intake.request('answer', 'operator');
+  signalBoth(intake);
+  intake.playback('handoff-notice');
+  for (const role of ['operator', 'caller']) intake.request('media', role, { state: 'connected' });
+  assert.equal(intake.updates.handoff.cutoffPending, true);
+  intake.tick(150);
+  assert.equal(intake.updates.handoff.status, 'failed');
+  assert.equal(intake.updates.handoff.cutoffPending, undefined);
+  assert.equal(intake.updates.handoff.connectedOffsetMs, undefined);
+  assert.ok(intake.updates.handoff.fallback);
+  assert.throws(() => intake.request('media', 'caller', { state: 'caller_cutoff' }), { status: 409 });
+  assert.equal(intake.log.some(entry => entry.event === 'cutoff_replay'), false);
 });

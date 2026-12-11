@@ -131,7 +131,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (role === 'operator') {
         return { ...base, ...dashboard, transcript: transcript(), replay: replay?.summary };
       }
-      // Only explicit caller display text may cross this role boundary.
+      // Expose only the fields the caller view uses.
       const callerHandoff = dashboard.handoff && {
         state: dashboard.handoff.state,
         status: dashboard.handoff.callerStatus ?? dashboard.handoff.status,
@@ -141,6 +141,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         fallbackVia: dashboard.handoff.fallbackVia,
         source: dashboard.handoff.source,
         fallback: dashboard.handoff.fallback,
+        cutoffPending: dashboard.handoff.cutoffPending,
       };
       const freshStart = !callerSpeaking && interruption?.boundary !== undefined &&
         interruption.outputStart >= Math.max(interruption.boundary, interruption.afterOutput, latestCallerEndMs)

@@ -110,8 +110,8 @@ export function findImmediateDangerClause(value) {
 
 function publicTransfer(transfer) {
   if (!transfer) return null;
-  const { transferId, status, priority, fallback, source } = transfer;
-  return { transferId, status, priority, fallback, source };
+  const { transferId, status, priority, fallback, source, cutoffPending } = transfer;
+  return { transferId, status, priority, fallback, source, cutoffPending };
 }
 
 function asError(status, message) {
@@ -180,6 +180,7 @@ export function createSpfHandoff(call, {
     call.cancelSpeech('handoff_' + status);
     publish(status, reason, { outcome: { status: 'unresolved', label, code: 'handoff_' + status } }, {
       terminalReason: reason,
+      cutoffPending: undefined,
       fallback: fallbackScheduled ? EMERGENCY_GUIDANCE : null,
     });
     if (!fallbackScheduled) return finishCall('handoff_' + status);
@@ -199,20 +200,29 @@ export function createSpfHandoff(call, {
     call.cancelSpeech('human_takeover');
     call.diagnostic('handoff.audio_connected', { transferId: transfer.transferId, caller: true, operator: true });
     const providerClose = call.closeProvider('human_takeover');
-    function connected() {
+    function requestCallerCutoff() {
       if (closed || terminating || transfer.status !== 'connecting') return;
-      stopTimer();
-      call.cutoffReplay?.();
-      const { serverTime, startedAt } = call.snapshot();
-      publish('connected', 'two_way_audio', {
-        outcome: { status: 'transferred', label: 'Operator connected', code: 'handoff_connected' },
-      }, { connectedOffsetMs: Math.max(0, (serverTime ?? 0) - (startedAt ?? 0)) });
+      transfer = { ...transfer, cutoffPending: true };
+      call.update({ handoff: { ...transfer } });
     }
     if (typeof providerClose?.then === 'function') {
-      providerClose.then(connected, () => fail('failed', 'provider_close_failed'));
+      providerClose.then(requestCallerCutoff, () => fail('failed', 'provider_close_failed'));
     } else {
-      connected();
+      requestCallerCutoff();
     }
+  }
+
+  function confirmCallerCutoff() {
+    stopTimer();
+    call.cutoffReplay?.();
+    call.diagnostic('handoff.caller_cutoff_confirmed', { transferId: transfer.transferId });
+    const { serverTime, startedAt } = call.snapshot();
+    publish('connected', 'two_way_audio', {
+      outcome: { status: 'transferred', label: 'Operator connected', code: 'handoff_connected' },
+    }, {
+      cutoffPending: undefined,
+      connectedOffsetMs: Math.max(0, (serverTime ?? 0) - (startedAt ?? 0)),
+    });
   }
 
   function request({ priority, reason, evidenceIds = [], evidence = [] }) {
@@ -308,7 +318,7 @@ export function createSpfHandoff(call, {
             outcome: completedHandoff
               ? { status: 'transferred', label: 'Call ended after handoff', code: 'handoff_completed' }
               : { status: 'unresolved', label: 'Call disconnected', code: 'handoff_disconnected' },
-          }, { terminalReason: event.reason });
+          }, { terminalReason: event.reason, cutoffPending: undefined });
         }
         stopTimer();
         if (event.state === 'reset') closed = true;
@@ -369,6 +379,11 @@ export function createSpfHandoff(call, {
       if (playingRoles.has(role)) return { ok: true };
       playingRoles.add(role);
       call.diagnostic('handoff.playback_unmuted', { transferId: transfer.transferId, role });
+    } else if (body.state === 'caller_cutoff') {
+      if (role !== 'caller') throw asError(403, 'Caller authorization required.');
+      if (transfer.status === 'connected') return { ok: true };
+      if (transfer.status !== 'connecting' || !transfer.cutoffPending) throw asError(409, 'Caller takeover is not ready.');
+      confirmCallerCutoff();
     } else if (body.state === 'disconnected') {
       if (transfer.status === 'waiting' && role !== 'caller') throw asError(409, 'Awaiting an operator answer.');
       fail('disconnected', role + '_disconnected', { callerReachable: role === 'operator' && reachable });

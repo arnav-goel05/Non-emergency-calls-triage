@@ -134,7 +134,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     current.providerMuted = muted;
   }
 
-  function finishReplay(current) {
+  function finishReplay(current, cutoffConfirmation) {
     if (!current.replay || current.replayFinished) return current.replayFinished;
     const transport = current.transport;
     const recording = current.replay.finish();
@@ -142,6 +142,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     pendingReplay = current;
     void recording.then(async body => {
       if (!body || current.replayAbort.signal.aborted) return;
+      await cutoffConfirmation;
       await current.posts.catch(() => {});
       if (!current.replayAbort.signal.aborted) await transport.upload(body, current.attempt, current.replayAbort.signal);
     }).catch(() => {}).finally(() => {
@@ -660,8 +661,7 @@ export function createSpfCallerVoice({ request, replayTransport, remoteAudio, di
     setMuted,
     active: () => Boolean(run),
     microphone: () => run?.microphone ?? null,
-    closeProvider: () => { if (run) clearProvider(run); },
-    finishReplay: () => { if (run) void finishReplay(run); },
+    finishReplay: cutoffConfirmation => { if (run) void finishReplay(run, cutoffConfirmation); },
     update(snapshot) {
       if (!run) return;
       if (snapshot.state === 'review' || snapshot.state === 'reset') {
