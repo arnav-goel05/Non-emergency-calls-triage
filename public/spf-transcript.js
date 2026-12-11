@@ -189,14 +189,14 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     return row;
   }
 
-  function render({ transcript: fragments = [], details = [], nextSteps = [], handoff, replay }) {
+  function render({ transcript: fragments = [], details = [], nextSteps = [], handoff, replay, reason }) {
     const notices = nextSteps.filter(step => step.transcriptFlag);
     const requestBoundary = handoff?.priority === 'urgent' ? handoff.requestedAfterSequence : undefined;
     const dangerEvidence = handoff?.priority === 'urgent'
       ? (handoff.evidence?.length ? handoff.evidence : (handoff.evidenceIds ?? []).map(eventId => ({ eventId })))
       : [];
     const connectedAt = handoff?.connectedOffsetMs === undefined ? undefined : (replay?.durationMs ?? handoff.connectedOffsetMs);
-    const key = JSON.stringify([fragments, details, notices, requestBoundary, dangerEvidence, connectedAt, replay?.intervals, replay?.unrecordedApplicationIds]);
+    const key = JSON.stringify([fragments, details, notices, requestBoundary, dangerEvidence, connectedAt, replay?.intervals, replay?.unrecordedApplicationIds, reason]);
     if (renderedKey === key) return;
     timedEvents = new Map();
     for (const { eventId, startMs } of replay?.intervals ?? []) {
@@ -218,6 +218,13 @@ export function createSpfTranscript({ container, empty, note, seek, inspect }) {
     }
     if (connectedAt !== undefined) {
       rows.push(handoffMarker('li', 'Handed off to operator', '', 'spf-transcript-handoff', connectedAt));
+    }
+    if (reason === 'no_response') {
+      const row = textNode('li', '', 'spf-evidence-flags');
+      const flag = textNode('span', 'No response · unresolved', 'spf-evidence-flag');
+      flag.dataset.tone = 'amber';
+      row.append(flag);
+      rows.push(row);
     }
     container.replaceChildren(...rows);
     empty.hidden = rows.length > 0;

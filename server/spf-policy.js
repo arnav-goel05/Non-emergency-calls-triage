@@ -280,7 +280,7 @@ export function createSpfPolicy(call, {
     // to the captions received while that burst was the latest caller activity.
     for (const { speechActivity, ...fragment } of fragments) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
-      recovery.onEvent({ type: 'fragment', ...fragment, streamId, speechActivity: stale ? undefined : speechActivity });
+      if (!stale) recovery.onEvent({ type: 'fragment', ...fragment, streamId, speechActivity });
     }
     const current = excerpt(fragments);
     if (stale) {
@@ -316,7 +316,7 @@ export function createSpfPolicy(call, {
         pendingRecoveryAssessment = assessment;
         return;
       }
-    }
+    } else if (text) recovery.resume(analysis);
     if (!domain && scamCue.test(text)) domain = 'scam';
     if (!domain && lostRail.test(text) && loss.test(text)) domain = 'lost';
 

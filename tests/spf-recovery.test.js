@@ -7,6 +7,7 @@ function setup(options = {}) {
   const jobs = new Map();
   const diagnostics = [];
   const spoken = [];
+  const statuses = [];
   const outcomes = [];
   const endings = [];
   const transfers = [];
@@ -35,7 +36,10 @@ function setup(options = {}) {
   const call = {
     diagnostic: (event, payload) => diagnostics.push({ event, payload, time: now }),
     speak: item => spoken.push(item),
-    update: patch => outcomes.push(patch.outcome),
+    update(patch) {
+      if (patch.outcome) outcomes.push(patch.outcome);
+      if (Object.hasOwn(patch, 'conversationStatus')) statuses.push(patch.conversationStatus);
+    },
     end: reason => endings.push(reason),
   };
   const handoff = {
@@ -60,7 +64,7 @@ function setup(options = {}) {
   const silenceTimerEvents = () => diagnostics.filter(({ event }) => event.startsWith('policy.silence_timer_'));
   return {
     clock, tick, event, playback, media, fragment, ready, assess, diagnostics, spoken, outcomes, endings,
-    transfers, silenceTimerEvents, stopSilence: recovery.stopSilence, urgent: () => { urgency = true; },
+    transfers, statuses, silenceTimerEvents, stopSilence: recovery.stopSilence, urgent: () => { urgency = true; },
   };
 }
 
@@ -101,23 +105,30 @@ test('speech queued at either configurable boundary wins over the silence timer'
   assert.deepEqual(run.spoken, []);
   run.fragment('caller-first', 'Hello?');
   run.media('speech_ended');
-  run.tick(80);
-  assert.equal(run.spoken.length, 1);
-  run.playback('started', SPF_RECOVERY_PROMPTS.silence);
-  run.playback('completed', SPF_RECOVERY_PROMPTS.silence);
-  run.clock.setTimeout(() => run.media('speech_started'), 100);
-  run.tick(100);
+  run.tick(30_000);
+  assert.deepEqual(run.spoken, []);
   assert.deepEqual(run.endings, []);
-  run.tick(3_000);
-  run.fragment('caller-second', 'I am still here');
-  run.media('speech_ended');
-  run.tick(99);
-  assert.deepEqual(run.endings, []);
-  run.tick(1);
-  assert.deepEqual(run.endings, ['no_response']);
-  assert.equal(run.spoken.length, 1);
-  assert.equal(run.diagnostics.filter(({ event }) => event === 'policy.silence_timer_cancelled.speech').length, 2);
-  assert.doesNotMatch(JSON.stringify(run.diagnostics), /Hello\?|I am still here/);
+
+  const checked = setup({ firstWaitMs: 80, secondWaitMs: 100 });
+  checked.ready();
+  checked.tick(80);
+  assert.equal(checked.spoken.length, 1);
+  checked.playback('started', SPF_RECOVERY_PROMPTS.silence);
+  checked.playback('completed', SPF_RECOVERY_PROMPTS.silence);
+  checked.clock.setTimeout(() => checked.media('speech_started'), 100);
+  checked.tick(100);
+  assert.deepEqual(checked.endings, []);
+  checked.tick(3_000);
+  checked.fragment('caller-second', 'I am still here');
+  checked.media('speech_ended');
+  checked.tick(30_000);
+  assert.deepEqual(checked.endings, []);
+  assert.equal(checked.spoken.length, 1);
+  for (const fixture of [run, checked]) {
+    assert.equal(fixture.diagnostics.filter(({ event }) => event === 'policy.silence_timer_cancelled.speech').length, 1);
+    assert.doesNotMatch(JSON.stringify(fixture.diagnostics), /Hello\?|I am still here/);
+    assert.equal(fixture.statuses.at(-1), null);
+  }
 });
 
 test('ignores an old caller caption and an assistant transcript while playing the check', () => {
@@ -196,8 +207,9 @@ test('a transcript gap holds recovery until matching caller evidence arrives', (
   run.tick(20_000);
   assert.deepEqual(run.spoken, []);
   run.fragment('matching', 'Hello?', { offsetMs: 4_650 });
-  run.tick(8_000);
-  assert.equal(run.spoken.length, 1);
+  run.tick(30_000);
+  assert.deepEqual(run.spoken, []);
+  assert.equal(run.statuses.at(-1), null);
   assert.ok(run.diagnostics.some(({ event }) => event === 'policy.caller_transcript_pending'));
   assert.ok(run.diagnostics.some(({ event }) => event === 'policy.caller_transcript_missing'));
 });

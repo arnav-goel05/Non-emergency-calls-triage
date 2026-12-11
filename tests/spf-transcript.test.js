@@ -79,6 +79,11 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   recorded.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(seeks, [2000]);
 
+  view.render({ transcript: fragments, reason: 'no_response' });
+  const ending = container.children.at(-1).children[0];
+  assert.equal(ending.textContent, 'No response · unresolved');
+  assert.equal(ending.dataset.tone, 'amber');
+
   view.reset();
   assert.equal(container.children.length, 0);
   assert.equal(container.hidden, true);
