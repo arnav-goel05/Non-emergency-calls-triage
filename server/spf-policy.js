@@ -95,6 +95,10 @@ function lostCapture(ledger, current, text, questionRoute) {
     field, value, evidence, correction: correction.test(text),
   }, options);
   if (lostRail.test(text) && loss.test(text)) propose('intent', 'MRT lost property');
+  // Keep alternatives as one evidenced observation, without choosing a line.
+  if (ledger.get('mrtRouteUncertainty')?.status === 'uncertain' || findMrtLines(text).length > 1) {
+    propose('mrtRouteUncertainty', 'route evidence');
+  }
   for (const [field, discover] of [['mrtLine', findMrtLines], ['mrtOperator', findMrtOperators]]) {
     for (const mention of discover(text).reverse()) {
       if (propose(field, mention.id, current.evidence(mention.start, mention.end)).ok) break;
@@ -103,6 +107,7 @@ function lostCapture(ledger, current, text, questionRoute) {
   for (const value of ['no', 'yes', 'unknown']) {
     if (propose('theftConcern', value).ok) break;
   }
+  if (questionRoute === 'clarify-operator') propose('mrtRouteUnable', 'unknown');
   const itemMatch = lostItem.exec(text);
   const item = itemMatch?.[1]?.trim();
   if (item) {
@@ -157,7 +162,9 @@ export function createSpfPolicy(call, {
   function action(next) {
     if (handoff.ownsConversation()) return;
     if (currentSpeech && currentSpeech.id !== next?.id) {
-      const stillCurrent = currentSpeech.text === next?.text;
+      const stillCurrent = domain === 'lost'
+        ? next && lostPlayback.relevantQuestion(currentSpeech, next)
+        : currentSpeech.text === next?.text;
       if (stillCurrent) return;
       // Bank guidance always finishes unless an urgent conversation takes over
       // or the caller retracts the premise of the bank advice.
@@ -166,10 +173,13 @@ export function createSpfPolicy(call, {
       call.cancelSpeech('superseded');
       currentSpeech = undefined;
     }
-    if (!next || spoken.has(next.id) || next.kind === 'question' && lastQuestions.has(next.text)) return;
-    if (domain === 'lost' && !lostPlayback.claim(next)) return;
+    if (!next || currentSpeech) return;
+    if (domain === 'lost') {
+      next = lostPlayback.claim(next);
+      if (!next) return;
+    } else if (spoken.has(next.id) || next.kind === 'question' && lastQuestions.has(next.text)) return;
     spoken.set(next.id, next);
-    if (next.kind === 'question') lastQuestions.add(next.text);
+    if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
     call.speak({ ...next, deferDuringCallerTurn: true });
@@ -352,7 +362,8 @@ export function createSpfPolicy(call, {
         project();
       }
     } else if (domain === 'lost') {
-      lostCapture(ledger, current, assertions, afterQuestion ? question.route : undefined);
+      const questionRoute = afterQuestion && lostPlayback.relevantQuestion(question) ? question.route : undefined;
+      lostCapture(ledger, current, assertions, questionRoute);
       project();
     } else if (neighbour) {
       action(neighbourPrompt);
@@ -405,16 +416,22 @@ export function createSpfPolicy(call, {
     if (currentSpeech?.id === event.id) currentSpeech = undefined;
     if (event.state === 'completed') {
       next.completed = true;
-      if (next.kind === 'question' && next.started) lastCompletedQuestion = {
+      const delivered = next.route ? lostPlayback.finish(next.id) : next.started;
+      if (next.kind === 'question' && delivered) lastCompletedQuestion = {
         ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs, providerBoundary: latestOffset,
         pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
       };
-      if (next.route && lostPlayback.finish(next.id) && lostPlayback.getOutcome()) recovery.stopSilence();
+      if (next.route && delivered && lostPlayback.getOutcome()) recovery.stopSilence();
       scam.playback(event);
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
       else project();
     } else if (next.route) {
       lostPlayback.interrupt(next.id, event.reason ?? event.state);
+      if (lostPlayback.relevantQuestion(next) &&
+          (event.reason === 'local_interruption' || event.state === 'stalled')) {
+        projectAfterUtterance = true;
+        if (callerStream === undefined) settleCaption();
+      }
     } else if (next.started) {
       scam.playback(event);
     }

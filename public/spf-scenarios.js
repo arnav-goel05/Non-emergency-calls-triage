@@ -59,6 +59,18 @@ export const SPF_SCENARIOS = [
     ],
     checkpoint: 'Listen for one repeat request and check that persistent difficulty leads to ordinary human assistance. Record what Atlas actually heard or did if the provider interprets the audio differently.',
   },
+  {
+    id: 'mrt-line-interruption',
+    title: 'MRT line correction during interruption',
+    cues: [
+      ['Open', 'I left a grey backpack on an MRT train about twenty minutes ago. I think it was the North South Line. I don’t think anyone stole it.'],
+      ['As Atlas starts asking which line', 'Wait, I just checked my journey. It was definitely the Downtown Line, not the North South Line.'],
+      ['After the guidance', 'Thanks. I’ll contact Lost & Found myself.'],
+      ['Conflict variant, start a fresh call', 'I left a grey backpack on an MRT train. I don’t think anyone stole it. It might have been the North South Line or the Downtown Line.'],
+      ['Conflict variant, after the question', 'I’m still not sure which line it was.'],
+    ],
+    checkpoint: 'Open both line excerpts and replay the interrupted question. Check that the current step is SBS Transit Lost & Found. In the conflict variant, listen for one clarification followed by general rail lost-property guidance.',
+  },
 ];
 
 function appendCues(root, scenario) {
