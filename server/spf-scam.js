@@ -127,7 +127,7 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
     }
     // Recover only the complete report, leaving the surrounding credential
     // disclosure and unrelated mentions outside its evidence scope.
-    const report = postCredentialContactReport.exec(tail);
+    const report = contactReport.exec(tail);
     if (report) safeClauses.push({ text: report[0], start: start + after, sharedSubject: false, postCredentialContact: true });
   }
   return safeClauses;
@@ -191,7 +191,7 @@ const identityCue = new RegExp(
 );
 const directContact = String.raw`(?:contacted|messaged|called|reached) (?:me|us)\b(?: (?:on|via|by|through) ${contactCue.source})?`;
 const contactHedge = String.raw`(?:(?:i(?: am|'m)|we(?: are|'re)) (?:not sure|unsure)|(?:i|we) (?:don't know|do not know|can't remember|cannot remember)|not sure|unsure|maybe|possibly)\b`;
-const postCredentialContactReport = new RegExp(
+const contactReport = new RegExp(
   String.raw`^(?:someone|they|he|she|the (?:scammer|person))\s+(?:on ${contactCue.source}\s+)?` +
     String.raw`(?:${identityCue.source}|${directContact})(?=\s*$|,?\s+(?:(?:and|then|so|but|however,?)\s+|${contactHedge}))`, 'i',
 );
@@ -205,7 +205,13 @@ const identityHedgeTopic = new RegExp(
   String.raw`^(?:from )?(?:${identityName}|(?:the |their )?(?:claimed )?identity\b|(?:who|which bank)\b)`, 'i',
 );
 
-function hedgesPostCredentialContact(clause, utterance, field) {
+function boundContactReport(clause) {
+  const trimmed = clause.text.trimStart();
+  const report = contactReport.exec(trimmed);
+  return report && { text: report[0], start: clause.start + clause.text.length - trimmed.length };
+}
+
+function hedgesContactReport(clause, utterance, field) {
   const hedge = adjacentContactHedge.exec(utterance.slice(clause.start + clause.text.length));
   if (!hedge) return false;
   // A bare hedge qualifies the report. A named topic can qualify one field
@@ -336,16 +342,16 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
   const captured = normalise(exact);
   const utterance = conversation.replace(/[’‘]/g, "'");
   const candidate = normalise(value);
-  const clauses = splitClauses(utterance);
+  const assertions = scamClauses(utterance);
+  const clauses = assertions.map(clause => normalise(clause.text));
   const rawUtterance = context ?? text;
   const hasCredential = credentialNoun.test(rawUtterance);
   const scopedClauses = transferClauses(utterance, rawUtterance);
   const needsScopedEvidence = hasCredential || !rawUtterance.matchAll(unqualifiedAmountAdjunct).next().done;
-  const suppliedScope = !needsScopedEvidence
-    ? scopedClauses
-    : scopedClauses.filter(clause => contextRanges
-      ? contextRanges.every(({ start, end }) => clause.start <= start && end <= clause.start + clause.text.length)
-      : normalise(clause.text).includes(normalise(text)));
+  const containsEvidence = clause => contextRanges
+    ? contextRanges.every(({ start, end }) => clause.start <= start && end <= clause.start + clause.text.length)
+    : normalise(clause.text).includes(normalise(text));
+  const suppliedScope = needsScopedEvidence ? scopedClauses.filter(containsEvidence) : scopedClauses;
   const suppliedTransferClauses = suppliedScope.map(transferText);
   const flags = (clause, hedged = false) => ({ uncertain: uncertain || hedged || uncertainWords.test(clause) });
   const openAnswer = !needsScopedEvidence && (field === answerField ||
@@ -421,9 +427,11 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       };
       const transferScoped = field === SCAM_FIELDS.transferMethod || field === SCAM_FIELDS.transferCurrency;
       const matches = clause => [...clause.matchAll(patterns[field])].some(match => normalise(match[1] ?? match[0]) === candidate);
+      const contactField = field === SCAM_FIELDS.contactChannel || field === SCAM_FIELDS.claimedIdentity;
       const requiresScope = transferScoped || hasCredential;
-      const scope = requiresScope ? suppliedScope.findLast(excerpt => matches(transferText(excerpt))) : null;
-      const clause = requiresScope ? scope && transferText(scope) : clauses.findLast(matches);
+      const scope = requiresScope ? suppliedScope.findLast(excerpt => matches(transferText(excerpt)))
+        : contactField ? assertions.findLast(excerpt => containsEvidence(excerpt) && matches(transferText(excerpt))) : null;
+      const clause = requiresScope || contactField ? scope && transferText(scope) : clauses.findLast(matches);
       if (!clause || captured !== candidate) return null;
       const amountCurrency = field === SCAM_FIELDS.transferCurrency && correctedAmount &&
         [...correctedAmount.matchAll(currencyCue)].some(match => normalise(match[0]) === candidate);
@@ -432,8 +440,9 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
           !openAnswer && !paymentDetail.test(clause)) return null;
       if (field === SCAM_FIELDS.contactChannel && !scamContact.test(clause)) return null;
       const value = field === SCAM_FIELDS.transferCurrency ? currencyCode(candidate) : candidate;
-      const hedged = scope?.postCredentialContact && (field === SCAM_FIELDS.contactChannel || field === SCAM_FIELDS.claimedIdentity) &&
-        hedgesPostCredentialContact(scope, utterance, field);
+      const report = contactField && boundContactReport(scope);
+      const hedged = report && containsEvidence(report) && matches(normalise(report.text)) &&
+        hedgesContactReport(report, utterance, field);
       return { value, ...flags(clause, hedged), affectsRouting: false };
     }
     default:

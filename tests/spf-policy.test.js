@@ -405,6 +405,45 @@ test('a credential identified in a later clause stays out of bank guidance and r
   assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, bank, readback]), /987654/);
 });
 
+test('keeps an adjacent channel hedge out of the confirmed scam report readback', () => {
+  for (const [credential, hedge, channelUncertain] of [
+    [' using my OTP 987654', ', but I am not sure it was WhatsApp', true],
+    [' using my OTP 987654', '', false],
+    [' using my OTP 987654', '. I am not sure I saved the WhatsApp chat', false],
+    ['', '. I am not sure it was WhatsApp', true],
+  ]) {
+    const run = fixture();
+    const text = 'I transferred S$480 through PayNow ten minutes ago' + credential +
+      '. Someone on WhatsApp claimed to be from my bank' + hedge + '. I still have the transaction screenshot.';
+    run.fragment(text);
+    run.advance(850);
+
+    const bank = run.speech.at(-1);
+    assert.equal(bank.id, 'scam-bank-first', text);
+    run.playback(bank.id, 'started');
+    run.playback(bank.id, 'completed');
+    run.fragment('Can you help me prepare a police report summary?');
+    run.advance(1_700);
+
+    const rows = scamRows(run.state);
+    const channel = rows.find(({ label }) => label === 'Contact method');
+    assert.equal(channel?.value, 'WhatsApp', text);
+    assert.equal(channel.uncertain, channelUncertain, text);
+    assert.deepEqual(channel.evidence.map(({ start, end, text }) => ({ start, end, text })), [{
+      start: text.indexOf('WhatsApp'), end: text.indexOf('WhatsApp') + 'WhatsApp'.length, text: 'WhatsApp',
+    }], text);
+    assert.equal(rows.find(({ label }) => label === 'Claimed identity')?.uncertain, false, text);
+    assert.equal(rows.find(({ label }) => label === 'Supporting records')?.uncertain, false, text);
+
+    const readback = run.speech.at(-1);
+    assert.match(readback.id, /^scam-report-review-/, text);
+    assert.match(readback.text, /money transfer of S\$480 ten minutes ago via PayNow/, text);
+    assert.match(readback.text, /The claimed identity was your bank\. You said you have supporting records\./, text);
+    assert.equal(readback.text.includes('WhatsApp'), !channelUncertain, text);
+    assert.doesNotMatch(JSON.stringify([rows, run.state.nextSteps, run.speech]), /987654/, text);
+  }
+});
+
 test('only a complete new answer to the audibly finished scam question establishes a transfer', () => {
   const run = fixture();
   run.fragment('Is this a scam?');
