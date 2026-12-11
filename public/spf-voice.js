@@ -787,6 +787,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     } finally {
       source.disconnect();
       current.scenarioClip = undefined;
+      current.lastMicSignal = -Infinity;
     }
   }
 
