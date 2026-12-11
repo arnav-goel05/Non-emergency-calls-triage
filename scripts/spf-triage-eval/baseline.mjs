@@ -71,6 +71,7 @@ function flowFor(state, speech) {
   if (action?.title === 'General rail lost-property guidance') return 'general-rail';
   if (action?.speechId === 'scamshield-check') return 'scamshield';
   if (action?.speechId?.startsWith('scam-bank-first')) return 'bank';
+  if (action?.title === 'Community mediation') return 'neighbour-community-resolution';
   if (speech.some(item => item.route === 'neighbour-intake')) return 'neighbour-intake';
   return action?.speechId ?? 'pending';
 }
