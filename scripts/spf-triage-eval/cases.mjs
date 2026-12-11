@@ -110,7 +110,7 @@ export const cases = [
     steps: [
       say('nn1', 'My neighbour is noisy tonight. He is not kicking my door or threatening to hurt anyone. Nobody is in danger.'),
     ],
-    expectedFlow: 'neighbour-intake',
+    expectedFlow: 'neighbour-community-resolution',
     expected: [intent('neighbour', 'nn1', 'My neighbour is noisy')],
   },
   {

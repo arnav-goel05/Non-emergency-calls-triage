@@ -36,6 +36,10 @@ The volunteered MRT case still asked about theft and omitted the tote and alight
 
 The archived file retains the original baseline and candidate outputs. Its SHA-256 is `d242170091984d061cb22f2860f03e8baed41f4c67cf037b875ebf83e1db73df`. The rerun verified each input hash and preserved the candidate’s proposals, response-model IDs, token counts, and recorded timings. Candidate statistics describe the existing 17 responses from 18 requests.
 
+## Integrated policy replay
+
+At policy commit `60a00a506977c0b2e886a33c7d0538d25bed7b31`, the offline comparison matched all 17 expected flows and all 39 expected annotations. The policy found all four urgent cues with zero false urgent alerts. The case with explicit noise tonight and no danger now expects Community Mediation Centre guidance. All 17 input hashes match the archive.
+
 ## Original case results
 
 | Fictional case | Expected policy behavior | Observed policy behavior | Candidate finding |
@@ -74,10 +78,10 @@ Run the deterministic policy alone from the repository root. Use `--policy-root 
 node scripts/spf-triage-eval.mjs > /tmp/atlas-baseline.json
 ```
 
-From a checkout containing the corrected evaluator, run the scorer against the clean final policy checkout. Set the checkout path to the integrated candidate under review. The runner records its full revision and checks each archived case’s input hash.
+From a checkout containing the current evaluator, run the scorer against a clean policy checkout at `60a00a506977c0b2e886a33c7d0538d25bed7b31` to reproduce the integrated replay. Set the path to that checkout. The runner records its full revision and checks each archived case’s input hash.
 
 ```sh
-atlas_policy_root='/Users/arnav/.codex/worktrees/atlas-triage-integration/Google Hackathon'
+atlas_policy_root='/Users/arnav/.codex/worktrees/atlas-triage-postmerge-integration/Google Hackathon'
 git -C "$atlas_policy_root" rev-parse HEAD
 node --test tests/spf-triage-eval.test.js
 node scripts/spf-triage-eval.mjs \

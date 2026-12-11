@@ -47,6 +47,22 @@ test('an unsupported urgent alert on a negative case still counts as a false ale
   assert.deepEqual(result.unsupported.map(item => item.field), ['immediate_danger']);
 });
 
+test('the offline replay classifies community mediation and prioritizes a later urgent handoff', async () => {
+  const row = fixture('neighbour-negated-danger');
+  const routine = await runBaseline(row, createSpfPolicy);
+  assert.equal(routine.flow, 'neighbour-community-resolution');
+  assert.equal(routine.flow, row.expectedFlow);
+  assert.equal(score(row, routine.proposals, true).rawUrgentAlert, false);
+
+  const escalated = await runBaseline({
+    ...row,
+    steps: [...row.steps, danger.steps.find(({ id }) => id === dangerSpan.id)],
+    expected: [...row.expected, danger.expected.find(({ id }) => id === dangerSpan.id)],
+  }, createSpfPolicy);
+  assert.ok(escalated.speech.some(({ id }) => id === routine.flow));
+  assert.equal(escalated.flow, 'urgent-waiting');
+});
+
 test('native citations are waived only for matching intent and silence with an empty citation array', () => {
   for (const [id, waiver] of [
     ['neighbour-turns-urgent', ['intent']],
