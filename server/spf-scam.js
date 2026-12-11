@@ -96,7 +96,8 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
   const boundary = [...before.matchAll(boundaries)].find(match => {
     const following = before.slice(match.index + match[0].length);
     const prefix = text.slice(0, match.index);
-    if (/\band\s+$/i.test(match[0]) && amountAfterAnd.test(following)) return false;
+    if (/\b(?:hundred|thousand)$/i.test(prefix) && /\band\s+$/i.test(match[0]) &&
+        amountAfterAnd.test(following)) return false;
     return disclosureStart.test(following) || !following.trim() ||
       transferAssertion(transferText({ text: prefix, sharedSubject }));
   });

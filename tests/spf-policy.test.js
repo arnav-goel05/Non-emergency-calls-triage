@@ -366,6 +366,7 @@ test('keeps transfer facts and evidence separate from adjacent credentials', () 
     'I transferred S$480 and they asked for my OTP, 123456.',
     'I transferred S$480 and answered S$987654 with my OTP.',
     'I transferred S$480 and 123456 was my OTP.',
+    'I transferred S$480 and 987654 dollars, that was my OTP.',
   ]) {
     const run = fixture();
     run.fragment(`It was a scam. ${statement}`);
