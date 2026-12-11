@@ -696,7 +696,7 @@ setInterval(renderTimer, 250);
 for (const role of ['operator', 'caller']) {
   installSpfHandoffView({
     role, getRole, request, subscribe, callerVoice, highlightFragments,
-    displayOnly: () => Boolean(scenarioHandoff),
+    displayOnly: () => Boolean(scenarioRunner || snapshot?.scenario),
     onAnswering(value) {
       operatorAnswering = value;
       render();
