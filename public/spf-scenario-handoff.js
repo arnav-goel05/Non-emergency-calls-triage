@@ -112,11 +112,26 @@ export function createSpfScenarioHandoff({ callerVoice, request, subscribeSignal
         const durationMs = await callerVoice.playScenarioClip(url, {
           id, speaker, signal: active,
           async beforePlay() {
-            const baseline = await readPlayback(peer, transfer.transferId, active);
-            // Keep the runner's Pause check immediately before the source starts.
-            await beforePlay?.();
-            playout = waitForPlayout({ peer, transferId: transfer.transferId, signal: active, baseline, source })
-              .catch(error => monitor.abort(error));
+            const gate = await beforePlay?.();
+            if (gate && !gate.isCurrent()) return () => false;
+            let baseline;
+            let failure;
+            try {
+              baseline = await readPlayback(peer, transfer.transferId, active);
+            } catch (error) {
+              failure = error;
+            }
+            // A Pause or Resume during getStats invalidates the sample. Retry at the source boundary.
+            return () => {
+              if (gate && !gate.isCurrent()) return false;
+              if (!baseline) throw failure;
+              if (!peer.isPlaybackAvailable(transfer.transferId)) {
+                throw new Error('The simulated audio receiver is not playing.');
+              }
+              gate?.prepare();
+              playout = waitForPlayout({ peer, transferId: transfer.transferId, signal: active, baseline, source })
+                .catch(error => monitor.abort(error));
+            };
           },
         });
         source.endedAt = performance.now();

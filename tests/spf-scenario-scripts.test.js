@@ -143,7 +143,7 @@ test('pausing receiver readiness preserves the remaining wait and lets the same 
     request: async () => {},
     onStatus: status => statuses.push(status),
     async speakAfterHandoff(url, { beforePlay }) {
-      await beforePlay();
+      (await beforePlay()).prepare();
       clips.push(url);
     },
   });

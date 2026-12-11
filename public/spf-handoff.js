@@ -212,19 +212,23 @@ export function createSpfHandoffPeer({
 
   const unsubscribeSignal = subscribe('spf-handoff-signal', message => void onSignal(message));
 
+  function isPlaybackAvailable(transferId) {
+    const current = negotiation;
+    const track = current?.remoteTrack;
+    return current && handoff?.status === 'connected' && current.transferId === transferId &&
+      current.peer.connectionState === 'connected' && track?.readyState === 'live' && track.enabled && !track.muted &&
+      audio.srcObject?.getAudioTracks().includes(track) && !audio.paused && !audio.ended &&
+      !audio.muted && audio.volume > 0 && audio.readyState >= 2;
+  }
+
   return {
     update,
+    isPlaybackAvailable,
     async samplePlayback(transferId) {
       const current = negotiation;
-      const track = current?.remoteTrack;
-      const playing = () => negotiation === current && handoff?.status === 'connected' &&
-        current?.transferId === transferId && current.peer.connectionState === 'connected' &&
-        track?.readyState === 'live' && track.enabled && !track.muted &&
-        audio.srcObject?.getAudioTracks().includes(track) && !audio.paused && !audio.ended &&
-        !audio.muted && audio.volume > 0 && audio.readyState >= 2;
-      if (!playing()) return null;
+      if (!isPlaybackAvailable(transferId)) return null;
       const stats = await current.receiver.getStats();
-      if (!playing()) return null;
+      if (negotiation !== current || !isPlaybackAvailable(transferId)) return null;
       const inbound = [...stats.values()].find(report => report.type === 'inbound-rtp' && report.kind === 'audio');
       return {
         time: audio.currentTime,

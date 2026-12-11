@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createSpfHandoff, SPF_EMERGENCY_SOURCE } from '../server/spf-handoff.js';
 import { createSpfHandoffPeer } from '../public/spf-handoff.js';
 import { createSpfScenarioHandoff } from '../public/spf-scenario-handoff.js';
+import { createSpfScenarioRunner } from '../public/spf-scenario-runner.js';
 
 function fixture({ closeProvider } = {}) {
   const transcript = [];
@@ -347,7 +348,7 @@ class FixtureStream {
   getAudioTracks() { return this.tracks; }
 }
 
-async function browserFixture(t, { simulated = false } = {}) {
+async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) {
   const intake = fixture();
   const callerMic = new FixtureStream([new FixtureTrack()]);
   const operatorMic = new FixtureStream([new FixtureTrack()]);
@@ -400,6 +401,9 @@ async function browserFixture(t, { simulated = false } = {}) {
         }
         if (incoming.speech) incoming.energy += 0.01;
         const { packets, emitted, energy } = incoming;
+        const gate = incoming.statsGate;
+        gate?.entered.resolve();
+        await gate?.sample.promise;
         return new Map([['audio', {
           type: 'inbound-rtp', kind: 'audio', packetsReceived: packets,
           jitterBufferEmittedCount: emitted, totalAudioEnergy: energy,
@@ -471,8 +475,12 @@ async function browserFixture(t, { simulated = false } = {}) {
         microphone: () => callerMic,
         scenarioOperatorMicrophone: () => operatorMic,
         async playScenarioClip(url, { beforePlay, signal }) {
-          await beforePlay();
-          signal.throwIfAborted();
+          let checkStart;
+          do {
+            checkStart = await beforePlay();
+            signal.throwIfAborted();
+            beforeSourceStart?.(media);
+          } while (checkStart?.() === false);
           sources.push(url);
           return 200;
         },
@@ -560,8 +568,9 @@ test('replaceTrack rejection reports a failure while both receivers remain muted
   assert.equal(events.some(event => event.endsWith(':playback_unmuted')), false);
 });
 
-test('connected scenario clips require speech and playout on the opposing receiver before captioning', async t => {
-  const { intake, deliver, media, nextTask, scenario, captions, sources, ready } = await browserFixture(t, { simulated: true });
+async function connectedScenario(t, options) {
+  const browser = await browserFixture(t, { ...options, simulated: true });
+  const { intake, deliver, nextTask, ready } = browser;
   deliver('caller');
   await nextTask();
   deliver('operator');
@@ -571,6 +580,11 @@ test('connected scenario clips require speech and playout on the opposing receiv
   deliver('operator');
   deliver('caller');
   assert.equal(ready.length, 1);
+  return browser;
+}
+
+test('connected scenario clips require speech and playout on the opposing receiver before captioning', async t => {
+  const { media, scenario, captions, sources } = await connectedScenario(t);
 
   const speak = speaker => scenario.speak(speaker + '.mp3', { speaker, text: speaker });
   media.caller.pause();
@@ -597,4 +611,79 @@ test('connected scenario clips require speech and playout on the opposing receiv
   media.operator.stalled = true;
   await assert.rejects(speak('caller'), /audio receiver stalled/);
   assert.equal(captions.length, 2);
+});
+
+async function startHeldOperatorClip(t) {
+  const browser = await connectedScenario(t);
+  const reachedPause = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const speaking = browser.scenario.speak('operator.mp3', {
+    speaker: 'operator', text: 'operator',
+    beforePlay() {
+      reachedPause.resolve();
+      return resume.promise;
+    },
+  });
+  await reachedPause.promise;
+  return { ...browser, resume, speaking };
+}
+
+test('an opposing receiver that stops playing during Pause prevents the operator clip from starting', async t => {
+  const { media, captions, sources, resume, speaking } = await startHeldOperatorClip(t);
+  media.caller.pause();
+  resume.resolve();
+  await assert.rejects(speaking, /simulated audio receiver is not playing/);
+  assert.deepEqual(sources, []);
+  assert.deepEqual(captions, []);
+});
+
+test('opposing receiver energy from during Pause cannot verify speech in a later clip', async t => {
+  const { media, captions, sources, resume, speaking } = await startHeldOperatorClip(t);
+  media.caller.energy += 0.01;
+  resume.resolve();
+  await assert.rejects(speaking, /receiver received no speech/);
+  assert.deepEqual(sources, ['operator.mp3']);
+  assert.deepEqual(captions, []);
+});
+
+test('a Pause and Resume during an in-flight baseline discards that receiver sample', async t => {
+  const { media, nextTask, scenario, captions, sources } = await connectedScenario(t);
+  const statsGate = { entered: Promise.withResolvers(), sample: Promise.withResolvers() };
+  media.caller.statsGate = statsGate;
+  const finished = Promise.withResolvers();
+  const runner = createSpfScenarioRunner({
+    script: { steps: [{ run: ({ speak }) => speak('operator.mp3', { speaker: 'operator', text: 'operator' }) }] },
+    voice: { start: async () => true, hangup() {} },
+    request: async () => {},
+    onStatus(entry) {
+      if (entry.status === 'completed' || entry.status === 'failed') finished.resolve(entry);
+    },
+    speakAfterHandoff: scenario.speak,
+  });
+  t.after(() => runner.cancel());
+  await runner.start();
+  await statsGate.entered.promise;
+  runner.pause();
+  media.caller.energy += 0.01;
+  runner.resume();
+  await nextTask();
+  assert.deepEqual(sources, []);
+
+  media.caller.statsGate = undefined;
+  statsGate.sample.resolve();
+  const outcome = await finished.promise;
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.checkpoint, /receiver received no speech/);
+  assert.deepEqual(sources, ['operator.mp3']);
+  assert.deepEqual(captions, []);
+});
+
+test('an opposing receiver that stops after baseline sampling still prevents source startup', async t => {
+  const { scenario, captions, sources } = await connectedScenario(t, {
+    beforeSourceStart: media => media.caller.pause(),
+  });
+  await assert.rejects(scenario.speak('operator.mp3', { speaker: 'operator', text: 'operator' }),
+    /simulated audio receiver is not playing/);
+  assert.deepEqual(sources, []);
+  assert.deepEqual(captions, []);
 });

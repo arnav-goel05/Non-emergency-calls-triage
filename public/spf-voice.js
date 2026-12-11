@@ -781,8 +781,11 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     if (current.scenarioClip || current.scenarioOperatorClip) throw new Error('A scenario clip is already playing.');
     const active = AbortSignal.any([current.abort.signal, ...(signal ? [signal] : [])]);
     const buffer = current.scenarioClips.get(url) ?? await loadScenarioClip(current, url, active);
-    await beforePlay?.();
-    active.throwIfAborted();
+    let checkStart;
+    do {
+      checkStart = await beforePlay?.();
+      active.throwIfAborted();
+    } while (checkStart?.() === false);
     if (current.context.state !== 'running') throw new Error('The scenario audio is suspended.');
     if (!current.tracker.playing()) current.nativeText = '';
     const source = current.context.createBufferSource();

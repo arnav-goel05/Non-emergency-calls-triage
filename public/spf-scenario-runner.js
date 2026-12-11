@@ -136,8 +136,8 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
   }
 
   async function speak(step, url, options = {}) {
-    const play = { ...options, signal, beforePlay: async () => {
-      await beforePlay();
+    const play = { ...options, signal };
+    function prepare() {
       if (step.live && !step.until?.(state())) throw missedLiveCheckpoint;
       if (options.closingReply) {
         closingCallerCaptionIds = new Set(snapshot?.transcript?.filter(fragment => fragment.speaker === 'caller')
@@ -145,12 +145,25 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
       }
       for (const id of output.keys()) retiredOutput.add(id);
       output.clear();
-    } };
+    }
     if (options.speaker === 'operator' || snapshot?.handoff?.status === 'connected') {
       if (!speakAfterHandoff) throw new Error('Simulated handoff audio is unavailable.');
-      return speakAfterHandoff(url, play);
+      return speakAfterHandoff(url, {
+        ...play,
+        async beforePlay() {
+          await beforePlay();
+          const version = revision;
+          return { isCurrent: () => version === revision && status === 'playing' && synchronized, prepare };
+        },
+      });
     }
-    return voice.playScenarioClip(url, play);
+    return voice.playScenarioClip(url, {
+      ...play,
+      async beforePlay() {
+        await beforePlay();
+        prepare();
+      },
+    });
   }
 
   function state() {
