@@ -205,7 +205,7 @@ test('SPF assistant replay keeps only the common prefix when a later burst could
 });
 
 
-test('the Operator replay announces partial audio alongside working controls, then clears it on reset', async t => {
+test('the Operator replay restores its partial audio warning after a failed start and clears it on reset', async t => {
   const elements = new Map();
   class Element extends EventTarget {
     dataset = {};
@@ -216,7 +216,7 @@ test('the Operator replay announces partial audio alongside working controls, th
     getBoundingClientRect() { return { width: 0, height: 0 }; }
     getContext() { return null; }
     removeAttribute(name) { delete this[name]; }
-    pause() {}
+    pause() { this.paused = true; }
     load() {}
   }
   for (const [name, value] of [['ResizeObserver', class { observe() {} }], ['window', { devicePixelRatio: 1 }]]) {
@@ -233,16 +233,45 @@ test('the Operator replay announces partial audio alongside working controls, th
   });
   const status = element('replay-status');
   const audio = element('replay-audio');
+  const play = element('replay-play');
   const replay = { durationMs: 1000, waveform: [20], intervals: [] };
   view.render({ id: 'first', state: 'review', replay: { ...replay, missingApplicationAudio: true } });
   await Promise.resolve();
   audio.dispatchEvent(new Event('loadedmetadata'));
   assert.equal(status.textContent, 'Some Atlas guidance was not recorded.');
   assert.equal(status.hidden, false);
-  assert.equal(element('replay-play').disabled, false);
+  assert.equal(play.disabled, false);
   view.seek(500);
   assert.equal(audio.currentTime, 0.5);
+
+  audio.play = async () => { throw new DOMException('Playback interrupted', 'AbortError'); };
+  play.dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  assert.equal(status.textContent, 'Call recording could not be played.');
+  assert.equal(status.hidden, false);
+
+  audio.play = async () => { audio.paused = false; };
+  play.dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  assert.equal(status.textContent, 'Some Atlas guidance was not recorded.');
+  assert.equal(status.hidden, false);
+
+  play.dispatchEvent(new Event('click'));
+  let cancelPlay;
+  audio.play = () => {
+    audio.paused = false;
+    return new Promise((resolve, reject) => { cancelPlay = reject; });
+  };
+  play.dispatchEvent(new Event('click'));
+  play.dispatchEvent(new Event('click'));
+  cancelPlay(new DOMException('Playback paused', 'AbortError'));
+  await Promise.resolve();
+  assert.equal(status.textContent, 'Some Atlas guidance was not recorded.');
+
+  play.dispatchEvent(new Event('click'));
   view.reset();
+  cancelPlay(new DOMException('Recording closed', 'AbortError'));
+  await Promise.resolve();
   assert.equal(status.hidden, true);
   assert.equal(status.textContent, '');
   assert.equal(element('replay-player').hidden, true);

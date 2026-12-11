@@ -19,6 +19,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   let following = true;
   let sessionId;
   let ready = false;
+  let startingPlayback;
 
   const duration = () => Number.isFinite(audio.duration) ? audio.duration : (summary?.durationMs ?? 0) / 1000;
 
@@ -105,7 +106,14 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
 
   function setReady(value) {
     ready = value;
+    if (!ready) startingPlayback = undefined;
     for (const input of [control, play, element('replay-back'), element('replay-next')]) input.disabled = !ready;
+  }
+
+  function showRecordingStatus() {
+    const partial = summary?.missingApplicationAudio === true;
+    status.textContent = partial ? 'Some Atlas guidance was not recorded.' : '';
+    status.hidden = !partial;
   }
 
   function reset() {
@@ -147,9 +155,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
       return;
     }
     summary = data.replay;
-    const partial = summary.missingApplicationAudio === true;
-    status.textContent = partial ? 'Some Atlas guidance was not recorded.' : '';
-    status.hidden = !partial;
+    showRecordingStatus();
     player.hidden = false;
     setReady(false);
     sync();
@@ -172,8 +178,20 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   element('replay-volume').addEventListener('input', event => { audio.volume = Number(event.target.value); });
   element('replay-speed').addEventListener('change', event => { audio.playbackRate = Number(event.target.value); });
   play.addEventListener('click', () => {
-    if (!audio.paused) audio.pause();
-    else void audio.play().catch(() => {
+    if (!ready) return;
+    if (!audio.paused) {
+      startingPlayback = undefined;
+      audio.pause();
+      return;
+    }
+    const attempt = startingPlayback = audio.play();
+    void attempt.then(() => {
+      if (startingPlayback !== attempt) return;
+      startingPlayback = undefined;
+      showRecordingStatus();
+    }, () => {
+      if (startingPlayback !== attempt) return;
+      startingPlayback = undefined;
       status.textContent = 'Call recording could not be played.';
       status.hidden = false;
     });
