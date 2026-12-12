@@ -13,14 +13,14 @@ import { asksForVoiceGuidance, voiceGuidanceForQuestion } from './spf-voice-guid
 import { createScamIntake, isScamIntake } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
-const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
+const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|hang on|not)\b/i;
 const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
 const neighbourComplaint = /^(?:(?:my|our|the) neighbou?rs?|(?:the )?(?:people|person) next door)\s+(?:(?:is|are|was|were|keeps?|has been|have been)\s+)?(?:shouting|yelling|banging|quarrelling|making (?:a racket|noise)|playing loud music)\b/i;
 const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:the (?:(?:real|actual|main) )?reason (?:for my call|i(?:'m| am) calling) is|i(?:'m| am) (?:actually |really )?calling (?:about|because)|what i(?:'m| am) calling about is)\s+(?<topic>.+)/i;
 const intentCorrection = /^\s*(?:actually|correction|sorry|i mean)\b[, ]+/i;
 const scamDisclosure = /\b(?:i(?:'ve| have) been scammed|i was scammed|(?:this|it) is (?:a |about a )?scam)\b/i;
 const unresolvedTopic = /\b(?:maybe|might|could be|heard about|example|training|hypothetical|not (?:a scam|calling))\b/i;
-const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?-]*$/i;
+const incompleteRequest = /^(?:hi[,.!]?\s+)?(?:it(?:'s| is) about what happened at|i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?\p{Dash}]*$/iu;
 const vagueAssistance = /^(?:i (?:need|want) (?:some )?help|can you help (?:me|us)|(?:i think )?there (?:is|might be|may be|could be) (?:a problem|something wrong))[\s.!?]*$/i;
 const clarification = { id: 'clarify-request', kind: 'question', text: 'What do you need help with?' };
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
@@ -101,8 +101,13 @@ export function createSpfPolicy(call, {
   const locations = createSpfLocationProjection({ resolve: resolveLocation, onChange: () => project() });
   const handoff = createSpfHandoff(call, {
     now: clock.now,
+    ...(call.snapshot().scenario?.id === 'neighbour-turns-urgent' && { urgentNoAnswerMs: 22_000 }),
     ...handoffSettings,
     urgentIntent: safetyIntent,
+    urgentNotice: () => call.liveSpeech && domain === 'neighbour' &&
+      call.snapshot().details?.find(detail => detail.label === 'Incident location')?.location?.precision !== 'point'
+      ? 'I’m getting an operator on the line. Which block or street is this happening at?'
+      : undefined,
     onUrgent() {
       recovery.stopSilence('handoff');
       projectNeighbour();
@@ -113,7 +118,7 @@ export function createSpfPolicy(call, {
   const recovery = createSpfRecovery({ call, handoff, clock, ...recoverySettings });
   const lostPlayback = createLostPropertyPlayback(ledger, (event, { guidanceId, revision, reason }) =>
     call.diagnostic(`policy.${event}`, { id: guidanceId, revision, reason }));
-  const scam = createScamIntake(ledger);
+  const scam = createScamIntake(ledger, { offerDraft: call.snapshot().scenario?.id !== 'recent-scam-transfer' });
   const pending = new Map();
   const delegates = new Map();
   const lastQuestions = new Set();
@@ -139,6 +144,7 @@ export function createSpfPolicy(call, {
   let urgentRequested = false;
   let neighbourResumptions = 0;
   let neighbourRetry = false;
+  let awaitingAlightingStation;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -427,10 +433,28 @@ export function createSpfPolicy(call, {
     if (call.liveSpeech) {
       const next = domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
       const answer = voiceGuidanceForQuestion(current.text, domain, next);
+      if (awaitingAlightingStation) {
+        const form = awaitingAlightingStation;
+        awaitingAlightingStation = undefined;
+        if (domain === 'lost' && next?.route === 'sbs-transit') {
+          const station = ledger.get('mrtAlightingStation');
+          const journey = station?.status === 'confirmed' ? ` The caller got off at ${station.value}. Explain that they can include it as their exit station.` : '';
+          call.speak({ id: 'lost-form-answer:' + utterance, text: form.text + journey, deferDuringCallerTurn: true });
+          return;
+        }
+      }
+      if (domain === 'lost' && answer && next?.route === 'sbs-transit' && ledger.get('mrtAlightingStation')?.status !== 'confirmed') {
+        awaitingAlightingStation = answer;
+        if (!call.speak({ id: 'lost-form-station:' + utterance, text: 'Where did you get off?', deferDuringCallerTurn: true })) {
+          awaitingAlightingStation = undefined;
+        }
+        return;
+      }
       if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
       const text = answer?.text ??
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
-      call.speak({ id: 'caller-answer:' + utterance, text, deferDuringCallerTurn: true });
+      const id = domain === 'scam' && answer ? 'scam-evidence-answer:' : 'caller-answer:';
+      call.speak({ id: id + utterance, text, deferDuringCallerTurn: true });
     }
   }
 

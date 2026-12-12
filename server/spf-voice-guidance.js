@@ -1,4 +1,4 @@
-const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|who (?:do|should|can))\b/i;
+const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|should i (?:keep|save)|who (?:do|should|can))\b/i;
 
 const guidance = [
   {
@@ -8,16 +8,16 @@ const guidance = [
       if (next?.route !== 'sbs-transit') return;
       return {
         source: 'https://www.sbstransit.com.sg/las/lostreport.aspx',
-        text: 'The SBS Transit Lost & Found form asks for the date and time, where the item was lost or the service used, and an item description. The caller enters their own name, phone and email on the form. They should use fictional details on this demo.',
+        text: 'The SBS Transit Lost & Found form asks for the date and time, where the item was lost or the service used, and an item description.',
       };
     },
   },
   {
     domain: 'scam',
-    matches: /\b(?:what (?:evidence|details|records|screenshots)|(?:evidence|records|screenshots) (?:should|do|can) i|what should i (?:include|prepare|keep))\b/i,
+    matches: /\b(?:what (?:evidence|details|records|screenshots)|(?:evidence|records|screenshots) (?:should|do|can) i|(?:chat|screenshot|transfer record).*\bshould i keep (?:both|it|them)|what should i (?:include|prepare|keep))\b/i,
     answer: () => ({
       source: 'https://www.scamshield.gov.sg/important-information-for-police-report/',
-      text: 'For an official scam report, preserve communications such as messages, screenshots and contact details, and any transaction records. Give those to the official reporting service.',
+      text: 'Keep the messages and any screenshots. If the transaction is still visible in your banking app, keep that record too so you have it when you speak to your bank.',
     }),
   },
   {

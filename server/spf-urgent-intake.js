@@ -48,7 +48,7 @@ const locationPatterns = [
 const correction = /\b(?:correction|actually|i mean|rather|instead|sorry|the correct address)\b/i;
 const explicitUncertainty = /\b(?:maybe|possibly|not sure|might be|could be|either|or|i think|somewhere)\b/i;
 const specificPlace = /\b(?:\d{6}|(?:block|blk)\s+\d+[a-z]?\s+\p{L}[\p{L}'-]*|(?:road|street|avenue|drive|lane|crescent|close|place|way|walk|terrace|circuit|grove|rise|mall|centre|center|plaza|station|library|hospital|school|market|park|court|interchange|hub|tower|residences?|hotel))\b/iu;
-const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?|.*\b(?:fight|attack(?:ing)?|scream(?:ing)?|happening|door|shouting)\b[^.!?]*?\s+)(?:at|near|in)\s+(?<place>(?:block|blk)\s+.+)/i;
+const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?(?:(?:at|near|in)\s+)?|.*\b(?:fight|attack(?:ing)?|scream(?:ing)?|happening|door|shouting)\b[^.!?]*?\s+(?:at|near|in)\s+)(?<place>(?:block|blk)\s+.+)/i;
 const qualifiedSafety = /\b(?:as far as i (?:can tell|know)|i (?:think|guess|believe|assume)|seems?|sounds like|apparently|might|maybe|possibly|probably|not sure|can't tell|cannot tell)\b/i;
 const outside = /\b(?:the door|my door|outside my flat|inside my flat)\b/i;
 const injury = /\b(?:(?:someone|(?:no|every) ?one|nobody|everybody|he|she|they|i|we|my \w+) (?:is|are|am|was|were|got|has been|have been) (?:not )?(?:hurt|injured|bleeding|at risk)|there (?:are|were) no injuries)\b/i;
@@ -86,8 +86,10 @@ export function createSpfUrgentIntake(ledger, locations) {
         if (!match || /\b(?:not|never|isn't|wasn't)\s*$/i.test(candidate.slice(0, match.index))) continue;
         const raw = match.groups.place.trim();
         // Keep a conjunction inside the house number before looking for the end of the place.
-        const prefixLength = spokenAddressNumber(raw)?.length ?? 0;
-        const suffix = raw.slice(prefixLength).split(/[,;]|\s+(?:and|with|but)\s+|\s+not\s+/i)[0];
+        const prefixLength = spokenAddressNumber(raw)?.length ?? /^(?:block|blk)\s+\d+[a-z]?(?=,)/i.exec(raw)?.[0].length ?? 0;
+        const tail = raw.slice(prefixLength);
+        const separator = prefixLength ? /^,\s*/.exec(tail)?.[0] ?? '' : '';
+        const suffix = separator + tail.slice(separator.length).split(/[,;]|\s+(?:and|with|but)\s+|\s+not\s+/i)[0];
         const place = (raw.slice(0, prefixLength) + suffix).trim();
         const lookup = normalizeSpokenAddress(place);
         if (!explicitMatch && !/^(?:block|blk)\s+\d+[a-z]?\s+/i.test(lookup)) continue;

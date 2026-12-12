@@ -461,7 +461,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
       if (livePrompt && current.livePrompt === livePrompt && !livePrompt.requested && current.mediaReady &&
           !current.providerClosed && !current.providerClosing && !current.providerLost && !current.remoteStalled &&
-          !remoteAudio.paused && (livePrompt.priority === 'urgent' || !current.routineSpeechHeld) &&
+          !remoteAudio.paused && (!current.routineSpeechHeld || livePrompt.priority === 'urgent' && !livePrompt.deferDuringCallerTurn) &&
           !micSignal && current.micStart === undefined && !current.tracker.playing() &&
           !current.providerNeedsDrain && outputLevel <= 0.003 &&
           (current.synthetic || now - current.lastCallerSpeech >= callerFloorMs) &&
@@ -811,6 +811,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
                 prompt.firstCaption ??= event.event_id;
                 prompt.lastCaption = event.event_id;
                 if (prompt.captionIds.length < 256) prompt.captionIds.push(event.event_id);
+              }
+              if (id && prompt?.segment === id && prompt.started) {
+                scenarioOutput(current, { id: prompt.id, state: 'started' }, current.nativeText);
               }
               if (id && prompt?.segment === id && !prompt.started && matchesLivePrompt(prompt, current.nativeText)) {
                 prompt.started = true;

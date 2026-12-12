@@ -1,5 +1,4 @@
 import { createCallClock } from './call-clock.js';
-import { ATLAS_DISCLOSURE } from './spf-live-lines.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
 import { createSpfScenarioHandoff } from './spf-scenario-handoff.js';
@@ -54,7 +53,7 @@ const replay = sharedCaller ? null : createSpfReplayPlayer({
 });
 const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'), {
   headers: { Authorization: 'Bearer ' + credentials.operatorToken },
-}));
+}), highlightFragments);
 const scenarios = sharedCaller ? null : createSpfScenarios({
   launch: launchScenario,
   available: id => Object.hasOwn(scriptsById, id),
@@ -211,8 +210,7 @@ function renderStatus() {
     : handoffStatus || stateLabel(snapshot?.state, snapshot?.reason));
   element('call-status').textContent = status;
   const disclosure = element('caller-disclosure');
-  disclosure.hidden = !localStatus.includes('AI disclosure');
-  if (!disclosure.hidden) disclosure.textContent = ATLAS_DISCLOSURE;
+  disclosure.hidden = active;
   element('status').textContent = currentView === 'caller' ? status : stateLabel(snapshot?.state, snapshot?.reason);
 }
 
@@ -412,10 +410,17 @@ function renderDetails(data) {
     step.title ?? step.label, stepContent(step, transcriptIds),
   )));
   function collectLocations(rows) {
-    return rows.flatMap(row => [...(row.location ? [row.location] : []), ...collectLocations(row.rows ?? [])]);
+    return rows.flatMap(row => [
+      ...(row.location ? [{
+        ...row.location, evidence: transcriptAnchors(row, transcriptIds),
+        ...(row.label === 'Alighting station' && { label: `${row.location.label} · Alighting station` }),
+      }] : []),
+      ...collectLocations(row.rows ?? []),
+    ]);
   }
   map?.setLocations(collectLocations(details), {
-    initialFocus: data.scenario?.id === 'neighbour-turns-urgent' ? 'incidentLocation' : undefined,
+    initialFocus: data.scenario?.id === 'neighbour-turns-urgent' ? 'incidentLocation'
+      : data.scenario?.id === 'mrt-lost-item' ? 'mrtAlightingStation' : undefined,
   });
 }
 

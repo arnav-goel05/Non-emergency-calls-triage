@@ -23,7 +23,7 @@ export const LOST_PROPERTY_FIELDS = Object.freeze({
 
 const TRANSPORT = /\b(?:mrt|train|rail|station|platform|line)\b/i;
 const LOSS = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pickpocket(?:ed)?)\b/i;
-const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait)\b/i;
+const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|hang on)\b/i;
 const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|wasn't|am not)\s+sure|(?:don't|do not)\s+(?:know|remember)|can't\s+remember|possibly|probably|either)\b/i;
 const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
 const THEFT_DENIED = /\b(?:no (?:suspected )?theft|(?:i|we) (?:didn't|did not|don't|do not) (?:have (?:any )?reason to )?(?:think|suspect|believe)|no (?:reason|sign|evidence) (?:of|to (?:think|suspect|believe))|(?:wasn't|was not|not|never|didn't get|did not get) (?:stolen|theft|taken|pickpocketed)|(?:nobody|no one) (?:took|stole|snatched))\b/i;
@@ -31,6 +31,7 @@ const NO_ONE_TOOK_ITEM = /\b(?:nobody|no one) (?:took|stole|snatched) (?:it\b|(?
 const HEDGED_DENIAL = /\b(?:assumed?|hoped?|not convinced)\b/i;
 const WITNESSED_THEFT = /^(?:i|we) (?:saw|have seen) (?:someone|somebody|(?:a|the) person|them) (?:take|steal|snatch) (?:it|this|my|our|the)\b/i;
 const SIMPLY_MISPLACED = /\b(?:i|we) (?:have )?(?:just|only|simply) (?:left|lost|forgot|misplaced) (?:it|the |my |our )\b/i;
+const LEFT_ON_SEAT = /^i(?:'m| am) (?:pretty |fairly )?sure i left (?:it|my bag|the bag) on (?:the|my) seat[.!]?$/i;
 const META_THEFT = /\b(?:(?:didn't|did not|never|don't|do not)\s+(?:say|claim|suggest|mean|tell)|(?:asked|wondered)\s+(?:me\s+)?(?:if|whether)|(?:if|hypothetically|for example|in the story|in a movie|quoted|quoting))\b/i;
 const REPORTED_ASSERTION = /\b(?:said|says|claimed|claims|told (?:me|us)|heard|read)\b/i;
 const SCOPED_THEFT = /\b(?:(?:stole|snatched|took) (?:it|this|my|our|the)\b|(?:it|this|my|our|the) [^.!?;]*\b(?:stolen|snatched|pickpocketed|taken)\b|(?:i|we) (?:was|were|got) pickpocketed|(?:i|we) (?:think|suspect|believe)[^.!?;]*\btheft)\b/i;
@@ -213,6 +214,7 @@ function latestTheftAssertion(text) {
         NEITHER_ANSWER.test(statement) && (THEFT.test(statement) || NO_ONE_TOOK_ITEM.test(statement))) {
       return { ...span, value: 'unknown', uncertain: true };
     }
+    if (LEFT_ON_SEAT.test(statement)) return { ...span, value: 'no' };
     if (WITNESSED_THEFT.test(statement)) return { ...span, value: 'yes' };
     const denial = NO_ONE_TOOK_ITEM.exec(statement);
     if (denial) {

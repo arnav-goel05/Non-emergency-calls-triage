@@ -139,7 +139,7 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
     const play = { ...options, signal };
     function prepare() {
       if (step.live && !step.until?.(state())) throw missedLiveCheckpoint;
-      if (options.closingReply) {
+      if (options.captureReply || options.closingReply) {
         closingCallerCaptionIds = new Set(snapshot?.transcript?.filter(fragment => fragment.speaker === 'caller')
           .map(fragment => fragment.eventId));
       }

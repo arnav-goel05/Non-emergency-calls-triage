@@ -273,18 +273,28 @@ button.spf-detail-corrected:hover { background: #d4e1fb; }
 .spf-map-marker {
   position: absolute;
   display: grid;
-  grid-template-columns: 0;
+  grid-template-columns: auto;
   justify-items: center;
   top: 0;
   left: 0;
-  width: 0;
-  height: 0;
+  width: max-content;
+  height: auto;
   color: #163d97;
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
   text-shadow: 0 0 3px white, 0 0 4px white, 0 0 5px white;
 }
+button.spf-map-marker {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+button.spf-map-marker:focus-visible::before { outline: 2px solid #2051be; }
+.spf-map-marker[hidden] { display: none; }
 .spf-map-marker::before {
   content: "";
   width: 12px;

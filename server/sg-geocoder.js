@@ -331,6 +331,18 @@ export const SG_LANDMARKS = Object.freeze([
     aliases: ['city hall mrt', 'city hall mrt station'],
   },
   {
+    id: 'bugis-mrt',
+    label: 'Bugis MRT',
+    matchedAddress: 'Bugis MRT Station (EW12/DT14), Singapore',
+    // Mean WGS84 position of Bugis exits in LTA DataMall Train Station Exit Point (July 2026).
+    // https://datamall.lta.gov.sg/content/dam/datamall/datasets/Geospatial/TrainStationExit.zip
+    lat: 1.29991437,
+    lon: 103.85656190,
+    granularity: 'exact',
+    railStation: true,
+    aliases: ['bugis mrt', 'bugis mrt station'],
+  },
+  {
     id: 'bugis-junction',
     label: 'Bugis Junction (200 Victoria St)',
     matchedAddress: '200 Victoria Street, Bugis Junction, Singapore 188021',
@@ -1309,7 +1321,7 @@ export async function resolveSingaporeRailStation(value, { fetcher = globalThis.
   const name = railStationName(value);
   if (!name) return null;
   const local = SG_LANDMARKS.find(entry => entry.railStation && railStationName(entry.label) === name);
-  if (local) return { label: value, latitude: local.lat, longitude: local.lon, precision: 'point' };
+  if (local) return { label: local.label, latitude: local.lat, longitude: local.lon, precision: 'point' };
   if (typeof fetcher !== 'function') return null;
   const stationOptions = { ...options, fetcher, railStation: true };
   const initial = await queryNominatim(`${name} MRT station`, stationOptions);

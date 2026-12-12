@@ -7,7 +7,7 @@ const underHundred = `(?:${tens.join('|')})(?:[- ](?:${units}))?|${smallNumbers.
 const addressNumber = new RegExp(
   `^(?<block>(?:blk|block)\\s+)?(?:(?<thousands>${units}) thousand(?: (?:and )?)?)?` +
   `(?:(?<hundreds>${units}) hundred(?: (?:and )?)?)?(?<rest>${underHundred})?` +
-  `(?=\\s+\\p{L})(?!\\s+(?:and|${underHundred}|hundred|thousand)\\b)`, 'iu',
+  `(?=(?:,\\s*|\\s+)\\p{L})(?!\\s+(?:and|${underHundred}|hundred|thousand)\\b)`, 'iu',
 );
 
 export function spokenAddressNumber(value) {
@@ -25,8 +25,8 @@ export function spokenAddressNumber(value) {
 
 export function normalizeSpokenAddress(value) {
   const number = spokenAddressNumber(value);
-  if (!number) return value;
-  const address = number.value + value.slice(number.length);
+  if (!number) return value.replace(/^((?:blk|block)\s+\d+[a-z]?),\s*/i, '$1 ');
+  const address = number.value + value.slice(number.length).replace(/^,\s*/, ' ');
   return hasExplicitSgStreetOrBlock(address) || isCuratedSingaporeLandmark(address) ? address : value;
 }
 

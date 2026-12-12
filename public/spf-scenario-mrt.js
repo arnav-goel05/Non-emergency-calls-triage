@@ -1,51 +1,55 @@
 const clips = '/assets/spf-scenarios/mrt-lost-item/';
 const speak = (name, options) => ({ speak }) => speak(clips + name + '.mp3', options);
 
-const finished = (output, route) => output.some(({ id, state }) =>
-  state === 'ended' && route.test(id));
-
-const clarification = /^lost-property:\d+:clarify-(?:operator|theft)(?::|$)/;
+const finished = (output, route) => output.some(item => item.state === 'ended' && route.test(item.id));
+const theft = /^lost-property:\d+:clarify-theft(?::|$)/;
+const line = /^lost-property:\d+:clarify-operator(?::|$)/;
 const smrt = /^lost-property:\d+:smrt(?::|$)/;
 const sbs = /^lost-property:\d+:sbs-transit(?::|$)/;
-const farewell = /^(?:good[ -]?bye|bye(?:[- ]bye)?|take care|have a (?:good|nice|great|lovely) (?:day|one))$/i;
-
-const currentGuidance = route => ({ snapshot, output }) => snapshot?.nextSteps?.some(step =>
-  step.playbackStatus === 'played' && route.test(step.speechId) &&
-  output.some(item => item.id === step.speechId && item.state === 'ended'));
-
-function closed({ snapshot, output, closingCallerCaptionIds }) {
-  if (!closingCallerCaptionIds) return false;
-  const caller = snapshot?.transcript?.filter(fragment => fragment.speaker === 'caller' &&
-    !closingCallerCaptionIds.has(fragment.eventId)).map(fragment => fragment.text).join('');
-  return /\b(?:good[ -]?bye|bye)\b/i.test(caller ?? '') &&
-    output.some(({ channel, state, text, startedThisTurn }) => channel === 'native' &&
-      state === 'ended' && startedThisTurn &&
-      text?.split(/[.!?;,…]/).some(clause => farewell.test(clause.trim())));
-}
 
 export const mrtScenario = {
+  preload: [clips + 'downtown-line.mp3'],
   steps: [
-    { expect: 'the first caller line', run: speak('backpack') },
+    { expect: 'the opening greeting', run: speak('backpack') },
     {
-      expect: 'Atlas to finish asking about the trip or suspected theft',
-      until: ({ output }) => finished(output, clarification),
+      expect: 'Atlas to finish asking about suspected theft',
+      until: ({ output }) => finished(output, theft),
+      run: speak('left-behind'),
+    },
+    {
+      expect: 'Atlas to finish asking which line',
+      until: ({ output }) => finished(output, line),
       run: speak('north-south-line'),
     },
     {
-      expect: 'Atlas to finish the North South Line guidance',
+      expect: 'Atlas to say SMRT Lost and Found while still speaking',
       live: true,
-      until: currentGuidance(smrt),
+      until: ({ output }) => output.some(item => item.state === 'playing' && smrt.test(item.id) &&
+        /\bs\s*m\s*r\s*t\b.*\blost (?:and|&) found\b/i.test(item.text)),
       run: speak('downtown-line'),
     },
     {
-      expect: 'Atlas to finish the Downtown Line guidance',
-      live: true,
-      until: currentGuidance(sbs),
-      run: speak('thanks', { closingReply: true }),
+      expect: 'Atlas to finish the corrected Downtown Line guidance',
+      until: ({ snapshot, output }) => snapshot?.outcome?.route === 'sbs-transit' && finished(output, sbs),
+      run: speak('form-question'),
     },
     {
-      expect: 'Atlas to finish the closing reply',
-      until: closed,
+      expect: 'Atlas to finish asking where the caller got off',
+      until: ({ output }) => finished(output, /^lost-form-station:/),
+      run: speak('bugis'),
+    },
+    {
+      expect: 'the Bugis map pin and Atlas to finish the form guidance',
+      until: ({ snapshot, output }) => finished(output, /^lost-form-answer:/) &&
+        snapshot?.details?.some(detail => detail.rows?.some(row =>
+          row.label === 'Alighting station' && row.location?.precision === 'point' && /bugis/i.test(row.location.label))),
+      run: speak('thanks', { captureReply: true }),
+    },
+    {
+      expect: 'the caller’s closing line',
+      until: ({ snapshot, closingCallerCaptionIds }) => closingCallerCaptionIds &&
+        /\bdo that\b/i.test(snapshot?.transcript?.filter(item =>
+          item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)).map(item => item.text).join('')),
     },
   ],
 };

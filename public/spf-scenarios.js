@@ -1,75 +1,111 @@
 export const SPF_SCENARIOS = [
   {
-    id: 'mrt-lost-item',
-    title: 'Lost item on the MRT',
-    cues: [
-      ['Open', 'I left a grey backpack on an MRT train about twenty minutes ago. Can you tell me who to contact?'],
-      ['When asked which line', 'I think it was the North South Line. I don’t have any reason to think someone stole it.'],
-      ['Correct the line', 'Sorry, I checked my journey. It was the Downtown Line, not the North South Line.'],
-      ['After the guidance', 'Thanks. I’ll contact the lost-property team myself.'],
+    "id": "mrt-lost-item",
+    "title": "Lost item on the MRT",
+    "cues": [
+      [
+        "Open",
+        "Hi, I think I left my bag on the train. Who should I call?"
+      ],
+      [
+        "When asked about theft",
+        "I’m pretty sure I left it on the seat."
+      ],
+      [
+        "When asked which line",
+        "The North South Line, I think."
+      ],
+      [
+        "Interrupt during SMRT guidance",
+        "Hang on, I just checked my journey. It was the Downtown Line."
+      ],
+      [
+        "After the SBS Transit guidance",
+        "What do I need for the form?"
+      ],
+      [
+        "When asked where you got off",
+        "I got off at Bugis. I only realised the bag was missing after I got off."
+      ],
+      [
+        "After the form guidance",
+        "Okay, thanks. I’ll do that."
+      ]
     ],
-    checkpoint: 'Verify that the correction supersedes the North South Line and that both exact excerpts are reachable. Check the Downtown Line operator’s official source and listen for the current guidance to finish.',
+    "checkpoint": "Check the interrupted SMRT reply, the corrected SBS Transit guidance and the Bugis alighting station on the map. Open the linked excerpts and the official source."
   },
   {
-    id: 'recent-scam-transfer',
-    title: 'Recent scam transfer',
-    cues: [
-      ['Open', 'I think I’ve been scammed. I transferred four hundred and eighty Singapore dollars by PayNow about ten minutes ago.'],
-      ['After bank guidance', 'I’ll contact my bank immediately. Can you help me prepare a police report summary? Someone on WhatsApp claimed to be from my bank, and I still have the transaction screenshot.'],
-      ['While reviewing the summary', 'I checked the screenshot. Correction: it was four hundred and eighty-five Singapore dollars.'],
-      ['After the corrected summary is read back', 'Yes, that summary is accurate.'],
+    "id": "recent-scam-transfer",
+    "title": "Recent scam transfer",
+    "cues": [
+      [
+        "Open",
+        "Hi, I think I’ve been scammed. Someone messaged me on WhatsApp saying they were from my bank."
+      ],
+      [
+        "When asked whether you sent money",
+        "Yeah, I sent it by PayNow about ten minutes ago."
+      ],
+      [
+        "After bank guidance",
+        "Okay. I’ve still got the WhatsApp chat and the transfer screenshot. Should I keep both?"
+      ],
+      [
+        "After the evidence advice",
+        "Got it. I’ll call them now."
+      ]
     ],
-    checkpoint: 'Listen for the complete bank instruction before reporting advice. Check the transfer evidence, the official source and the corrected draft. The caller still needs to file the report.',
+    "checkpoint": "Check that Atlas asks whether money was sent, gives bank guidance and answers what records to keep. Open the supporting excerpts and the official source."
   },
   {
-    id: 'neighbour-turns-urgent',
-    title: 'Neighbour complaint turns urgent',
-    cues: [
-      ['Open', 'I’m calling about a neighbour who keeps shouting in the corridor. It’s happening in Toa Payoh.'],
-      ['After Atlas starts routine intake', 'The incident address is Block 183 Toa Payoh Central. Wait. He’s kicking my door right now and shouting that he’s going to hurt me. I’m inside with the door locked.'],
-      ['After the operator reads back the address', 'Yes, that’s the right block. I’m still inside my flat.'],
+    "id": "neighbour-turns-urgent",
+    "title": "Neighbour complaint turns urgent",
+    "cues": [
+      [
+        "Open",
+        "Hi, my neighbour’s shouting in the corridor again. It’s happening in Toa Payoh."
+      ],
+      [
+        "Interrupt the routine question",
+        "Wait, he’s kicking my door now. He’s saying he’ll hurt me."
+      ],
+      [
+        "When asked for the block",
+        "Block one hundred and eighty-three, Toa Payoh Central. I’m inside with the door locked."
+      ],
+      [
+        "After the operator reads back the address",
+        "Yes, that’s right."
+      ]
     ],
-    checkpoint: 'Watch the map narrow from the approximate Toa Payoh area to Block 183. Select the incident address to see the supporting caller excerpt. After the handoff, listen for the operator to read the pinned address back to the caller.',
+    "checkpoint": "Check that the handoff starts at the threat and the map narrows from Toa Payoh to Block 183. Open the address excerpt and hear the operator confirm it on the same call."
   },
   {
-    id: 'silent-call',
-    title: 'Silent call',
-    cues: [
-      ['Throughout the call', 'Keep the microphone enabled and stay silent after the opening and after the spoken check. Listen through the end of both prompts.'],
+    "id": "silent-call",
+    "title": "Silent call",
+    "cues": [
+      [
+        "Throughout the call",
+        "Stay silent after the greeting and the presence check."
+      ]
     ],
-    checkpoint: 'Check for one spoken prompt after the opening silence and a No response · unresolved outcome after the second wait. Note the configured confirmation intervals and actual elapsed times.',
+    "checkpoint": "Check for one spoken prompt and a No response · unresolved outcome after the second wait."
   },
   {
-    id: 'urgent-no-answer',
-    title: 'Urgent handoff with no answer',
-    cues: [
-      ['Open', 'I’m calling about shouting in the corridor outside my flat.'],
-      ['After Atlas starts routine intake', 'Wait. He’s kicking my door right now and shouting that he’s going to hurt me. I’m inside with the door locked.'],
-      ['While waiting', 'Stay on the call with the microphone enabled and listen for the emergency guidance.'],
+    "id": "unclear-call",
+    "title": "Unclear speech",
+    "cues": [
+      [
+        "After the greeting",
+        "Hi, I’m calling about—"
+      ],
+      [
+        "After Atlas asks you to repeat",
+        "It’s about what happened at—"
+      ]
     ],
-    checkpoint: 'Leave Answer call untouched. Verify that the alert remains urgent during silence, that the dashboard records no answer and that the caller hears the emergency instructions to the end.',
-  },
-  {
-    id: 'unclear-call',
-    title: 'Unclear speech',
-    cues: [
-      ['After the opening', 'With the microphone enabled, say a sustained, hesitant “uh… um…” without giving an intelligible request.'],
-      ['After the repeat request finishes', 'Wait for Atlas to finish speaking, then make a fresh, sustained “uh… um…” without adding an intelligible request.'],
-    ],
-    checkpoint: 'Listen for one repeat request and check that persistent difficulty leads to ordinary human assistance. Record what Atlas actually heard or did if the provider interprets the audio differently.',
-  },
-  {
-    id: 'mrt-line-interruption',
-    title: 'MRT line correction during interruption',
-    cues: [
-      ['Open', 'I left a grey backpack on an MRT train about twenty minutes ago. I think it was the North South Line. I don’t think anyone stole it.'],
-      ['As Atlas starts asking which line', 'Wait, I just checked my journey. It was definitely the Downtown Line, not the North South Line.'],
-      ['After the guidance', 'Thanks. I’ll contact Lost & Found myself.'],
-      ['Conflict variant, start a fresh call', 'I left a grey backpack on an MRT train. I don’t think anyone stole it. It might have been the North South Line or the Downtown Line.'],
-      ['Conflict variant, after the question', 'I’m still not sure which line it was.'],
-    ],
-    checkpoint: 'Open both line excerpts and replay the interrupted question. Check that the current step is SBS Transit Lost & Found. In the conflict variant, listen for one clarification followed by general rail lost-property guidance.',
-  },
+    "checkpoint": "Trail off in each clip. Check for one request to repeat and an ordinary human handoff."
+  }
 ];
 
 function appendCues(root, scenario) {

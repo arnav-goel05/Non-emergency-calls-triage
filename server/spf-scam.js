@@ -32,7 +32,7 @@ const bankSources = Object.freeze([SCAM_SOURCES.response, SCAM_SOURCES.bank]);
 const reportSources = Object.freeze([SCAM_SOURCES.report, SCAM_SOURCES.reportDetails]);
 
 const normalise = text => text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
-const transfer = /\b(?:transferred|i did transfer\b|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money\b|(?:s?\$|sgd ?)\s*\d|\d[\d,.]* (?:(?:singapore|us|american|australian) )?dollars?\b|(?:the|my) (?:money|payment))|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
+const transfer = /\b(?:transferred|i did transfer\b|paid|wired|paynowed|lost (?:my )?money|sent (?:them |the scammer )?(?:money\b|(?:s?\$|sgd ?)\s*\d|\d[\d,.]* (?:(?:singapore|us|american|australian) )?dollars?\b|(?:the|my) (?:money|payment)|it (?:by|via|through|using) paynow\b)|made (?:a |the )?(?:bank )?(?:transfer|payment)|money (?:went through|left (?:my |the )?account))/;
 const noTransfer = /\b(?:(?:did(?: not|n't)|never|haven't|have not)\s+(?:actually\s+|yet\s+)?(?:transfer(?:red)?|send|sent|pay|paid|lose|lost|make (?:a |the )?(?:transfer|payment))|no (?:money|payment|transfer)(?: was)? (?:sent|made|lost)|(?:transfer|payment) (?:did(?: not|n't) go through|failed))\b/;
 const conditionalTransfer = /\b(?:almost|nearly|about to|tried to|was going to|wanted to|planned to|would have)\b/i;
 const reportedTransfer = /\b(?:said|claimed|thought|assumed|told (?:me|us)|heard|read|believed)\s+(?:that\s+)?(?:i|we)\b/i;
@@ -223,7 +223,7 @@ function hedgesContactReport(clause, utterance, field) {
   return (field === SCAM_FIELDS.contactChannel ? channelHedgeTopic : identityHedgeTopic).test(subject);
 }
 
-const recordsCue = /\b(?:i (?:still )?have|i (?:kept|saved|took)|i(?:'ve| have) (?:saved|kept|got)) (?:the |a |my |some )?(?:transaction |payment |chat |bank )?(screenshot(?:s)?|messages|records|receipt(?:s)?|chat log(?:s)?)\b/gi;
+const recordsCue = /\b(?:i (?:still )?have|i (?:kept|saved|took)|i(?:'ve| have) (?:still )?(?:saved|kept|got)) (?:the |a |my |some )?(?:transaction |payment |chat |bank )?(screenshot(?:s)?|messages|records|receipt(?:s)?|(?:whatsapp )?chat(?: logs?)?(?: and (?:the |a )?(?:(?:transfer|transaction) )?screenshots?)?)\b/gi;
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|not)\b/i;
 const exposureConflict = /\bor\b|\b(?:unsure|not sure|don['’]t know|cannot remember)\b/i;
 const unknownReply = /^(?:i (?:don't|do not) (?:know|remember)(?: (?:if|whether|when|how much).+)?|i(?:'m| am) not sure|not sure|i can't remember|no idea|i'd rather not say)[.! ]*$/i;
@@ -558,7 +558,7 @@ function captureReply(ledger, field, value, evidence) {
   }));
 }
 
-export function createScamIntake(ledger) {
+export function createScamIntake(ledger, { offerDraft = true } = {}) {
   const playbackState = new Map();
   const questionRetries = new Set();
   let bankStatus = 'not-required';
@@ -604,7 +604,7 @@ export function createScamIntake(ledger) {
 
     const { fields } = ledger.snapshot();
     const reportQuestion = isTransfer ? checklistQuestion(reportChecks, fields) : null;
-    if (!shouldContactBank || bankStatus !== 'completed' || consent !== 'accepted' || reportQuestion) {
+    if (!offerDraft || !shouldContactBank || bankStatus !== 'completed' || consent !== 'accepted' || reportQuestion) {
       draft = null;
       review = null;
       readyEvidence = null;
@@ -667,7 +667,7 @@ export function createScamIntake(ledger) {
     if (draft) return null;
 
     if (shouldContactBank) {
-      if (consent === 'declined') return null;
+      if (!offerDraft || consent === 'declined') return null;
       if (!consent) return question(offerId, 'Would you like help preparing a police report draft?', bankEvidence, revision);
       return reportQuestion ? question(reportQuestion.route, reportQuestion.text, consentEvidence, revision) : null;
     }

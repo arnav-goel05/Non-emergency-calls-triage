@@ -296,7 +296,7 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
   assert.equal((await speak('demo-disclosure')).status, 200);
   const [relay] = provider.calls;
   assert.deepEqual(relay.commands.map(event => event.type), ['session.instructions.append']);
-  assert.match(relay.commands[0].content, /OpenAI processes your speech/);
+  assert.match(relay.commands[0].content, /Hello, I’m Atlas, an AI assistant for non-emergency police enquiries/);
   await play('demo-disclosure', 'started');
   await play('demo-disclosure', 'completed');
   await media({ kind: 'media', state: 'connected' });

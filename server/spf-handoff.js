@@ -234,6 +234,7 @@ export function createSpfHandoff(call, {
   connectionMs = 15_000,
   safetyMs = 10_000,
   urgentIntent,
+  urgentNotice,
   onUrgent,
   fallbackMs = call.liveSpeech ? 38_000 : 16_000,
   setTimer = setTimeout,
@@ -414,7 +415,8 @@ export function createSpfHandoff(call, {
     });
     if (priority === 'urgent') onUrgent?.();
     // The same notification survives an ordinary-to-urgent update.
-    if (!upgrading && call.speak({ id: noticeId, text: HANDOFF_NOTICE, priority: 'urgent' }) === false) {
+    const notice = priority === 'urgent' && urgentNotice?.() || HANDOFF_NOTICE;
+    if (!upgrading && call.speak({ id: noticeId, text: notice, priority: 'urgent', deferDuringCallerTurn: notice !== HANDOFF_NOTICE }) === false) {
       setNoticePlayback('unavailable');
     }
     if (transfer.status === 'waiting') waitForAnswer();

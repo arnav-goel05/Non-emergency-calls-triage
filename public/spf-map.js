@@ -13,7 +13,7 @@ function mapPoint(zoom, { latitude, longitude } = SINGAPORE) {
   };
 }
 
-export function createSpfMap(loadBasemap) {
+export function createSpfMap(loadBasemap, showEvidence) {
   const tiles = document.getElementById('spf-map-tiles');
   const status = document.getElementById('spf-map-status');
   const cartoCredit = document.getElementById('spf-map-carto-credit');
@@ -39,7 +39,7 @@ export function createSpfMap(loadBasemap) {
       const x = point.x - center.x + width / 2;
       const y = point.y - center.y + height / 2;
       node.hidden = x < 0 || x > width || y < 0 || y > height;
-      node.style.transform = `translate(${x}px, ${y}px)`;
+      node.style.transform = `translate(${x}px, ${y}px) translateX(-50%)`;
       node.classList.toggle('is-focused', location.id === focusedLocation);
     }
   }
@@ -48,7 +48,17 @@ export function createSpfMap(loadBasemap) {
     const previous = locations;
     locations = new Map(next.map(location => {
       const existing = previous.get(location.id);
-      const node = existing?.node ?? document.createElement('span');
+      const interactive = Boolean(showEvidence && location.evidence?.length);
+      const tag = interactive ? 'button' : 'span';
+      const node = existing?.node.localName === tag ? existing.node : document.createElement(tag);
+      if (existing && node !== existing.node) existing.node.remove();
+      if (interactive) {
+        node.type = 'button';
+        node.onclick = () => {
+          focusLocation(location.id);
+          showEvidence(location.evidence);
+        };
+      }
       node.className = 'spf-map-marker';
       node.dataset.precision = location.precision;
       node.dataset.locationId = location.id;
@@ -237,7 +247,7 @@ export function createSpfMap(loadBasemap) {
   }, { passive: false });
 
   tiles.addEventListener('pointerdown', event => {
-    if (key === undefined || event.button !== 0 || drag) return;
+    if (key === undefined || event.button !== 0 || drag || event.target.closest('button')) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
     tiles.setPointerCapture(event.pointerId);
     tiles.classList.add('dragging');

@@ -10,37 +10,34 @@ Use fictional details throughout. All calls, handoffs and actions in this walkth
 
 ## Run automatic playback from Operator
 
-1. Select a call in **Scenarios**. It starts a fresh session, plays the disclosure, and uses the browser’s audio output for the scripted caller and live Atlas replies. It runs without a microphone or a second window.
+1. Select a call in **Scenarios**. It starts a fresh session, plays the greeting, and uses the browser’s audio output for the scripted caller and live Atlas replies. It runs without a microphone or a second window.
 2. Check the **Playing** banner and listen from the Operator tab. To check the Caller status at the same time, use **Copy caller link** and open the link in a second Chrome window. Copy a new link for each run. The previous link expires when its session is reset.
 3. Use **Pause** to let the current speaker finish and hold the next scripted turn and countdowns. Confirm **Play** resumes from that point. If playback pauses at a waiting checkpoint, note the checkpoint and the actual call state. Use **Play** to continue waiting or select the scenario again for a fresh run. **Reset** ends the run and returns to setup.
 4. Review the finished audio in **Call transcript** and inspect the transcript and diagnostics before resetting or choosing another scenario. Check that the previous Caller link expires and the next run starts with an empty transcript and no audio from the previous call.
 
 | Scenario | Check in the dashboard and audio |
 | --- | --- |
-| Lost item on the MRT | Hear the North South Line correction to Downtown Line. Open the original and updated excerpts and verify the final SBS Transit guidance and its source. |
-| Recent scam transfer | Listen for the full bank-first guidance, the correction from $480 to $485 and the caller’s confirmation of the revised draft. Check **Draft ready** and the supporting excerpts and source links. |
-| Neighbour complaint turns urgent | Observe the urgent alert and operator connection on the same call. Listen for the simulated operator and caller exchange and verify that both voices are present in replay. |
+| Lost item on the MRT | Hear the caller interrupt SMRT guidance with the Downtown Line correction. Verify the SBS Transit guidance, Bugis alighting pin and their linked excerpts. |
+| Recent scam transfer | Hear Atlas confirm the transfer, give bank-first guidance and answer what evidence to keep. Check the excerpts and official source. |
+| Neighbour complaint turns urgent | Hear the caller interrupt the routine question. Observe the urgent alert, the map narrowing to Block 183, and the operator connection on the same call. Listen for the simulated operator and caller exchange and verify that both voices are present in replay. |
 | Silent call | Listen for one spoken check and verify **No response · unresolved**. Pause during a silence wait and confirm the countdown holds until you resume. |
-| Urgent handoff with no answer | Pause during the handoff wait and confirm the countdown holds until you resume. Check **Operator did not answer** and listen to the full emergency fallback. |
-| Unclear speech | Listen for one completed repeat request between the two hesitation clips. Check for an ordinary handoff request or record the actual outcome and waiting checkpoint if recognition takes a different path. |
-| MRT line correction during interruption | Hear the correction while Atlas is speaking. Check the interrupted turn, the original and corrected evidence, and the updated Downtown Line guidance. |
+| Unclear speech | Listen for one completed repeat request between the two cut-off caller lines. Check for an ordinary handoff request or record the actual outcome and waiting checkpoint if recognition takes a different path. |
 
 ## Rehearse a manual microphone call
 
 1. From the Operator setup screen, select **Start demo session**. If an automatic run is open, use its **Reset** button to return to setup.
 2. Open **Caller** in the same tab, or use **Copy caller link** and open it in a second Chrome window to keep the dashboard visible. For a narrow layout check, use a Caller viewport around 360 × 780 CSS pixels and verify that the phone header, call status, **Mute** and **End call** are reachable.
 3. For a scripted manual call, open the [separate presenter cue page](http://127.0.0.1:8787/spf-presenter.html) and choose the matching script. The cues are browser content and Atlas learns the details through spoken input.
-4. In Caller, choose **Start call**, grant microphone access and wait for the audible disclosure. A second person stays at the dashboard and grants microphone access when answering a handoff. Both views must be able to reach the same origin in a secure context such as localhost. Use headphones or separate rooms when possible to prevent feedback. Keep the Caller tab open until the audio check finishes.
+4. In Caller, choose **Start call**, grant microphone access and wait for the audible greeting. A second person stays at the dashboard and grants microphone access when answering a handoff. Both views must be able to reach the same origin in a secure context such as localhost. Use headphones or separate rooms when possible to prevent feedback. Keep the Caller tab open until the audio check finishes.
 
 ### Manual checkpoints
 
 | Scenario | Observe in the caller audio and dashboard |
 | --- | --- |
 | Lost item on the MRT | Speak the initial line, wait for Atlas to ask or give guidance, then correct it from North South Line to Downtown Line. Open the active and superseded excerpts and the official source. Check that the current destination is SBS Transit and reflects the correction. |
-| Recent scam transfer | Hear the bank-first instruction through its final words. Ask for the report summary, correct the amount when it is read back and confirm the revised summary. Verify the evidence, the official source and the **Draft ready** status. |
+| Recent scam transfer | Hear the bank-first instruction through its final words, then ask what evidence to keep. Verify the evidence and official source. |
 | Neighbour complaint turns urgent | Start with routine noise, then disclose immediate danger while intake is in progress. Open the supporting excerpt, select **Answer call** and exchange a short spoken confirmation in both directions. Confirm the caller remained in the same window and Atlas stopped speaking after takeover. |
 | Silent call | Leave the mic enabled and stay quiet. Check the usual 8-second wait after the opening audio and 10-second wait after the spoken check finishes. Verify one spoken check and **No response · unresolved**. |
-| Urgent handoff with no answer | Give the danger cue and stay connected. Leave **Answer call** untouched. Check that urgency remains visible, the dashboard reports that the operator did not answer and the full emergency guidance is audible. |
 | Unclear speech | Follow the two short unclear cues over working audio. Check for one request to repeat and an ordinary handoff if recognition still fails. Record the actual outcome if the provider hears an intelligible utterance, produces no caption or classifies the input differently. |
 
 In at least one routine call, leave a short thinking pause and make a brief acknowledgment while Atlas is speaking. In a separate repeat, interrupt a routine reply with the MRT correction or the urgent disclosure to check deliberate barge-in. Listen before and after a policy lookup and record the last words actually heard, any repeated spoken reply, and any unintended cutoff. In the dashboard verify that **Show caller excerpt** brings the original supported words into view and the official source link opens separately. Count unsupported facts or actions claimed in either the speech or dashboard.
@@ -71,7 +68,7 @@ Summarise the number of attempts and counts for routine guidance, urgent handoff
 
 ## Automated checks and live checks
 
-Run `npm run check` for syntax and `node --test tests/spf-*.test.js` for route, evidence, playback, handoff, recovery and reset fixtures. These tests exercise the application with scripted provider and browser events. In live Chrome, use **Scenarios** to rehearse all seven calls with GPT-Live and listen to the dashboard audio and replay. Also make a manual call with the paired views to check microphone permissions and two-way audio. Record the tested revision and actual outcomes, including any pauses on provider deviations, in the template above.
+Run `npm run check` for syntax and `node --test tests/spf-*.test.js` for route, evidence, playback, handoff, recovery and reset fixtures. These tests exercise the application with scripted provider and browser events. In live Chrome, use **Scenarios** to rehearse all five calls with GPT-Live and listen to the dashboard audio and replay. Also make a manual call with the paired views to check microphone permissions and two-way audio. Record the tested revision and actual outcomes, including any pauses on provider deviations, in the template above.
 
 ## Independent Chrome rehearsal, 10 December 2026 SGT
 

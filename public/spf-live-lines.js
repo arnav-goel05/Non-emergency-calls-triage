@@ -1,9 +1,9 @@
-export const ATLAS_DISCLOSURE = 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?';
+export const ATLAS_DISCLOSURE = 'Hello, I’m Atlas, an AI assistant for non-emergency police enquiries. How can I help you today?';
 
 function normalise(text) {
   return text.toLowerCase().replace(/\bseven[ -]+zero[ -]+nine[ -]+nine[ -]+nine\b/g, '70999')
     .replace(/\bnine[ -]+nine[ -]+nine\b/g, '999')
-    .replace(/[^a-z0-9]/g, '');
+    .replace(/\bpolice inquiries\b/g, 'police enquiries').replace(/[^a-z0-9]/g, '');
 }
 
 export function verifiedDisclosure(text) {
@@ -30,10 +30,14 @@ export function verifiesLiveSpeech(id, expected, heard) {
 }
 
 const promptChecks = [
-  [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|taken|took|misplaced|left behind)\b/i],
+  [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|take|taken|took|misplaced|left (?:it |the bag )?behind)\b/i],
   [/^lost-property:.*:clarify-operator/, /\b(?:train|line|operator|route|station)\b/i],
   [/^lost-property:.*:sbs-transit/, /\bs\s*b\s*s\s+transit\b/i],
   [/^lost-property:.*:smrt/, /\bs\s*m\s*r\s*t\b/i],
+  [/^scam-check-transfer/, /\b(?:send|sent|transfer|transferred|pay|paid)\b/i],
+  [/^lost-form-station/, /\b(?:get off|got off|alight|station|exit)\b/i],
+  [/^lost-form-answer/, /\b(?:form|description|describe|bugis)\b/i],
+  [/^scam-evidence-answer/, /\b(?:keep|save|preserve)\b/i],
   [/^scam-bank-first/, /\b(?:bank|fraud hotline)\b/i],
   [/^scam-offer-report/, /\b(?:draft|report)\b/i],
   [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that) (?:again|once more)|didn't catch|couldn't (?:hear|understand))\b/i],
@@ -43,9 +47,8 @@ const promptChecks = [
 ];
 
 export function matchesLivePrompt({ id }, text) {
-  if (!substantiveLiveSpeech(text)) return false;
   const check = promptChecks.find(([pattern]) => pattern.test(id));
-  return check ? check[1].test(text.replace(/[’‘]/g, "'")) : true;
+  return check ? text.trim().split(/\s+/).length >= 3 && check[1].test(text.replace(/[’‘]/g, "'")) : substantiveLiveSpeech(text);
 }
 
 const spokenNumbers = {

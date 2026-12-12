@@ -242,7 +242,7 @@ test('SPF keeps one MRT referral, optional station gaps, and separate spoken and
     await operatorSse.until(state => state.details.find(row => row.label === 'MRT line')?.rows
       .some(row => row.value === 'Little India station'));
     assert.ok(pendingStations.has('little india'));
-    const [correction] = call.say('Actually, it was Downtown Line. Correction, I boarded at Bugis station.');
+    const [correction] = call.say('Actually, it was Downtown Line. Correction, I boarded at Rochor station.');
     const current = await call.speech();
     assert.equal(current.id.includes('sbs-transit'), true);
     await call.playback(current.id, 'started');
@@ -251,7 +251,7 @@ test('SPF keeps one MRT referral, optional station gaps, and separate spoken and
     assert.equal(playing.transcript.find(item => item.eventId === first.id).speaker, 'assistant');
     assert.equal(playing.transcript.find(item => item.eventId === current.id).speaker, 'assistant');
     pendingStations.get('little india')('Little India');
-    pendingStations.get('bugis')('Bugis');
+    pendingStations.get('rochor')('Rochor');
     const mapped = await operatorSse.until(state => state.details.find(row => row.label === 'MRT line')?.rows
       .some(row => row.location?.id === 'mrtBoardingStation'));
     const journey = mapped.details.find(row => row.label === 'MRT line');
@@ -260,7 +260,7 @@ test('SPF keeps one MRT referral, optional station gaps, and separate spoken and
     assert.equal(journey.superseded[0].evidence[0].eventId, opening.event_id);
     assert.deepEqual(journey.gaps, ['Alighting station?']);
     assert.deepEqual(journey.rows.find(row => row.label === 'Boarding station').location, {
-      id: 'mrtBoardingStation', label: 'Bugis station', latitude: 1.3001, longitude: 103.856, precision: 'point',
+      id: 'mrtBoardingStation', label: 'Rochor station', latitude: 1.3001, longitude: 103.856, precision: 'point',
     });
     assert.equal(journey.rows.find(row => row.label === 'Boarding station').superseded[0].value, 'Little India station');
     assert.equal(mapped.nextSteps.length, 1);
@@ -334,11 +334,12 @@ test('SPF keeps an unstarted routing question on hold until a caller correction 
   assert.equal((await call.state()).outcome.route, 'sbs-transit');
 });
 
-const mrtRehearsal = SPF_SCENARIOS.find(({ id }) => id === 'mrt-line-interruption');
+const originalMrtLine = 'I left my bag on the MRT. I think it was the North-South Line. I don’t think anyone stole it.';
+const mrtLineCorrection = 'Hang on, I just checked my journey. It was the Downtown Line.';
 
 test('SPF gives approved MRT guidance a full playback window after native audio drains', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const call = await scenario(t, { scenarioId: 'mrt-line-interruption' });
+  const call = await scenario(t, { scenarioId: 'mrt-lost-item' });
   call.say('I lost my bag on an MRT train. I don’t think someone stole it.');
   const question = await call.speech();
   await call.play(question.id);
@@ -392,12 +393,11 @@ test('SPF gives approved MRT guidance a full playback window after native audio 
   }
 });
 
-test('the picker offers the interruption rehearsal alongside the six original SPF scenarios', () => {
+test('the picker offers the five current SPF replays', () => {
   assert.deepEqual(SPF_SCENARIOS.map(({ id }) => id), [
     'mrt-lost-item', 'recent-scam-transfer', 'neighbour-turns-urgent', 'silent-call',
-    'urgent-no-answer', 'unclear-call', 'mrt-line-interruption',
+    'unclear-call',
   ]);
-  assert.equal(mrtRehearsal.title, 'MRT line correction during interruption');
 });
 
 for (const timing of ['queued', 'playing', 'just finished']) {
@@ -406,7 +406,7 @@ for (const timing of ['queued', 'playing', 'just finished']) {
     const operatorSse = await call.operatorEvents();
     const callerSse = await call.callerEvents();
     t.after(() => Promise.all([operatorSse.close(), callerSse.close()]));
-    const [original] = call.say(mrtRehearsal.cues[0][1]);
+    const [original] = call.say(originalMrtLine);
     const question = await call.speech();
     assert.match(question.text, /^Which MRT line/);
     if (timing !== 'queued') await call.playback(question.id, 'started');
@@ -417,7 +417,7 @@ for (const timing of ['queued', 'playing', 'just finished']) {
     }
 
     await call.media('speech_started', call.clock.now());
-    const [correction] = call.say(mrtRehearsal.cues[1][1]);
+    const [correction] = call.say(mrtLineCorrection);
     if (timing === 'playing') {
       call.clock.tick(1200);
       assert.equal((await call.caller('/media', {
@@ -468,7 +468,7 @@ test('SPF asks once about conflicting lines, keeps both excerpts and gives gener
   const call = await scenario(t);
   const events = await call.operatorEvents();
   t.after(() => events.close());
-  const [alternatives] = call.say(mrtRehearsal.cues[3][1]);
+  const [alternatives] = call.say('I left a grey backpack on an MRT train. I don’t think anyone stole it. It might have been the North South Line or the Downtown Line.');
   const question = await call.speech();
   assert.match(question.text, /^Which MRT line/);
   const journey = state => state.details.find(({ displayLabel }) => displayLabel === 'Journey');
@@ -479,7 +479,7 @@ test('SPF asks once about conflicting lines, keeps both excerpts and gives gener
   assert.equal(route.evidence[0].eventId, alternatives.event_id);
   assert.ok(!preliminary.details.some(({ label }) => label === 'MRT line'));
   await call.play(question.id);
-  const [reply] = call.say(mrtRehearsal.cues[4][1]);
+  const [reply] = call.say('I’m still not sure which line it was.');
   const guidance = await call.speech();
   assert.match(guidance.text, /^Ask staff at an MRT station/);
   assert.doesNotMatch(guidance.text, /SMRT|SBS Transit/);
@@ -1510,7 +1510,8 @@ test('the demo neighbour call refines the approximate incident area to a curated
   assert.equal(area.location.precision, 'area');
   await call.play('neighbour-intake');
 
-  const [caption] = call.say(transcript[1][1]);
+  call.say(transcript[1][1]);
+  const [caption] = call.say(transcript[2][1]);
   const urgent = await call.state();
   assert.equal(urgent.handoff.priority, 'urgent');
   assert.equal(location(urgent).location.label, 'Blk 183 Toa Payoh Central');
@@ -1518,7 +1519,7 @@ test('the demo neighbour call refines the approximate incident area to a curated
   assert.equal(location(urgent).superseded[0].value, 'Toa Payoh');
   const [anchor] = location(urgent).evidence;
   assert.equal(anchor.eventId, caption.event_id);
-  assert.equal(caption.delta.slice(anchor.start, anchor.end), 'Block 183 Toa Payoh Central');
+  assert.equal(caption.delta.slice(anchor.start, anchor.end), 'Block one hundred and eighty-three, Toa Payoh Central');
 });
 
 test('SPF urgent handoff normalizes the spoken lookup number while retaining literal evidence', async t => {
@@ -1773,7 +1774,7 @@ test('SPF captures genuine caller evidence during a scenario pause and rejects a
 });
 
 test('SPF keeps the remaining urgent answer window, then finishes the real fallback', async t => {
-  const call = await scenario(t, { scenarioId: 'urgent-no-answer' });
+  const call = await scenario(t, { scenarioId: 'neighbour-turns-urgent' });
   const route = '/scenario/playback';
   const danger = call.fragment('He is kicking my door down right now.');
   const waiting = await call.state();
@@ -2527,6 +2528,22 @@ test('review regression: City Hall MRT maps from the curated station data withou
   assert.ok(Math.abs(boarding.location.longitude - 103.852441) < 0.000001);
 });
 
+test('the MRT replay maps Bugis as the alighting station using local rail data', async t => {
+  const call = await scenario(t, {
+    scenarioId: 'mrt-lost-item',
+    mapFetcher: async () => { assert.fail('Bugis should resolve from local rail data'); },
+  });
+  call.say('I left my bag on a Downtown Line MRT train. I don’t think it was stolen.');
+  const [caption] = call.say('I got off at Bugis.');
+  const journey = (await call.state()).details.find(row => row.label === 'MRT line');
+  const station = journey.rows.find(row => row.label === 'Alighting station');
+  assert.equal(station.value, 'Bugis');
+  assert.equal(station.location.label, 'Bugis MRT');
+  assert.equal(station.location.id, 'mrtAlightingStation');
+  assert.equal(station.evidence[0].eventId, caption.event_id);
+  assert.equal(journey.rows.some(row => row.label === 'Station'), false);
+});
+
 test('denied and uncertain MRT stations stay off the map, including an explicit retraction', async t => {
   const searches = [];
   const mapFetcher = async url => {
@@ -2534,7 +2551,7 @@ test('denied and uncertain MRT stations stay off the map, including an explicit 
     searches.push(query);
     return { ok: true, async json() {
       return [{
-        category: 'railway', type: 'station', name: 'Bugis',
+        category: 'railway', type: 'station', name: 'Rochor',
         lat: '1.3001', lon: '103.8560', address: { country_code: 'sg' },
       }];
     } };
@@ -2552,16 +2569,16 @@ test('denied and uncertain MRT stations stay off the map, including an explicit 
   call.say('Actually, I was not at City Hall MRT.');
   assert.equal((await station())?.uncertain, true);
   assert.equal((await station())?.location, undefined);
-  call.say('Actually, I was not at City Hall MRT but at Bugis MRT.');
-  assert.equal((await station())?.location?.label, 'Bugis MRT');
-  assert.deepEqual(searches.map(query => query.toLowerCase()), ['bugis mrt station, singapore']);
+  call.say('Actually, I was not at City Hall MRT but at Rochor MRT.');
+  assert.equal((await station())?.location?.label, 'Rochor MRT');
+  assert.deepEqual(searches.map(query => query.toLowerCase()), ['rochor mrt station, singapore']);
 
   assert.equal((await call.operator('/reset', {})).status, 200);
   const nextCall = await scenario(t, { mapFetcher });
-  nextCall.say('I lost my bag on an East-West Line train. I was at Bugis MRT.');
+  nextCall.say('I lost my bag on an East-West Line train. I was at Rochor MRT.');
   const journey = (await nextCall.state()).details.find(row => row.displayLabel === 'Journey');
-  assert.equal(journey?.rows.find(row => row.label === 'Station')?.location?.label, 'Bugis MRT');
-  assert.deepEqual(searches.map(query => query.toLowerCase()), ['bugis mrt station, singapore', 'bugis mrt station, singapore']);
+  assert.equal(journey?.rows.find(row => row.label === 'Station')?.location?.label, 'Rochor MRT');
+  assert.deepEqual(searches.map(query => query.toLowerCase()), ['rochor mrt station, singapore', 'rochor mrt station, singapore']);
 });
 
 test('review regression: the safety answer needs fresh audible context and a present assertion', async t => {
@@ -3111,53 +3128,26 @@ test('SPF asks one brief clarification for intelligible ambiguity and gives GPT-
   assert.match((await call.speech()).text, /SBS Transit/);
 });
 
-test('SPF scripted scam gates match the running app from bank guidance through the corrected draft', async t => {
-  const call = await scenario(t);
-  const [open, bank, offer, initial, corrected, filing] = scenarioScripts['recent-scam-transfer'].steps;
-  const clips = {
-    'open.mp3': 'I think I’ve been scammed. I transferred four hundred and eighty Singapore dollars by PayNow about ten minutes ago.',
-    'request-draft.mp3': 'I’ll contact my bank immediately. Can you help me prepare a police report summary? Someone on WhatsApp claimed to be from my bank, and I still have the transaction screenshot.',
-    'correct-amount.mp3': 'I checked the screenshot. Correction: it was four hundred and eighty-five Singapore dollars.',
-    'confirm-draft.mp3': 'Yes, that summary is accurate.',
-  };
-  const browserPlayback = [];
-  const context = async () => ({ snapshot: await call.state(), output: browserPlayback });
-  const speak = async url => {
-    const line = clips[url.split('/').at(-1)];
-    assert.ok(line, url);
-    browserPlayback.length = 0;
-    await call.media('speech_started', call.clock.now() + 1);
-    call.fragment(line);
-    call.clock.tick(90);
-    await call.media('speech_ended');
-    call.clock.tick(31);
-  };
-  async function playExpected(step) {
-    const speech = await call.speech();
-    assert.ok(speech, step.expect);
-    const output = { id: speech.id, text: speech.text, state: 'playing', channel: 'local' };
-    browserPlayback.push(output);
-    await call.playback(speech.id, 'started', call.clock.now());
-    assert.ok(!step.until(await context()), step.expect);
-    call.clock.tick(80);
-    await call.playback(speech.id, 'completed', call.clock.now());
-    output.state = 'ended';
-    assert.ok(step.until(await context()), step.expect);
-  }
-  await open.run({ speak });
-  browserPlayback.push({ id: 'early-ack', text: 'Okay.', state: 'ended', channel: 'native' });
-  assert.ok(!bank.until(await context()));
-  await playExpected(bank);
-  await playExpected(offer);
-  await offer.run({ speak });
-  await playExpected(initial);
-  await initial.run({ speak });
-  await playExpected(corrected);
-  await corrected.run({ speak });
-  await playExpected(filing);
+test('the scam replay confirms the transfer, delivers bank guidance and never offers a draft', async t => {
+  const call = await scenario(t, { scenarioId: 'recent-scam-transfer' });
+  const [, transfer, bank] = scenarioScripts['recent-scam-transfer'].steps;
+  const { cues } = SPF_SCENARIOS.find(({ id }) => id === 'recent-scam-transfer');
+  call.say(cues[0][1]);
+  const question = await call.speech();
+  assert.match(question.id, /^scam-check-transfer/);
+  assert.equal(transfer.until({ output: [{ id: question.id, state: 'playing' }] }), false);
+  await call.play(question.id);
+  assert.equal(transfer.until({ output: [{ id: question.id, state: 'ended' }] }), true);
+  call.say(cues[1][1]);
+  const guidance = await call.speech();
+  assert.match(guidance.id, /^scam-bank-first/);
+  await call.play(guidance.id);
   const snapshot = await call.state();
-  assert.equal(snapshot.outcome.label, 'Draft ready');
-  const amount = scamRows(snapshot).find(row => row.label === 'Transfer amount');
-  assert.match(amount.value, /four hundred and eighty[ -]five/i);
-  assert.ok(amount.superseded.some(item => /four hundred and eighty\b/i.test(item.value)));
+  assert.equal(bank.until({ snapshot, output: [{ id: guidance.id, state: 'ended' }] }), true);
+  assert.equal(snapshot.outcome.status, 'guidance-given');
+  assert.equal(await call.speech(), undefined);
+  call.say(cues[2][1]);
+  const next = await call.state();
+  assert.equal(next.nextSteps.length, 1);
+  assert.equal(next.outcome.status, 'guidance-given');
 });
