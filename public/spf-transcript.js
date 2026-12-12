@@ -8,13 +8,21 @@ function textNode(tag, text, className) {
 function groupFragments(fragments, timedEvents) {
   const groups = [];
   const previousBySpeaker = new Map();
-  for (const fragment of fragments) {
+  for (const [index, fragment] of fragments.entries()) {
     if (fragment.streamId === 'assistant:application' || fragment.streamId?.endsWith(':scenario')) previousBySpeaker.clear();
     const start = fragment.displayOffsetMs ?? fragment.offsetMs;
     const end = fragment.displayEndMs ?? fragment.endMs ?? start;
     const previous = previousBySpeaker.get(fragment.speaker);
     const matched = fragment.streamId === 'assistant:provider' ? timedEvents.has(fragment.eventId) : undefined;
-    if (previous && previous.streamId === fragment.streamId && previous.matched === matched && start - previous.end <= 1550) {
+    const next = fragments[index + 1];
+    // A short caption between two mapped parts can stay in the same bubble
+    // without acquiring a replay timestamp of its own.
+    const briefGap = matched === false && previous?.matched === true &&
+      next?.streamId === fragment.streamId && timedEvents.has(next.eventId) &&
+      end - start <= 500 && start - previous.end <= 600 &&
+      (next.displayOffsetMs ?? next.offsetMs) - end <= 600;
+    if (previous && previous.streamId === fragment.streamId &&
+        (previous.matched === matched || briefGap) && start - previous.end <= 1550) {
       previous.fragments.push(fragment);
       previous.end = Math.max(previous.end, end);
     } else {

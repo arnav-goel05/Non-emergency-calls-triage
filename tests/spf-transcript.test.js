@@ -134,6 +134,25 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(suppressed.children[0].listeners.has('click'), false);
   assert.equal(suppressed.children[1].children.at(-1), ' · No matched audio');
 
+  const smrtGuidance = [
+    { ...provider[0], eventId: 'smrt', text: 'Report it through SMRT Lost and Found.', offsetMs: 47200, endMs: 49800 },
+    { ...provider[0], eventId: 'when', text: ' When', offsetMs: 50100, endMs: 50300 },
+    { ...provider[0], eventId: 'you-do', text: ' you do, include where you last had it.', offsetMs: 50500, endMs: 52800 },
+  ];
+  view.render({ transcript: smrtGuidance, replay: { intervals: [
+    { eventId: 'smrt', startMs: 47200, endMs: 49800 },
+    { eventId: 'you-do', startMs: 50500, endMs: 52800 },
+  ] } });
+  assert.equal(container.children.length, 1);
+  const [guidanceBubble, guidanceMeta] = container.children[0].children;
+  assert.equal(guidanceBubble.children.map(child => child.textContent).join(''),
+    'Report it through SMRT Lost and Found. When you do, include where you last had it.');
+  assert.notEqual(guidanceMeta.children.at(-1), ' · No matched audio');
+  guidanceBubble.listeners.get('click')({ target: { closest: () => guidanceBubble.children[1] } });
+  assert.deepEqual(seeks, [2000]);
+  guidanceBubble.listeners.get('click')({ target: { closest: () => guidanceBubble.children[2] } });
+  assert.equal(seeks.pop(), 50500);
+
   view.render({
     transcript: [
       { ...fragments[0], sequence: 0 },
