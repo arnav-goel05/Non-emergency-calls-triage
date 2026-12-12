@@ -131,30 +131,36 @@ function appendCues(root, scenario) {
 export function createSpfScenarios({ launch, available, pause, resume, onError }) {
   const launcher = document.getElementById('scenario-launcher');
   const menu = document.getElementById('scenario-menu');
-  const options = document.getElementById('scenario-options');
+  const buttons = [];
 
-  for (const scenario of SPF_SCENARIOS) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'secondary';
-    button.textContent = scenario.title;
-    button.dataset.scenarioId = scenario.id;
-    button.disabled = !available(scenario.id);
-    button.addEventListener('click', () => {
-      menu.close();
-      void launch(scenario).catch(onError);
-    });
-    options.append(button);
+  for (const id of ['home-scenario-options', 'scenario-options']) {
+    const options = document.getElementById(id);
+    for (const scenario of SPF_SCENARIOS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary';
+      button.textContent = scenario.title;
+      button.dataset.scenarioId = scenario.id;
+      button.addEventListener('click', () => {
+        if (menu.open) menu.close();
+        void launch(scenario).catch(onError);
+      });
+      buttons.push(button);
+      options.append(button);
+    }
   }
 
   launcher.addEventListener('click', () => menu.showModal());
-  launcher.hidden = false;
   document.getElementById('scenario-pause').addEventListener('click', pause);
   document.getElementById('scenario-play').addEventListener('click', resume);
 
   return {
-    render({ disabled }) {
+    render({ disabled, hasSession }) {
+      launcher.hidden = !hasSession;
       launcher.disabled = disabled;
+      for (const button of buttons) {
+        button.disabled = disabled || !available(button.dataset.scenarioId);
+      }
     },
   };
 }

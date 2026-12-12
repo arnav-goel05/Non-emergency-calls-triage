@@ -36,7 +36,7 @@ When a routine complaint becomes urgent, the operator can take over on the same 
 
 ## Demo scenarios
 
-Open **Scenarios** to run a fictional call. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with the Marin voice. Atlas generates its replies live. The replays run without a microphone.
+Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with the Marin voice. Atlas generates its replies live. The replays run without a microphone.
 
 ![Atlas desktop scenario picker showing all five built-in calls](docs/screenshots/desktop-scenarios.png)
 
@@ -55,13 +55,13 @@ Use Node.js 22.13 or later and Chrome.
 1. Run `npm ci`.
 2. Copy `.env.example` to `.env.local` and set `OPENAI_API_KEY` using a project with access to `gpt-live-1.1`.
 3. Run `npm run dev` and open [Atlas](http://127.0.0.1:8787/).
-4. Choose a replay from **Scenarios**, or select **Start demo session**, switch to **Caller**, and grant microphone access after selecting **Start call**.
+4. Choose a scenario on the home page, or select **Start without a scenario**, switch to **Caller**, and grant microphone access after selecting **Start call**.
 
 Set `CARTO_BASEMAP_KEY` for labeled Voyager tiles. Atlas uses OneMap GreyLite by default. Restrict any [CARTO Basemaps key](https://carto.com/basemaps/apikey) to the dashboard host because the browser sends it directly to CARTO. For presenter cues and manual checks, see the [rehearsal guide](docs/spf-rehearsal.md).
 
 ## Deploy to Render
 
-Use the [Render deployment link](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2Farnav-goel05%2FNon-emergency-calls-triage) to create a free Node.js web service in Singapore from [the Blueprint](render.yaml). Enter `OPENAI_API_KEY` when Render prompts for it. When the deployment is live, open the service's HTTPS URL and choose a call from **Scenarios**.
+Use the [Render deployment link](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2Farnav-goel05%2FNon-emergency-calls-triage) to create a free Node.js web service in Singapore from [the Blueprint](render.yaml). Enter `OPENAI_API_KEY` when Render prompts for it. When the deployment is live, open the service's HTTPS URL and pick a scenario on the home page.
 
 The free service sleeps after 15 minutes of inactivity and can take about a minute to wake. Calls, recordings, and local diagnostics are temporary and are cleared on restart. [Render free tier](https://render.com/docs/free)
 

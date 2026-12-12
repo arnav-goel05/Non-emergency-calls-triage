@@ -10,7 +10,7 @@ Use fictional details throughout. All calls, handoffs and actions in this walkth
 
 ## Run automatic playback from Operator
 
-1. Select a call in **Scenarios**. It starts a fresh session, plays the greeting, and uses the browser’s audio output for the scripted caller and live Atlas replies. It runs without a microphone or a second window.
+1. Select a call on the home page or in the dashboard’s **Scenarios** menu. It starts a fresh session, plays the greeting, and uses the browser’s audio output for the scripted caller and live Atlas replies. It runs without a microphone or a second window.
 2. Check the **Playing** banner and listen from the Operator tab. To check the Caller status at the same time, use **Copy caller link** and open the link in a second Chrome window. Copy a new link for each run. The previous link expires when its session is reset.
 3. Use **Pause** to let the current speaker finish and hold the next scripted turn and countdowns. Confirm **Play** resumes from that point. If playback pauses at a waiting checkpoint, note the checkpoint and the actual call state. Use **Play** to continue waiting or select the scenario again for a fresh run. **Reset** ends the run and returns to setup.
 4. Review the finished audio in **Call transcript** and inspect the transcript and diagnostics before resetting or choosing another scenario. Check that the previous Caller link expires and the next run starts with an empty transcript and no audio from the previous call.
@@ -25,7 +25,7 @@ Use fictional details throughout. All calls, handoffs and actions in this walkth
 
 ## Rehearse a manual microphone call
 
-1. From the Operator setup screen, select **Start demo session**. If an automatic run is open, use its **Reset** button to return to setup.
+1. From the home page, select **Start without a scenario**. If an automatic run is open, use its **Reset** button to return home.
 2. Open **Caller** in the same tab, or use **Copy caller link** and open it in a second Chrome window to keep the dashboard visible. For a narrow layout check, use a Caller viewport around 360 × 780 CSS pixels and verify that the phone header, call status, **Mute** and **End call** are reachable.
 3. For a scripted manual call, open the [separate presenter cue page](http://127.0.0.1:8787/spf-presenter.html) and choose the matching script. The cues are browser content and Atlas learns the details through spoken input.
 4. In Caller, choose **Start call**, grant microphone access and wait for the audible greeting. A second person stays at the dashboard and grants microphone access when answering a handoff. Both views must be able to reach the same origin in a secure context such as localhost. Use headphones or separate rooms when possible to prevent feedback. Keep the Caller tab open until the audio check finishes.

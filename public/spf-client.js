@@ -446,7 +446,7 @@ function render() {
   }
   element('operator-view').disabled = sessionChanging || !operatorView && handoffLocksView();
   element('caller-view').disabled = sessionChanging || operatorView && handoffLocksView();
-  scenarios?.render({ disabled: sessionChanging });
+  scenarios?.render({ disabled: sessionChanging, hasSession });
   renderScenarioStatus(scenarioStatus ?? snapshot?.scenario, {
     operatorView: operatorView && hasSession, hasControls: Boolean(scenarioRunner), disabled: sessionChanging,
   });
@@ -638,7 +638,7 @@ async function startSession(scenarioId) {
 
 async function launchScenario(scenario) {
   if (sessionChanging) return;
-  // The menu click is the user activation for both voices, even when the
+  // The scenario click is the user activation for both voices, even when the
   // previous session first needs to be reset over the network.
   const audioContext = new AudioContext();
   try {

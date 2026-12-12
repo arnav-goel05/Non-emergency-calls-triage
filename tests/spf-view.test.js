@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scenarioScripts } from '../public/spf-scenario-scripts.js';
+import { SPF_SCENARIOS } from '../public/spf-scenarios.js';
 
 const id = 'a'.repeat(24);
 const credentials = { id, operatorToken: 'b'.repeat(64), callerToken: 'c'.repeat(64) };
@@ -71,6 +72,35 @@ function browserFixture(t, { saved = null, media } = {}) {
   t.mock.method(globalThis, 'setInterval', () => {});
   return { document, Stream };
 }
+
+test('home offers each scenario and can start a manual session without playing one', async t => {
+  const { document } = browserFixture(t);
+  const get = id => document.getElementById(id);
+  const starts = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === '/api/spf/sessions') {
+      starts.push(options);
+      return { ok: true, json: async () => ({ ...credentials, snapshot: { id, state: 'ready' } }) };
+    }
+    assert.ok(url.endsWith('/basemap'));
+    return { ok: true, json: async () => ({}) };
+  });
+
+  await import('../public/spf-client.js?manual-home');
+  assert.deepEqual(get('home-scenario-options').children.map(button => button.textContent),
+    SPF_SCENARIOS.map(scenario => scenario.title));
+  assert.equal(get('setup').hidden, false);
+  assert.equal(get('scenario-launcher').hidden, true);
+  assert.equal(starts.length, 0);
+
+  get('start').click();
+  await flush();
+  assert.deepEqual(starts, [{ method: 'POST' }]);
+  assert.equal(get('setup').hidden, true);
+  assert.equal(get('operator').hidden, false);
+  assert.equal(get('scenario-launcher').hidden, false);
+  assert.equal(get('operator-scenario-banner').hidden, true);
+});
 
 test('built-in view controls preserve live handoff audio and allow switching before answer or after disconnect', async t => {
   const { document, Stream } = browserFixture(t, { saved: credentials });
@@ -241,7 +271,8 @@ for (const view of ['caller', 'operator']) {
       return response(snapshot(role));
     });
     const { getRole, callerVoice } = await import(`../public/spf-client.js?scripted-handoff-${view}`);
-    const option = document.getElementById('scenario-options').children.find(button => button.dataset.scenarioId === scenario.id);
+    const optionList = view === 'caller' ? 'home-scenario-options' : 'scenario-options';
+    const option = document.getElementById(optionList).children.find(button => button.dataset.scenarioId === scenario.id);
     t.mock.method(callerVoice, 'start', async () => true);
     t.mock.method(callerVoice, 'active', () => true);
     t.mock.method(callerVoice, 'microphone', () => new MediaStream());
