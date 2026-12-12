@@ -167,6 +167,27 @@ function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio)
   };
 }
 
+test('a scenario streams the opening before captions and starts the call after the greeting ends', async t => {
+  const state = browser(t, { offer: { sdp: 'fixture SDP', liveSpeech: true } });
+  const started = state.voice.start({ synthetic: true });
+  await state.flush();
+  assert.ok(state.posts.some(({ kind, id }) => kind === 'live-speech' && id === 'demo-disclosure'));
+
+  state.tick(320, { provider: 0.025 });
+  await state.flush();
+  assert.ok(state.heard.some(level => level > 0));
+  assert.deepEqual(state.posts.filter(({ kind, id }) => kind === 'playback' && id === 'demo-disclosure')
+    .map(({ state }) => state), ['started']);
+  assert.equal(state.posts.some(({ state }) => state === 'connected'), false);
+
+  state.tick(2400, { provider: 0 });
+  assert.equal(await started, true);
+  assert.deepEqual(state.posts.filter(({ kind, id }) => kind === 'playback' && id === 'demo-disclosure')
+    .map(({ state }) => state), ['started', 'completed']);
+  assert.equal(state.posts.at(-1).state, 'connected');
+  state.voice.finish();
+});
+
 test('pending local guidance waits for settled captions and an audible item survives a short acknowledgement', async t => {
   const state = browser(t);
   await state.voice.start();

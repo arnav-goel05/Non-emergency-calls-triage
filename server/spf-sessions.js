@@ -569,6 +569,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         case 'session.output_transcript.delta': {
           if (!eventId || typeof event.delta !== 'string' || !event.delta || event.delta.length > 3000) return;
           const speaker = event.type === 'session.input_transcript.delta' ? 'caller' : 'assistant';
+          if (speaker === 'assistant' && liveCommand?.streamedDisclosure && !disclosureDone) {
+            liveCommand.disclosureText = (liveCommand.disclosureText + event.delta).slice(0, 3000);
+          }
           if (liveSpeech && (!disclosureDone || speaker === 'assistant' && liveCommand?.exact && liveCommand.id === activeSpeech?.id)) return;
           const end = ms(event.end_ms);
           const start = ms(event.start_ms);
@@ -764,7 +767,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         fail(502, 'Atlas could not request live speech.');
       }
       heldProviderCaptions.length = 0;
-      liveCommand = { id, eventId, exact, firstSequence: fragmentCount };
+      liveCommand = {
+        id, eventId, exact, firstSequence: fragmentCount,
+        ...(disclosure && scenario && { streamedDisclosure: true, disclosureText: '' }),
+      };
       diagnostic('voice.live_speech_requested', { id, clientEventId: eventId });
       return { ok: true };
     }
@@ -888,7 +894,15 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       }
       if (disclosure && status === 'completed') disclosureDone = true;
       diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });
-      if (!remote && status === 'started') {
+      if (disclosure && liveCommand?.streamedDisclosure) {
+        if (status === 'started') liveCommand.disclosureOffset = offset();
+        const text = liveCommand.disclosureText.trim();
+        if (status === 'completed' && text) {
+          appendFragment({
+            eventId: id, speaker: 'assistant', text, offsetMs: liveCommand.disclosureOffset, streamId: 'assistant:application',
+          });
+        }
+      } else if (!remote && status === 'started') {
         if (!disclosure) resetSpeechTimer();
         const text = disclosure
           ? ATLAS_DISCLOSURE

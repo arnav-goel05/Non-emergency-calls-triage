@@ -99,7 +99,11 @@ function makeProviderOutput(context, stream, capture) {
     gate.connect(capture.node, 0, 1);
     delayLine.connect(capture.node, 0, 3);
   }
-  return { input, output, receiver, gate, stream: destination.stream, close() {
+  return { input, output, receiver, gate, stream: destination.stream, routeDisclosure(enabled) {
+    if (!capture) return;
+    gate.disconnect(capture.node, 0, enabled ? 1 : 2);
+    gate.connect(capture.node, 0, enabled ? 2 : 1);
+  }, close() {
     receiver.pause();
     receiver.srcObject = null;
     input.close();
@@ -614,6 +618,53 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     current.disclosed = true;
   }
 
+  async function streamScenarioDisclosure(current) {
+    const id = 'demo-disclosure';
+    const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(24_000)]);
+    while (!current.providerOutput || remoteAudio.paused) {
+      signal.throwIfAborted();
+      await delay(sampleMs);
+    }
+    const output = current.providerOutput;
+    let firstVoiceAt;
+    let lastVoiceAt;
+    let sampler;
+    let cancel;
+    output.routeDisclosure(true);
+    muteProvider(current, false);
+    try {
+      const complete = new Promise((resolve, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener('abort', cancel, { once: true });
+        sampler = setInterval(() => {
+          const now = performance.now();
+          if (output.output.measure() > 0.003) {
+            lastVoiceAt = now;
+            if (firstVoiceAt === undefined) {
+              firstVoiceAt = now;
+              current.replay?.startLocal(id, current.context.currentTime * 1000 - sampleMs);
+              onStatus('Playing the AI disclosure…');
+              void playback(current, { id, state: 'started' });
+            }
+          } else if (firstVoiceAt !== undefined &&
+              now - Math.max(lastVoiceAt, current.lastProviderCaption ?? -Infinity) >= outputQuietMs) {
+            resolve();
+          }
+        }, sampleMs);
+      });
+      await Promise.all([queued(current, 'media', { kind: 'live-speech', id }), complete]);
+    } finally {
+      clearInterval(sampler);
+      signal.removeEventListener('abort', cancel);
+      muteProvider(current, true);
+      if (current.providerOutput === output) output.routeDisclosure(false);
+      current.replay?.endLocal(id);
+    }
+    current.nativeText = '';
+    await playback(current, { id, state: 'completed', durationMs: Math.round(lastVoiceAt - firstVoiceAt + sampleMs) });
+    current.disclosed = true;
+  }
+
   async function playVerifiedLiveLine(current, item, abortSignal) {
     const opening = item.id === 'demo-disclosure';
     const callSignal = AbortSignal.any([current.abort.signal, ...(abortSignal ? [abortSignal] : [])]);
@@ -908,7 +959,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         throw new Error('GPT-Live did not finish connecting.');
       }
       if (run !== current) return;
-      if (current.liveSpeech) await playVerifiedLiveLine(current, { id: 'demo-disclosure', text: ATLAS_DISCLOSURE });
+      if (current.liveSpeech) {
+        if (synthetic) await streamScenarioDisclosure(current);
+        else await playVerifiedLiveLine(current, { id: 'demo-disclosure', text: ATLAS_DISCLOSURE });
+      }
       if (run !== current) return;
       await queued(current, 'media', { kind: 'media', state: 'connected' });
       if (run !== current) return;

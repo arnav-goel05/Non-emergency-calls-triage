@@ -90,7 +90,7 @@ test('a paused checkpoint retains actual completion and emits a single next line
   assert.deepEqual(requests.map(({ status }) => status), ['paused', 'playing', 'completed']);
 });
 
-test('an expired wait retries the checkpoint without replaying the previous clip', async t => {
+test('a scenario waiting for a late reply continues automatically without replaying the previous clip', async t => {
   let waitStarted;
   const reached = new Promise(resolve => { waitStarted = resolve; });
   const script = {
@@ -102,14 +102,13 @@ test('an expired wait retries the checkpoint without replaying the previous clip
       }, run: ({ speak }) => speak('next') },
     ],
   };
-  const { runner, clips, statuses } = harness(script);
+  const { runner, clips, statuses } = harness(script, {}, { autoResume: true });
   t.after(() => runner.cancel());
   await runner.start();
   await reached;
   await new Promise(resolve => setTimeout(resolve, 25));
   assert.deepEqual(statuses.at(-1), { status: 'waiting', checkpoint: 'a reply', paused: true });
   runner.observeOutput({ id: 'reply', state: 'ended' });
-  runner.resume();
   await settle();
   assert.deepEqual(clips, ['first', 'next', 'hangup']);
 });

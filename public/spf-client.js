@@ -57,8 +57,6 @@ const map = sharedCaller ? null : createSpfMap(() => json(sessionUrl('basemap'),
 const scenarios = sharedCaller ? null : createSpfScenarios({
   launch: launchScenario,
   available: id => Object.hasOwn(scriptsById, id),
-  pause: () => scenarioRunner?.pause(),
-  resume: () => scenarioRunner?.resume(),
   onError: (error) => errorText(error.message),
 });
 
@@ -448,7 +446,7 @@ function render() {
   element('caller-view').disabled = sessionChanging || operatorView && handoffLocksView();
   scenarios?.render({ disabled: sessionChanging, hasSession });
   renderScenarioStatus(scenarioStatus ?? snapshot?.scenario, {
-    operatorView: operatorView && hasSession, hasControls: Boolean(scenarioRunner), disabled: sessionChanging,
+    operatorView: operatorView && hasSession, disabled: sessionChanging,
   });
   element('copy').hidden = sharedCaller || !hasSession;
   element('operator-view').setAttribute('aria-pressed', String(operatorView));
@@ -669,6 +667,7 @@ async function launchScenario(scenario) {
       const runner = createSpfScenarioRunner({
         script: scriptsById[scenario.id],
         voice: callerVoice,
+        autoResume: true,
         answer: handoff && (async options => {
           operatorAnswering = true;
           render();

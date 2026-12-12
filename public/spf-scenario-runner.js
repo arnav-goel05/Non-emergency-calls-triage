@@ -6,7 +6,7 @@ const failureReasons = new Set([
   'audio_unavailable', 'track_ended', 'media_stall', 'page_closed',
 ]);
 
-export function createSpfScenarioRunner({ script, voice, request, onStatus, answer, speakAfterHandoff }) {
+export function createSpfScenarioRunner({ script, voice, request, onStatus, answer, speakAfterHandoff, autoResume = false }) {
   const controller = new AbortController();
   const work = new AbortController();
   const signal = AbortSignal.any([controller.signal, work.signal]);
@@ -57,6 +57,8 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
       if (status === 'playing') {
         for (const resume of resumeWaiters) resume();
         resumeWaiters.clear();
+        advance();
+      } else if (status === 'waiting' && autoResume) {
         advance();
       }
     });
@@ -177,8 +179,10 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
   function advance() {
     if (signal.aborted) return;
     if (snapshot?.state === 'review') return review();
-    if (status !== 'playing' || !synchronized || actionRunning) return;
+    if (!synchronized || actionRunning) return;
     const step = script.steps[position];
+    if (status === 'waiting' && autoResume && step?.until?.(state())) setStatus('playing');
+    if (status !== 'playing' || !synchronized) return;
     if (!step) return finish('completed');
     const context = { ...state(), signal, request, answer: () => answer?.({ signal }),
       speak: (url, options) => speak(step, url, options),
