@@ -67,7 +67,7 @@ function flagsByEvent(details, nextSteps, dangerEvidence) {
     if (!step.transcriptFlag) continue;
     const { label, tone, speechId } = step.transcriptFlag;
     const flag = { text: label, tone };
-    for (const id of [speechId, ...(step.evidence ?? []).map(item => item.eventId)]) {
+    for (const id of [step.spokenEvidence?.[0]?.eventId ?? speechId, ...(step.evidence ?? []).map(item => item.eventId)]) {
       if (!flags.has(id)) flags.set(id, new Set());
       flags.get(id).add(flag);
     }

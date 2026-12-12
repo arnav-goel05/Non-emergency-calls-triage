@@ -712,15 +712,18 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
             current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs);
           }
           if (prompt.started || state === 'completed') {
-            if (!prompt.started) void playback(current, { id: prompt.id, state: 'started' }, current.nativeText);
+            if (!prompt.started) void playback(current, {
+              id: prompt.id, state: 'started', captionIds: prompt.captionIds,
+            }, current.nativeText);
             void playback(current, { id: prompt.id, state, reason: event.reason,
-              browserTimeMs: Math.round(performance.now()) }, current.nativeText);
+              browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
           } else {
             void playback(current, { id: prompt.id, state, reason: event.reason }, current.nativeText);
           }
         } else {
           prompt.segment = undefined;
           prompt.firstCaption = prompt.lastCaption = undefined;
+          prompt.captionIds = [];
         }
       }
       void playback(current, event);
@@ -807,10 +810,11 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
               if (prompt?.requested && !prompt.captureController && event.delta.trim()) {
                 prompt.firstCaption ??= event.event_id;
                 prompt.lastCaption = event.event_id;
+                if (prompt.captionIds.length < 256) prompt.captionIds.push(event.event_id);
               }
               if (id && prompt?.segment === id && !prompt.started && matchesLivePrompt(prompt, current.nativeText)) {
                 prompt.started = true;
-                void playback(current, { id: prompt.id, state: 'started' }, current.nativeText);
+                void playback(current, { id: prompt.id, state: 'started', captionIds: prompt.captionIds }, current.nativeText);
               }
             }
           }
@@ -1048,7 +1052,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           captureController?.abort();
           if (requested && !captureController) cutProvider(run, Math.round(performance.now()), true);
         }
-        if (speech?.id && !run.livePrompt && !run.speechIds.has(speech.id)) run.livePrompt = { ...speech };
+        if (speech?.id && !run.livePrompt && !run.speechIds.has(speech.id)) run.livePrompt = { ...speech, captionIds: [] };
         return;
       }
       const holdingUnheard = run.routineSpeechHeld && run.local?.deferDuringCallerTurn &&

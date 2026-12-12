@@ -114,6 +114,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let disclosureDone = false;
     let liveCommand;
     const heldProviderCaptions = [];
+    const spokenCaptions = new Map();
     let replay;
     let replayUpload;
     let replayClosed = false;
@@ -146,7 +147,21 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         ...(scenario && { scenario }),
       };
       if (role === 'operator') {
-        return { ...base, ...dashboard, transcript: transcript(), replay: replay?.summary };
+        const fragments = transcript();
+        if (!spokenCaptions.size || !dashboard.nextSteps.length) {
+          return { ...base, ...dashboard, transcript: fragments, replay: replay?.summary };
+        }
+        const captions = new Map(fragments.filter(fragment => fragment.streamId === 'assistant:provider')
+          .map(fragment => [fragment.eventId, fragment.sequence]));
+        const nextSteps = dashboard.nextSteps.map(step => {
+          const spoken = spokenCaptions.get(step.speechId ?? step.transcriptFlag?.speechId);
+          if (!spoken) return step;
+          const spokenEvidence = spoken.ids
+            .filter(eventId => captions.get(eventId) >= spoken.firstSequence)
+            .map(eventId => ({ eventId }));
+          return spokenEvidence.length ? { ...step, spokenEvidence } : step;
+        });
+        return { ...base, ...dashboard, nextSteps, transcript: fragments, replay: replay?.summary };
       }
       // Expose only the fields the caller view uses.
       const callerHandoff = dashboard.handoff && {
@@ -502,6 +517,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       transcriptBatches.length = 0;
       eventIds.clear();
       playout.clear();
+      spokenCaptions.clear();
       delegations.clear();
     }
 
@@ -748,7 +764,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         fail(502, 'Atlas could not request live speech.');
       }
       heldProviderCaptions.length = 0;
-      liveCommand = { id, eventId, exact };
+      liveCommand = { id, eventId, exact, firstSequence: fragmentCount };
       diagnostic('voice.live_speech_requested', { id, clientEventId: eventId });
       return { ok: true };
     }
@@ -857,6 +873,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (status !== 'started' && segment === id) setProviderSegment(null);
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
+      if (!remote && liveCommand?.id === id && !liveCommand.exact && Array.isArray(body.captionIds) &&
+          (status === 'started' || previous === 'started')) {
+        const ids = [...new Set(body.captionIds.slice(0, 256).filter(providerId))];
+        if (ids.length) spokenCaptions.set(id, { ids, firstSequence: liveCommand.firstSequence });
+      }
       playout.set(id, { state: status, callerTurn: !remote && !disclosure && status === 'started' ? callerTurn : undefined });
       if (!remote && !disclosure && status === 'completed' && !id.startsWith('recovery:')) {
         localResponseTurn = previousPlayback.callerTurn;

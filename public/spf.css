@@ -188,7 +188,7 @@ body.spf {
   text-align: start;
   overflow-wrap: anywhere;
 }
-button.spf-detail-value {
+button.spf-detail-value, a.spf-detail-value {
   min-height: auto;
   border: 0;
   border-radius: 3px;
@@ -196,7 +196,7 @@ button.spf-detail-value {
   text-decoration: underline dotted;
   text-underline-offset: .19em;
 }
-button.spf-detail-value:hover { background: #dbe6fb; }
+button.spf-detail-value:hover, a.spf-detail-value:hover { background: #dbe6fb; }
 .spf-detail-value.spf-detail-corrected {
   padding: .16em var(--correction-inset);
   border-radius: .45em;

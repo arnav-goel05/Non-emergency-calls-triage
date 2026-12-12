@@ -272,38 +272,48 @@ function renderOverview(data) {
   }));
 }
 
-function evidenceValue(text, anchors, { prior, corrected, location } = {}) {
-  const value = textNode(anchors?.length ? 'button' : 'span', text, 'spf-detail-value');
+function evidenceValue(text, anchors, { prior, corrected, location, source } = {}) {
+  const navigable = Boolean(anchors?.length || location);
+  const value = textNode(navigable ? 'button' : source ? 'a' : 'span', text, 'spf-detail-value');
   if (corrected) value.classList.add('spf-detail-corrected');
   if (prior) value.classList.add('spf-detail-prior');
-  if (anchors?.length) {
+  if (navigable) {
     value.type = 'button';
     if (prior) value.setAttribute('aria-label', `Previous value: ${text}`);
     value.addEventListener('click', () => {
-      highlightFragments(anchors);
+      if (anchors?.length) highlightFragments(anchors);
       if (location) map?.focusLocation(location.id);
     });
+  } else if (source) {
+    value.href = source;
+    value.target = '_blank';
+    value.rel = 'noopener noreferrer';
   }
   return value;
 }
 
-function detailContent(record) {
+function transcriptAnchors(record, transcriptIds) {
+  return [...(record.evidence ?? []), ...(record.anchors ?? [])]
+    .filter(anchor => transcriptIds.has(typeof anchor === 'string' ? anchor : anchor?.eventId));
+}
+
+function detailContent(record, transcriptIds) {
   const content = document.createElement('div');
   const values = document.createElement('div');
   values.className = 'spf-values';
   const text = record.displayValue ?? record.value ?? record.text;
-  const anchors = record.evidence ?? record.anchors;
+  const anchors = transcriptAnchors(record, transcriptIds);
   if (text) values.append(evidenceValue(text, anchors, {
     corrected: record.superseded?.length > 0, location: record.location,
   }));
   for (const prior of record.superseded ?? []) {
-    values.append(evidenceValue(prior.value, prior.evidence, { prior: true }));
+    values.append(evidenceValue(prior.value, transcriptAnchors(prior, transcriptIds), { prior: true }));
   }
   content.append(values);
   for (const row of record.rows ?? []) {
     const subrow = document.createElement('div');
     subrow.className = 'spf-detail-subrow';
-    subrow.append(textNode('span', row.displayLabel ?? row.label, 'spf-row-label'), detailContent(row));
+    subrow.append(textNode('span', row.displayLabel ?? row.label, 'spf-row-label'), detailContent(row, transcriptIds));
     content.append(subrow);
   }
   const gaps = [...(record.gaps ?? [])];
@@ -338,13 +348,13 @@ function hideReferenceTooltip() {
   element('reference-tooltip').hidden = true;
 }
 
-function stepContent(record, spokenIds) {
+function stepContent(record, transcriptIds) {
   const content = document.createElement('div');
   const spokenId = record.speechId ?? record.transcriptFlag?.speechId;
-  const spoken = spokenIds.has(spokenId);
-  const anchors = spoken ? [{ eventId: spokenId }] : undefined;
+  const spoken = transcriptAnchors({ evidence: record.spokenEvidence }, transcriptIds);
+  const anchors = spoken.length ? spoken : transcriptIds.has(spokenId) ? [{ eventId: spokenId }] :
+    transcriptAnchors(record, transcriptIds);
   const instruction = record.instruction ?? record.text;
-  if (instruction) content.append(evidenceValue(instruction, anchors));
   const references = document.createElement('span');
   references.className = 'spf-sources';
   const sources = [record.officialSource, ...(record.sources ?? [])];
@@ -364,6 +374,7 @@ function stepContent(record, spokenIds) {
     for (const event of ['pointerleave', 'blur']) link.addEventListener(event, hideReferenceTooltip);
     references.append(link);
   }
+  if (instruction) content.append(evidenceValue(instruction, anchors, { source: seen.values().next().value }));
   if (seen.size) content.append(references);
   if (record.playbackStatus && playbackLabels[record.playbackStatus]) {
     const chip = textNode('span', playbackLabels[record.playbackStatus], 'spf-chip spf-playback-chip');
@@ -376,11 +387,13 @@ function stepContent(record, spokenIds) {
 function renderDetails(data) {
   const details = data.details ?? [];
   const steps = data.nextSteps ?? [];
-  const transcripts = new Set(data.transcript?.filter(fragment => fragment.speaker === 'assistant')
-    .map(fragment => fragment.eventId));
-  const spokenIds = new Set(steps.map(step => step.speechId ?? step.transcriptFlag?.speechId)
-    .filter(id => transcripts.has(id)));
-  const renderKey = JSON.stringify([details, steps, [...spokenIds]]);
+  const transcriptIds = new Set(data.transcript?.map(fragment => fragment.eventId));
+  const linkedDetails = record => [transcriptAnchors(record, transcriptIds),
+    record.superseded?.map(prior => transcriptAnchors(prior, transcriptIds)), record.rows?.map(linkedDetails)];
+  const renderKey = JSON.stringify([details, steps, details.map(linkedDetails), steps.map(step => [
+    transcriptIds.has(step.speechId ?? step.transcriptFlag?.speechId),
+    transcriptAnchors({ evidence: step.spokenEvidence }, transcriptIds), transcriptAnchors(step, transcriptIds),
+  ])]);
   if (renderedDetails === renderKey) return;
   renderedDetails = renderKey;
   const renderRow = (label, content) => {
@@ -391,12 +404,12 @@ function renderDetails(data) {
   element('details-empty').hidden = details.length > 0;
   element('details').hidden = details.length === 0;
   element('details').replaceChildren(...details.map(record => renderRow(
-    record.displayLabel ?? record.label ?? record.title, detailContent(record),
+    record.displayLabel ?? record.label ?? record.title, detailContent(record, transcriptIds),
   )));
   element('next-steps-section').hidden = steps.length === 0;
   hideReferenceTooltip();
   element('next-steps').replaceChildren(...steps.map(step => renderRow(
-    step.title ?? step.label, stepContent(step, spokenIds),
+    step.title ?? step.label, stepContent(step, transcriptIds),
   )));
   function collectLocations(rows) {
     return rows.flatMap(row => [...(row.location ? [row.location] : []), ...collectLocations(row.rows ?? [])]);

@@ -276,6 +276,7 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
       return { onEvent(event) {
         if (event.type === 'call' && event.state === 'active') {
           call.speak({ id: 'policy-question', text: 'Which train line were you on?' });
+          call.update({ nextSteps: [{ title: 'Check the line', speechId: 'policy-question' }] });
         }
       } };
     },
@@ -286,7 +287,7 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
   const { id, callerToken, operatorToken } = created.data;
   const base = url + '/api/spf/sessions/' + id;
   const media = body => api(base + '/media', callerToken, { attempt, ...body });
-  const play = (id, state) => media({ kind: 'playback', id, state });
+  const play = (id, state, captionIds) => media({ kind: 'playback', id, state, captionIds });
   const speak = id => media({ kind: 'live-speech', id });
   const transcript = async () => (await api(base, operatorToken)).data.transcript.map(fragment => fragment.text);
   assert.equal((await api(base + '/offer', callerToken, initialOffer)).data.liveSpeech, true);
@@ -299,6 +300,9 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
   await play('demo-disclosure', 'started');
   await play('demo-disclosure', 'completed');
   await media({ kind: 'media', state: 'connected' });
+  await play('provider-1', 'started');
+  relay.emit({ type: 'session.output_transcript.delta', event_id: 'previous-reply', delta: 'Hello.' });
+  await play('provider-1', 'completed');
   assert.equal((await api(base + '/speech-audio', callerToken, { attempt, id: 'policy-question' })).status, 404);
   relay.emit({ type: 'session.output_transcript.delta', event_id: 'unheard', delta: 'Sure, checking.' });
   assert.ok(!(await transcript()).includes('Sure, checking.'));
@@ -307,12 +311,16 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
   assert.match(relay.commands.at(-1).content, /Start directly without a preamble/);
   assert.match(relay.commands.at(-1).content, /Which train line were you on/);
   relay.emit({ type: 'session.output_transcript.delta', event_id: 'heard', delta: 'Which train line?' });
-  await play('provider-1', 'started');
+  await play('provider-2', 'started');
   assert.ok(!(await transcript()).includes('Sure, checking.'));
   assert.ok((await transcript()).includes('Which train line?'));
-  await play('policy-question', 'started');
-  await play('policy-question', 'completed');
-  await play('provider-1', 'completed');
+  await play('policy-question', 'started', ['heard', 'previous-reply', 'missing', 'heard']);
+  const capture = async () => (await api(base, operatorToken)).data.nextSteps[0].spokenEvidence;
+  assert.deepEqual(await capture(), [{ eventId: 'heard' }]);
+  await play('policy-question', 'completed', ['heard', 'late']);
+  relay.emit({ type: 'session.output_transcript.delta', event_id: 'late', delta: ' Were you on?' });
+  assert.deepEqual(await capture(), [{ eventId: 'heard' }, { eventId: 'late' }]);
+  await play('provider-2', 'completed');
   assert.equal((await speak('policy-question')).status, 409);
 });
 
