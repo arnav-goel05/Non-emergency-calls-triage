@@ -25,11 +25,11 @@ export const SPF_SCENARIOS = [
     id: 'neighbour-turns-urgent',
     title: 'Neighbour complaint turns urgent',
     cues: [
-      ['Open', 'I’m calling about a neighbour who keeps shouting in the corridor. It’s been noisy this evening.'],
-      ['After Atlas starts routine intake', 'Wait. He’s kicking my door right now and shouting that he’s going to hurt me. I’m inside with the door locked.'],
-      ['After the operator answers', 'Yes, I can hear you. I’m still inside my flat.'],
+      ['Open', 'I’m calling about a neighbour who keeps shouting in the corridor. It’s happening in Toa Payoh.'],
+      ['After Atlas starts routine intake', 'The incident address is Block 183 Toa Payoh Central. Wait. He’s kicking my door right now and shouting that he’s going to hurt me. I’m inside with the door locked.'],
+      ['After the operator reads back the address', 'Yes, that’s the right block. I’m still inside my flat.'],
     ],
-    checkpoint: 'Open the exact danger excerpt and select Answer call. The operator says “This is the demo operator. Can you hear me?” Verify that each participant hears the other, the caller stays on the same call and Atlas audio stops.',
+    checkpoint: 'Watch the map narrow from the approximate Toa Payoh area to Block 183. Select the incident address to see the supporting caller excerpt. After the handoff, listen for the operator to read the pinned address back to the caller.',
   },
   {
     id: 'silent-call',

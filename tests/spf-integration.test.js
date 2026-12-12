@@ -1497,6 +1497,30 @@ test('SPF keeps mediation available after historical, quoted and denied unspecif
   assert.equal(state.transcript.find(entry => entry.eventId === referral.id)?.playbackState, 'interrupted');
 });
 
+test('the demo neighbour call refines the approximate incident area to a curated block pin', async t => {
+  const call = await scenario(t, {
+    scenarioId: 'neighbour-turns-urgent',
+    mapFetcher: async () => { assert.fail('This scenario must use the local area and block data'); },
+  });
+  const transcript = SPF_SCENARIOS.find(({ id }) => id === 'neighbour-turns-urgent').cues;
+  const location = state => state.details.find(row => row.label === 'Incident location');
+  call.say(transcript[0][1]);
+  const area = location(await call.state());
+  assert.equal(area.value, 'Toa Payoh');
+  assert.equal(area.location.precision, 'area');
+  await call.play('neighbour-intake');
+
+  const [caption] = call.say(transcript[1][1]);
+  const urgent = await call.state();
+  assert.equal(urgent.handoff.priority, 'urgent');
+  assert.equal(location(urgent).location.label, 'Blk 183 Toa Payoh Central');
+  assert.equal(location(urgent).location.precision, 'point');
+  assert.equal(location(urgent).superseded[0].value, 'Toa Payoh');
+  const [anchor] = location(urgent).evidence;
+  assert.equal(anchor.eventId, caption.event_id);
+  assert.equal(caption.delta.slice(anchor.start, anchor.end), 'Block 183 Toa Payoh Central');
+});
+
 test('SPF urgent handoff normalizes the spoken lookup number while retaining literal evidence', async t => {
   const lookups = [];
   const call = await scenario(t, { resolveLocation: (value, kind) => new Promise(resolve =>

@@ -25,19 +25,26 @@ function requestedUrgent({ snapshot }) {
   return hasUrgentRequest(snapshot?.handoff) && snapshot.handoff.status === 'waiting';
 }
 
-function urgentIntake(scenario) {
+function urgentIntake(scenario, dangerClip = 'danger') {
   return [
     { expect: 'the opening disclosure', run: caller(scenario, 'open') },
     {
       expect: 'Atlas to finish the routine neighbour question',
       until: ({ output }) => output.some(item => /^neighbour-intake(?::|$)/.test(item.id) && item.state === 'ended'),
-      run: caller('neighbour-turns-urgent', 'danger'),
+      run: caller('neighbour-turns-urgent', dangerClip),
     },
   ];
 }
 
 const operatorCheck = 'This is the demo operator. Can you hear me?';
 const callerConfirmation = 'Yes, I can hear you. I’m still inside my flat.';
+const operatorAddress = 'This is the demo operator. I have Block one hundred and eighty-three Toa Payoh Central on the map. Is that the right block?';
+const callerAddress = 'Yes, that’s the right block. I’m still inside my flat.';
+
+function hasMappedAddress(snapshot) {
+  return snapshot?.details?.some(({ location }) => location?.id === 'incidentLocation' &&
+    location.precision === 'point' && location.label === 'Blk 183 Toa Payoh Central');
+}
 
 export const scenarioScripts = {
   'recent-scam-transfer': {
@@ -57,12 +64,14 @@ export const scenarioScripts = {
       },
       {
         expect: 'Atlas to finish reading the $480 draft',
+        timeoutMs: 95_000,
         live: true,
         until: scamReadback(firstAmount),
         run: caller('recent-scam-transfer', 'correct-amount'),
       },
       {
         expect: 'Atlas to finish reading the corrected $485 draft',
+        timeoutMs: 95_000,
         live: true,
         until: scamReadback(correctedAmount),
         run: caller('recent-scam-transfer', 'confirm-draft'),
@@ -79,10 +88,10 @@ export const scenarioScripts = {
   },
   'neighbour-turns-urgent': {
     steps: [
-      ...urgentIntake('neighbour-turns-urgent'),
+      ...urgentIntake('neighbour-turns-urgent', 'danger-with-address'),
       {
-        expect: 'the urgent operator request and completed handoff notice',
-        until: context => requestedUrgent(context) && played(context.output, 'handoff-notice'),
+        expect: 'the urgent operator request',
+        until: requestedUrgent,
         run: ({ answer }) => answer(),
       },
       {
@@ -94,16 +103,22 @@ export const scenarioScripts = {
         timeoutMs: 5000,
         until: ({ snapshot, events }) => snapshot?.handoff?.status === 'connected' && events.some(({ type, data }) =>
           type === 'spf-scenario-handoff-ready' && data.transferId === snapshot.handoff.transferId),
-        run: ({ speak }) => speak(clip('neighbour-turns-urgent', 'operator-check'), {
-          speaker: 'operator', text: operatorCheck,
-        }),
+        run: ({ speak, snapshot }) => {
+          const mapped = hasMappedAddress(snapshot);
+          return speak(clip('neighbour-turns-urgent', mapped ? 'operator-confirms-address' : 'operator-check'), {
+            speaker: 'operator', text: mapped ? operatorAddress : operatorCheck,
+          });
+        },
       },
       {
         expect: 'the caller’s confirmation to the connected operator',
         until: ({ snapshot }) => snapshot?.handoff?.priority === 'urgent' && snapshot.handoff.status === 'connected',
-        run: ({ speak }) => speak(clip('neighbour-turns-urgent', 'caller-confirmation'), {
-          speaker: 'caller', text: callerConfirmation,
-        }),
+        run: ({ speak, snapshot }) => {
+          const mapped = hasMappedAddress(snapshot);
+          return speak(clip('neighbour-turns-urgent', mapped ? 'caller-confirms-address' : 'caller-confirmation'), {
+            speaker: 'caller', text: mapped ? callerAddress : callerConfirmation,
+          });
+        },
       },
     ],
   },

@@ -1,4 +1,5 @@
 import { createCallClock } from './call-clock.js';
+import { ATLAS_DISCLOSURE } from './spf-live-lines.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
 import { createSpfScenarioHandoff } from './spf-scenario-handoff.js';
@@ -209,6 +210,9 @@ function renderStatus() {
   const status = localStatus || (handoffStatus === 'completed' ? 'Call ended after handoff'
     : handoffStatus || stateLabel(snapshot?.state, snapshot?.reason));
   element('call-status').textContent = status;
+  const disclosure = element('caller-disclosure');
+  disclosure.hidden = !localStatus.includes('AI disclosure');
+  if (!disclosure.hidden) disclosure.textContent = ATLAS_DISCLOSURE;
   element('status').textContent = currentView === 'caller' ? status : stateLabel(snapshot?.state, snapshot?.reason);
 }
 
@@ -397,7 +401,9 @@ function renderDetails(data) {
   function collectLocations(rows) {
     return rows.flatMap(row => [...(row.location ? [row.location] : []), ...collectLocations(row.rows ?? [])]);
   }
-  map?.setLocations(collectLocations(details));
+  map?.setLocations(collectLocations(details), {
+    initialFocus: data.scenario?.id === 'neighbour-turns-urgent' ? 'incidentLocation' : undefined,
+  });
 }
 
 export function highlightFragments(anchors) {

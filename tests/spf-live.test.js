@@ -265,3 +265,65 @@ test('browser playback tracker requires measured sound and leaves a gap before c
   assert.equal(tracker.interrupt('local_interruption'), false);
   assert.deepEqual(events.at(-1), { state: 'interrupted', id: 'provider-2', reason: 'local_interruption' });
 });
+
+test('Live speech routes the disclosure and policy decision to GPT-Live without local speech', async t => {
+  const provider = fixtures();
+  const app = createAtlasServer({
+    dbPath: ':memory:',
+    spfProvider: provider,
+    spfLiveSpeech: true,
+    spfPolicy(call) {
+      return { onEvent(event) {
+        if (event.type === 'call' && event.state === 'active') {
+          call.speak({ id: 'policy-question', text: 'Which train line were you on?' });
+        }
+      } };
+    },
+  });
+  t.after(() => app.close());
+  const { url } = await app.listen(0);
+  const created = await api(url + '/api/spf/sessions', undefined, {});
+  const { id, callerToken, operatorToken } = created.data;
+  const base = url + '/api/spf/sessions/' + id;
+  const media = body => api(base + '/media', callerToken, { attempt, ...body });
+  const play = (id, state) => media({ kind: 'playback', id, state });
+  const speak = id => media({ kind: 'live-speech', id });
+  const transcript = async () => (await api(base, operatorToken)).data.transcript.map(fragment => fragment.text);
+  assert.equal((await api(base + '/offer', callerToken, initialOffer)).data.liveSpeech, true);
+  assert.equal((await speak('policy-question')).status, 409);
+  assert.equal((await speak('demo-disclosure')).status, 200);
+  assert.equal((await speak('demo-disclosure')).status, 200);
+  const [relay] = provider.calls;
+  assert.deepEqual(relay.commands.map(event => event.type), ['session.instructions.append']);
+  assert.match(relay.commands[0].content, /OpenAI processes your speech/);
+  await play('demo-disclosure', 'started');
+  await play('demo-disclosure', 'completed');
+  await media({ kind: 'media', state: 'connected' });
+  assert.equal((await api(base + '/speech-audio', callerToken, { attempt, id: 'policy-question' })).status, 404);
+  relay.emit({ type: 'session.output_transcript.delta', event_id: 'unheard', delta: 'Sure, checking.' });
+  assert.ok(!(await transcript()).includes('Sure, checking.'));
+  assert.equal((await speak('policy-question')).status, 200);
+  assert.equal(relay.commands.at(-1).type, 'session.commentary.append');
+  assert.match(relay.commands.at(-1).content, /Start directly without a preamble/);
+  assert.match(relay.commands.at(-1).content, /Which train line were you on/);
+  relay.emit({ type: 'session.output_transcript.delta', event_id: 'heard', delta: 'Which train line?' });
+  await play('provider-1', 'started');
+  assert.ok(!(await transcript()).includes('Sure, checking.'));
+  assert.ok((await transcript()).includes('Which train line?'));
+  await play('policy-question', 'started');
+  await play('policy-question', 'completed');
+  await play('provider-1', 'completed');
+  assert.equal((await speak('policy-question')).status, 409);
+});
+
+test('critical speech accepts an acknowledgment before a complete readout, and rejects a changed amount', async () => {
+  const { verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
+  const draft = 'Please check this report draft. You reported four hundred and eighty Singapore dollars. Is that correct?';
+  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, "Got it. I'll take that down. " + draft), true);
+  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, draft.replace('eighty', 'eighty-five')), false);
+  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, 'Mm-hmm. ' + draft.replace('four hundred and eighty', '480')), true);
+  const correctedDraft = draft.replace('eighty', 'eighty-five');
+  assert.equal(verifiesLiveSpeech('scam-report-review-2', correctedDraft, "Thanks. I'll update that. " + correctedDraft), true);
+  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, draft.replace('four hundred and eighty', '48.0')), false);
+  assert.equal(verifiesLiveSpeech('handoff-emergency-fallback', 'Call nine nine nine or text seven zero nine nine nine.', 'Call 999 or text 70999.'), true);
+});

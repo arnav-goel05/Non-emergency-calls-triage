@@ -44,7 +44,7 @@ export function createSpfMap(loadBasemap) {
     }
   }
 
-  function setLocations(next) {
+  function setLocations(next, { initialFocus } = {}) {
     const previous = locations;
     locations = new Map(next.map(location => {
       const existing = previous.get(location.id);
@@ -63,8 +63,13 @@ export function createSpfMap(loadBasemap) {
     }
     const before = previous.get(focusedLocation)?.location;
     const after = locations.get(focusedLocation)?.location;
-    if (!after) focusedLocation = undefined;
-    else if (before?.latitude !== after.latitude || before?.longitude !== after.longitude) focusLocation(focusedLocation);
+    if (!after) {
+      focusedLocation = undefined;
+      if (initialFocus) focusLocation(initialFocus);
+    } else if (before?.latitude !== after.latitude || before?.longitude !== after.longitude ||
+        before?.precision !== after.precision) {
+      focusLocation(focusedLocation);
+    }
     scheduleDraw();
   }
 

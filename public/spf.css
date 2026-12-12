@@ -273,6 +273,7 @@ button.spf-detail-corrected:hover { background: #d4e1fb; }
 .spf-map-marker {
   position: absolute;
   display: grid;
+  grid-template-columns: 0;
   justify-items: center;
   top: 0;
   left: 0;

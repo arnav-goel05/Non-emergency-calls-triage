@@ -180,6 +180,7 @@ export function createAtlasServer(options = {}) {
       },
     })),
     now: options.spfNow,
+    liveSpeech: options.spfLiveSpeech ?? !options.spfProvider,
     speechAudio: options.spfSpeechAudio ?? createSpfSpeechAudio(),
   });
   const sessions = createSessionService({

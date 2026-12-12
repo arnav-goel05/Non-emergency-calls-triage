@@ -3,14 +3,14 @@ import { test } from 'node:test';
 import { createSpfReplayPlayer } from '../public/spf-replay-player.js';
 import { createSpfReplay } from '../server/spf-replay.js';
 
-function replayIntervals({ rawProvider, provider, durationMs = 4000 }, captions) {
+function replayIntervals({ rawProvider, provider, providerTurns, durationMs = 4000 }, captions) {
   const fragments = captions.map(([eventId, offsetMs, endMs, receiptMs], sequence) => ({
     eventId, offsetMs, endMs, receiptMs, sequence, streamId: 'assistant:provider',
   }));
   const sampleRate = 8000;
   const metadata = Buffer.from(JSON.stringify({
     durationMs, offerOffsetMs: 0, waveform: Array(140).fill(20),
-    caller: [], application: [], local: [], captions: [], rawProvider, provider,
+    caller: [], application: [], local: [], captions: [], rawProvider, provider, providerTurns,
   }));
   const header = Buffer.alloc(4);
   header.writeUInt32LE(metadata.length);
@@ -29,6 +29,22 @@ function replayIntervals({ rawProvider, provider, durationMs = 4000 }, captions)
   wav.writeUInt32LE(wav.length - 44, 40);
   return createSpfReplay(Buffer.concat([header, metadata, wav]), fragments).summary.intervals;
 }
+
+test('SPF uses the measured start of a requested reply when its captions lead the recording', () => {
+  const activity = { rawProvider: [[3300, 3950]], provider: [[3300, 3950]] };
+  const captions = [['opening', 1000, 1250, 2550], ['question', 1300, 1500, 2850]];
+  const inferred = replayIntervals(activity, captions);
+  assert.deepEqual(inferred, [{ eventId: 'question', startMs: 3300, endMs: 3500 }]);
+  assert.deepEqual(replayIntervals({
+    ...activity, providerTurns: [['opening', 'question', 3330, 3980]],
+  }, captions), [
+    { eventId: 'opening', startMs: 3300, endMs: 3600 },
+    { eventId: 'question', startMs: 3600, endMs: 3950 },
+  ]);
+  assert.deepEqual(replayIntervals({
+    ...activity, providerTurns: [['opening', 'question', 3000, 3980]],
+  }, captions), inferred);
+});
 
 for (const { description, gatedEnd, heardEnd, audioEnd } of [
   { description: 'equal-length bursts', gatedEnd: 1200, heardEnd: 2000, audioEnd: 3000 },

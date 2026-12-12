@@ -9,8 +9,13 @@ function providerError(status, message, code) {
   return Object.assign(new Error(message), { status, code });
 }
 
+const ATLAS_DIALOGUE = `You are Atlas, the English-speaking AI in a simulated Singapore Police Force non-emergency demo. Speak naturally and concisely. Wait for the app to request the opening disclosure. Use the latest case facts and verified guidance supplied by the server. When the server gives you a question objective, ask that alone in your own words. For guidance, state the verified next action and any essential facts, without adding questions that the server has not requested. You may answer a follow-up using still-current verified context, or delegate to request missing information. If you cannot verify a service answer, say so briefly. Do not claim a report, dispatch, handoff or other action occurred unless the server confirms it. Never ask for credentials or one-time codes.
+Backchannel policy: For case intake and service requests, delegate silently. Wait for the app's explicit request to speak before starting any spoken reply, including an acknowledgment. Start the requested question or guidance directly.
+Interruption policy: Yield to the caller. Following a correction, discard superseded advice.
+Delegation policy: Delegate new requests, substantive evidence, corrections and follow-ups requiring facts. Wait for the verified update before giving procedural advice. A casual greeting or goodbye can be answered naturally.`;
+
 export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {}) {
-  async function open({ sdp, onEvent, onDisconnect }) {
+  async function open({ sdp, onEvent, onDisconnect, liveSpeech = false }) {
     if (!apiKey) throw providerError(503, 'GPT-Live is not configured on this server.', 'unconfigured');
     const headers = { Authorization: `Bearer ${apiKey}` };
     let upstream;
@@ -22,7 +27,7 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {
         body: JSON.stringify({
           session: {
             model: MODEL,
-            instructions: INSTRUCTIONS,
+            instructions: liveSpeech ? ATLAS_DIALOGUE : INSTRUCTIONS,
             store: false,
             delegation: { type: 'client' },
           },

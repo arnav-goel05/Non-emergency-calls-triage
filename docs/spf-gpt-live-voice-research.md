@@ -1,0 +1,58 @@
+# GPT-Live 1.1 as Atlas’s only voice
+
+Reviewed 12 December 2026, Singapore time. GPT-Live 1.1 can generate every Atlas utterance live, from the opening disclosure through intake, unexpected follow-ups, handoff notices, and the closing. Atlas’s server can supply the current case, verified guidance, and what it still needs to gather. GPT-Live can choose when and how to ask, answer grounded follow-ups, and resume the intake. The main tradeoff is that generated speech has variable wording and timing, and a disconnected voice session cannot deliver an audible fallback. [OpenAI GPT-Live overview](https://developers.openai.com/api/docs/guides/live) · [OpenAI session and disclosure guidance](https://developers.openai.com/api/docs/guides/live-conversations#deliver-a-disclosure)
+
+## What Atlas already has
+
+The Atlas SPF triage guide documents researched intake questions, evidence requirements, and next steps with links to official referrals. It also includes proposed behavior. Executable rules live in the server policy, evidence ledger, and the modules for MRT lost property, scams, urgency, handoff, and recovery. The server reads caller captions, derives intent and urgency, keeps supporting excerpts and corrections, selects next steps, and projects the dashboard and next speech item from that state. The guide is a research reference for those rules. The Live request does not load the Markdown or its links. [Atlas SPF triage guide](spf-triage-guide.md) · [Server policy](../server/spf-policy.js#L175) · [Evidence ledger](../server/spf-evidence.js#L44) · [Live session configuration](../server/spf-live-provider.js#L22)
+
+GPT-Live already listens and transcribes, and can speak occasional acknowledgments and the MRT scenario’s closing reply. Atlas uses client delegation today, but returns narrow context via `session.thinking.append` and explicitly tells GPT-Live to let the app ask questions and give guidance. The app voices those prompts with local synthesis and plays bundled disclosure and handoff clips. The proposed change puts the conversation and audio in GPT-Live and uses the current evidence and policy to ground it. Caller and operator audio belong to their respective speakers. [Current delegation response](../server/spf-sessions.js#L507) · [Policy’s voice instruction](../server/spf-policy.js#L205) · [Local speech](../server/spf-speech-audio.js#L42) · [MRT farewell checkpoint](../public/spf-scenario-mrt.js#L12)
+
+## How Atlas would converse
+
+| Responsibility | Design |
+| --- | --- |
+| **Set the overall picture** | Give GPT-Live concise startup instructions about the simulated line, caller-facing scope, when to delegate, and how to respond to corrections and interruptions. The server owns intent, urgency, draft and confirmation state, and operator actions. |
+| **Ground each question** | Send a compact update when the case changes, with the supported intent, relevant confirmed facts and unknowns, the highest-priority missing detail and why it matters, and any mandatory step due now. GPT-Live can choose a natural phrasing, skip facts the caller has volunteered, and defer optional questions while it answers a follow-up. |
+| **Answer unexpected questions** | Let GPT-Live answer from the current conversation and verified facts already supplied. When a question depends on service rules, contacts, or a fact the server has yet to verify, delegate using the caller’s question and case state. Return a concise verified answer and how to resume the intake. If a supported answer is unavailable, explain that and offer an available route to help. |
+| **Carry out and report actions** | Use the backend’s existing policy to record evidence, validate confirmations, request a handoff, and handle failure. Send the current verified status to the voice model so it can explain what happened. Cancel or supersede stale work when the caller corrects evidence or the case moves into handoff. |
+
+[OpenAI prompting template and delegation policy](https://developers.openai.com/api/docs/guides/live-prompting) · [OpenAI guidance on accurate updates and corrections](https://developers.openai.com/api/docs/guides/live-delegation#keep-updates-accurate-and-useful) · [Atlas’s evidence-based routing](../server/spf-policy.js#L370)
+
+For example, the server sends a lost-property case with a backpack already captured, the current SBS Transit referral, and an approximate loss time still missing. In an illustrative exchange, GPT-Live chooses its own wording and answers the caller’s detour before returning to the missing detail:
+
+> **Caller:** Actually, it was the Downtown Line. Do I still contact SMRT, and what does the form ask for?
+>
+> **Atlas:** For the Downtown Line, use SBS Transit’s Lost & Found. Its form asks for when and where you lost the item and a description of it. Roughly when did you last have your backpack?
+
+The line correction comes from the caller, the operator and referral come from the server, the form fields come from the official source, and the phrasing comes from GPT-Live. With a broader question such as whether a particular service can collect items from another operator, the voice model asks the backend for a supported answer and explains what it can verify. [Atlas MRT directory](../server/spf-mrt-directory.js) · [Atlas MRT routing rules](../server/spf-lost-property.js) · [SBS Transit lost articles form](https://www.sbstransit.com.sg/las/lostreport.aspx) · [OpenAI concise context guidance](https://developers.openai.com/api/docs/guides/live-prompting#context-and-exact-wording)
+
+### How the server supplies context
+
+- `session.thinking.append` supplies case facts and progress for GPT-Live to use in the conversation. For example, identify the current intent, which facts are verified, and which detail still matters.
+- `session.instructions.append` supplies a trusted behavior change, such as requesting an exact disclosure, redirecting after a correction, or prioritizing an urgent handoff.
+- `session.commentary.append` supplies information GPT-Live should say aloud and may paraphrase, such as a verified referral or a current operator status.
+
+Use the known client delegation ID for updates about that request and `null` for session-wide context. Keep the context concise. OpenAI limits each append to 500 tokens, and its acknowledgment marks estimated context delivery. [OpenAI client delegation events](https://developers.openai.com/api/docs/guides/live-delegation?delegation-mode=client#send-the-right-kind-of-update) · [OpenAI context timing](https://developers.openai.com/api/docs/guides/live-conversations#understand-when-context-reaches-the-model)
+
+### Client delegation and Responses delegation
+
+Keep client delegation for the first trial. The existing server can use its own evidence and policy to select and validate a result before the voice model receives it. A client delegation event contains metadata, so the implementation needs to pair it with the relevant caller transcript and current case state. If known sources cannot answer a broader question, the client handler can call a Responses model with tools such as web search restricted to approved domains. Check that the cited page supports the answer before returning it. [OpenAI client delegation guide](https://developers.openai.com/api/docs/guides/live-delegation?delegation-mode=client) · [OpenAI domain filtering](https://developers.openai.com/api/docs/guides/tools-web-search#domain-filtering) · [Current client delegation handler](../server/spf-sessions.js#L507)
+
+Managed Responses delegation is another option. GPT-Live supplies conversation context to a configured Responses model and returns its results to the call. Atlas can expose its own verified lookup and state through tools, and the application still enforces confirmations and permissions. Compare that option if broader Q&A makes assembling client-side requests costly or unreliable. Changing modes requires a new Live session. [OpenAI delegation comparison](https://developers.openai.com/api/docs/guides/live-delegation#choose-a-delegation-mode)
+
+## Exact wording and a lost Live connection
+
+Stream ordinary turns directly so GPT-Live can paraphrase and respond naturally. For the opening disclosure and other critical lines, ask GPT-Live to read the supplied words exactly using `session.instructions.append`. Buffer only those generated segments that need pre-playback verification, and check the required content before releasing the original GPT-Live audio. This adds latency and needs a definition of when the utterance is complete. OpenAI recommends a verified clip for guaranteed wording. With all-Live speech, show the exact disclosure in text first, keep the Live input track running with silence during the opener, and enable actual microphone audio after verification and observed playback. [OpenAI opening guidance](https://developers.openai.com/api/docs/guides/live-conversations#greet-before-the-caller-speaks) · [OpenAI disclosure guidance](https://developers.openai.com/api/docs/guides/live-conversations#deliver-a-disclosure) · [OpenAI pre-playback audio controls](https://developers.openai.com/api/docs/guides/voice-server-controls#check-speech-before-playback) · [Atlas microphone startup](../public/spf-voice.js#L724)
+
+If Live or its transport fails during a critical line, record it as undelivered and display the approved text and connection status. Use an independently available human handoff only after the operator connection confirms, or reconnect or end as appropriate. Atlas cannot deliver an audible fallback until Live returns. [OpenAI session recovery](https://developers.openai.com/api/docs/guides/live-conversations#handle-errors-and-end-the-session)
+
+## Staged evaluation
+
+1. **One routine MRT call.** Start with a clean recording, then a real caller. Verify the opening, the required question, a volunteered fact that should skip a question, an unexpected follow-up, a line correction, and the closing. Check the actual audio for naturalness, pronunciation, overlap and delay. Verify the dashboard against supporting evidence and the speaker against the current referral.
+2. **Confirmation and recovery.** Test ambiguous short replies, stale or interrupted questions, exact amounts and draft revisions, simultaneous correction and speech, silence, and unclear audio. Current prompt IDs and explicit audio-end events support confirmations and scenario checkpoints. Live transcripts are approximate and have no completed-turn marker. Pair case revisions and output transcript with observed browser audio before counting a prompt as heard or applying a sensitive confirmation. Distinguish context acknowledgment, generated speech, and audible playback.
+3. **Handoff and outages.** Test an operator answering, a missed transfer, a caller interrupting a notice, and Live disconnecting during a critical utterance. Check exact factual content, operator state, and absence of stale advice. Compare first useful audible response, grounding, and interruption rates against the existing scenario suite.
+
+[Atlas confirmation timing](../server/spf-policy.js#L381) · [Atlas scenario playback checkpoints](../public/spf-scenario-scripts.js#L10) · [Atlas live playback tracker](../public/spf-voice.js#L3) · [OpenAI transcript events](https://developers.openai.com/api/docs/guides/live-conversations#manage-speech-and-transcripts) · [OpenAI evaluation guide](https://developers.openai.com/cookbook/examples/audio/voice_agent_evaluation) · [Atlas rehearsal checks](spf-rehearsal.md)
+
+This assessment is based on published API capabilities and source inspection. The proposed all-Live call flow, disclosure reliability, and conversational quality still need a live trial.

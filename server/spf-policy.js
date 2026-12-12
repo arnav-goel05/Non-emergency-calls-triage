@@ -9,6 +9,7 @@ import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
 import { createSpfLocationProjection } from './spf-triage-location.js';
 import { createSpfUrgentIntake } from './spf-urgent-intake.js';
+import { asksForVoiceGuidance, voiceGuidanceForQuestion } from './spf-voice-guidance.js';
 import { createScamIntake, isScamIntake } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
@@ -23,7 +24,7 @@ const incompleteRequest = /^(?:i(?:'m| am) (?:calling|trying to call) (?:about|b
 const vagueAssistance = /^(?:i (?:need|want) (?:some )?help|can you help (?:me|us)|(?:i think )?there (?:is|might be|may be|could be) (?:a problem|something wrong))[\s.!?]*$/i;
 const clarification = { id: 'clarify-request', kind: 'question', text: 'What do you need help with?' };
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
-const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|huh|mhm|ahem|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
+const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|ah+|eh+|erm+|mm+|huh|mhm|ahem|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
 // GPT-Live can end a nonlexical caption before writing the closing bracket.
 const providerNoiseCue = /^\[[ \t]{0,8}(?:clear(?:s|ing)? (?:the )?throat|cough(?:s|ing)?|breath(?:ing)?|(?:background )?noise)[ \t]{0,8}\]?$/i;
 // Translate a span of concatenated provider text to exact, contiguous caller fragments.
@@ -205,6 +206,18 @@ export function createSpfPolicy(call, {
   function respond() {
     if (!delegates.size || pending.size || callerStream !== undefined) return;
     const { handoff: transfer, intent } = call.snapshot();
+    if (call.liveSpeech) {
+      const context = [
+        domain && intent && 'Current evidenced intent: ' + intent + '.',
+        transfer && 'The app controls the demo operator flow. Wait for verified status before announcing a transfer.',
+        'Wait silently for the app to explicitly request speech. This delegation result is context only.',
+      ].filter(Boolean).join(' ');
+      for (const event of delegates.values()) {
+        if (!event.signal?.aborted) event.respond(context);
+      }
+      delegates.clear();
+      return;
+    }
     const questionContext = currentSpeech?.questionId?.startsWith('scam-report-review-')
       ? 'The application is asking the caller to review a draft.'
       : `The application is asking: ${currentSpeech?.text}`;
@@ -410,6 +423,14 @@ export function createSpfPolicy(call, {
     } else if (domain === 'neighbour') {
       urgentIntake.capture(current, { urgent: false, ...safety });
       project();
+    }
+    if (call.liveSpeech) {
+      const next = domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
+      const answer = voiceGuidanceForQuestion(current.text, domain, next);
+      if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
+      const text = answer?.text ??
+        'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
+      call.speak({ id: 'caller-answer:' + utterance, text, deferDuringCallerTurn: true });
     }
   }
 

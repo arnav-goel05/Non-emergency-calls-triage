@@ -1,5 +1,6 @@
 import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { ATLAS_DISCLOSURE, needsVerifiedLiveSpeech } from '../public/spf-live-lines.js';
 import { SPF_SCENARIOS } from '../public/spf-scenarios.js';
 
 const makeToken = (bytes) => randomBytes(bytes).toString('hex');
@@ -59,7 +60,7 @@ function fail(status, error) {
   throw Object.assign(new Error(error), { status, spfPublic: true });
 }
 
-export function createSpfSessions({ provider, observability, sse, createPolicy, speechAudio, now = Date.now }) {
+export function createSpfSessions({ provider, observability, sse, createPolicy, speechAudio, liveSpeech = false, now = Date.now }) {
   const sessions = new Map();
   const replayMemoryLimit = 128 * 1024 * 1024;
   let replayBytes = 0;
@@ -111,6 +112,8 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let policy;
     let speechTimer;
     let disclosureDone = false;
+    let liveCommand;
+    const heldProviderCaptions = [];
     let replay;
     let replayUpload;
     let replayClosed = false;
@@ -162,7 +165,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         interruption.outputStart >= Math.max(interruption.boundary, interruption.afterOutput, latestCallerEndMs)
         ? interruption.outputStart : undefined;
       return {
-        ...base, handoff: callerHandoff, speech: activeSpeech,
+        ...base, handoff: callerHandoff, speech: activeSpeech, liveSpeech,
         routineSpeechHeld: routineSpeechHeld || mediaHoldsSpeech(activeSpeech),
         providerSpeechHeld,
         freshProviderSpeech: freshStart !== undefined ? interruption.id : undefined,
@@ -236,13 +239,14 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       });
     }
 
-    function appendFragment({ eventId, speaker, text, offsetMs, endMs, providerStartMs, streamId, transcriptOnly = false }) {
+    function appendFragment({
+      eventId, speaker, text, offsetMs, endMs, providerStartMs, streamId, receiptMs = offset(), transcriptOnly = false,
+    }) {
       if (replayClosed && !transcriptOnly) return;
       if (fragmentCount >= maxFragments) {
         finish('playback_timeout');
         return;
       }
-      const receiptMs = offset();
       const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, receiptMs, sequence: fragmentCount++, ...(transcriptOnly && { unrecorded: true }) };
       if (streamId.endsWith(':provider')) {
         let batch = transcriptBatches.at(-1);
@@ -276,7 +280,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       // Browser playback serializes normal guidance behind audible native audio.
       // Bound that wait separately from the deadline for starting or playing guidance.
       const timeout = waiting && segment && item.priority !== 'urgent' && !item.preemptProvider
-        ? providerDrainTimeoutMs : Math.max(18_000, item.text.length * 105);
+        ? providerDrainTimeoutMs : Math.max(liveSpeech && needsVerifiedLiveSpeech(item.id) ? 48_000 : 18_000, item.text.length * 105);
       speechTimer = setTimeout(() => {
         if (activeSpeech === item) settleSpeech('stalled', 'playback_timeout');
       }, timeout);
@@ -336,6 +340,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function speak({
       id: itemId, text, priority = 'normal', deferDuringCallerTurn = false, requiresHealthyInput = false, preemptProvider = false,
     }) {
+      if (liveSpeech && providerState !== 'open') return false;
       if (!isActive() || !speechId(itemId) || typeof text !== 'string' || !text.trim() || text.length > 1500) return false;
       if (speechIds.has(itemId)) {
         diagnostic('audio.speech_duplicate', { id: itemId, duplicate: true });
@@ -396,7 +401,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         type: 'session.instructions.append',
         event_id: command,
         delegation_id: null,
-        content: 'Yield now. Stop the previous reply. Give the caller time to finish speaking and let the application deliver its prompts. Then respond only to new caller information without resuming the interrupted reply.',
+        content: liveSpeech
+          ? 'Stop the previous reply now and listen. Wait for fresh caller information or the latest verified backend update. Do not resume obsolete advice.'
+          : 'Yield now. Stop the previous reply. Give the caller time to finish speaking and let the application deliver its prompts. Then respond only to new caller information without resuming the interrupted reply.',
       });
       if (!sent) gate.failed = true;
       diagnostic(sent ? 'voice.provider_yield_requested' : 'voice.provider_yield_failed', { id, clientEventId: command });
@@ -546,6 +553,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         case 'session.output_transcript.delta': {
           if (!eventId || typeof event.delta !== 'string' || !event.delta || event.delta.length > 3000) return;
           const speaker = event.type === 'session.input_transcript.delta' ? 'caller' : 'assistant';
+          if (liveSpeech && (!disclosureDone || speaker === 'assistant' && liveCommand?.exact && liveCommand.id === activeSpeech?.id)) return;
           const end = ms(event.end_ms);
           const start = ms(event.start_ms);
           if (speaker === 'caller' && end !== undefined) latestCallerEndMs = Math.max(end, latestCallerEndMs);
@@ -553,10 +561,19 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
             latestAssistantEndMs = Math.max(end, latestAssistantEndMs);
             if (interruption) interruption.outputStart = Math.max(interruption.outputStart ?? 0, start);
           }
-          appendFragment({
+          const fragment = {
             eventId, speaker, text: event.delta, offsetMs: start ?? offset(),
-            endMs: end, providerStartMs: start, streamId: speaker + ':provider',
-          });
+            endMs: end, providerStartMs: start, streamId: speaker + ':provider', receiptMs: offset(),
+          };
+          if (liveSpeech && speaker === 'assistant' && !segment &&
+              !(activeSpeech && liveCommand?.id === activeSpeech.id) &&
+              (providerSpeechHeld || routineSpeechHeld || activeSpeech || heldProviderCaptions.length)) {
+            // Captions may precede their audio. Keep them pending until the
+            // browser hears a native reply or asks for a fresh policy reply.
+            if (heldProviderCaptions.length < 100) heldProviderCaptions.push(fragment);
+            return;
+          }
+          appendFragment(fragment);
           break;
         }
         case 'session.delegation.created':
@@ -611,7 +628,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       state = 'joining';
       providerState = 'opening';
       startedAt = now();
-      lease = setTimeout(() => finish('startup_timeout'), 32_000);
+      lease = setTimeout(() => finish('startup_timeout'), liveSpeech ? 55_000 : 32_000);
       lease.unref?.();
       notify({ type: 'call', state });
       publish();
@@ -620,6 +637,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       try {
         opening = provider.open({
           sdp: body.sdp,
+          ...(liveSpeech && { liveSpeech }),
           onEvent(event) {
             if (live || providerState === 'closed' || providerState === 'closing') onProviderEvent(event);
             else if (providerEvents.has(event?.type) && earlyEvents.length < 150) earlyEvents.push(event);
@@ -639,7 +657,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         diagnostic('voice.provider_attached');
         for (const event of earlyEvents) onProviderEvent(event);
         publish();
-        return { sdp: connection.sdp };
+        return { sdp: connection.sdp, ...(liveSpeech && { liveSpeech }) };
       } catch (error) {
         if (!isActive()) fail(409, 'This call ended during startup.');
         diagnostic('voice.provider_open_failed', {}, 'error');
@@ -696,7 +714,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     async function prepareSpeech(body) {
       assertAttempt(body);
       const item = activeSpeech;
-      if (!item || item.id !== body.id || !speechAudio) fail(404, 'Recordable guidance is unavailable.');
+      if (liveSpeech || !item || item.id !== body.id || !speechAudio) fail(404, 'Recordable guidance is unavailable.');
       let pending = speechAudioRequests.get(item);
       if (!pending) {
         const controller = new AbortController();
@@ -710,9 +728,35 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       return audio;
     }
 
+    function requestLiveSpeech(id) {
+      if (!liveSpeech || providerState !== 'open') fail(409, 'Atlas live speech is unavailable.');
+      const disclosure = id === 'demo-disclosure' && state === 'joining' && !disclosureDone;
+      const item = activeSpeech;
+      if (!disclosure && (state !== 'active' || !item || item.id !== id || speechHeld(item))) {
+        fail(409, 'This speech request is no longer active.');
+      }
+      if (liveCommand?.id === id) return { ok: true };
+      const exact = needsVerifiedLiveSpeech(id);
+      const type = exact ? 'session.instructions.append' : 'session.commentary.append';
+      const text = disclosure ? ATLAS_DISCLOSURE : item.text;
+      const content = exact
+        ? 'Read each word exactly, including any amounts and currency. Begin immediately, with no introduction, and then stop: <say>' + text + '</say>'
+        : 'Speak now using only this approved information. Start directly without a preamble. ' + text +
+          (text.endsWith('?') ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
+      const eventId = 'speak_' + makeToken(8);
+      if (!live?.send({ type, event_id: eventId, delegation_id: null, content })) {
+        fail(502, 'Atlas could not request live speech.');
+      }
+      heldProviderCaptions.length = 0;
+      liveCommand = { id, eventId, exact };
+      diagnostic('voice.live_speech_requested', { id, clientEventId: eventId });
+      return { ok: true };
+    }
+
     function media(body) {
       assertAttempt(body);
       if (body.kind === 'playback') return playback(body);
+      if (body.kind === 'live-speech') return requestLiveSpeech(body.id);
       if (body.kind === 'primary' && primaryMediaStates.has(body.state)) {
         diagnostic('voice.primary_' + body.state);
         return { ok: true };
@@ -808,6 +852,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (status === 'started') {
           setProviderSegment(id);
           interruption = undefined;
+          for (const fragment of heldProviderCaptions.splice(0)) appendFragment(fragment);
         }
         if (status !== 'started' && segment === id) setProviderSegment(null);
       }
@@ -825,9 +870,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!remote && status === 'started') {
         if (!disclosure) resetSpeechTimer();
         const text = disclosure
-          ? 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?'
+          ? ATLAS_DISCLOSURE
           : activeSpeech?.text;
-        if (text) {
+        if (text && (!liveSpeech || needsVerifiedLiveSpeech(id))) {
           if (!disclosure && !replayClosed && body.unrecorded === true) unrecordedApplicationIds.add(id);
           appendFragment({
             eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application',
@@ -869,7 +914,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     const scoped = {
-      id, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
+      id, liveSpeech, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
       cutoffReplay() {
         replayClosed = true;
       },

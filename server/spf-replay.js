@@ -51,6 +51,11 @@ function parseReplay(body) {
   if (!Array.isArray(data.local) || data.local.length > 6000 || !data.local.every(entry =>
     Array.isArray(entry) && entry.length === 3 && typeof entry[0] === 'string' && /^[a-zA-Z0-9_:.\-]{1,100}$/.test(entry[0]) &&
     inputSpan(entry.slice(1), duration))) invalid();
+  if (data.providerTurns !== undefined &&
+      (!Array.isArray(data.providerTurns) || data.providerTurns.length > 600 || !data.providerTurns.every(entry =>
+        Array.isArray(entry) && entry.length === 4 &&
+        entry.slice(0, 2).every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) &&
+        inputSpan(entry.slice(2), duration)))) invalid();
   return { data, wav };
 }
 
@@ -445,6 +450,32 @@ function matchAssistantRows(rows, matches, startRow, endRow, requireCoverage = f
   }
 }
 
+function promptedAssistantIntervals(captions, data) {
+  const byId = new Map(captions.map((caption, index) => [caption.eventId, index]));
+  const anchored = new Map();
+  for (const [first, last, onset, end] of data.providerTurns ?? []) {
+    const from = byId.get(first);
+    const to = byId.get(last);
+    if (from === undefined || to === undefined || to < from) continue;
+    const initial = data.provider[firstEndingAfter(data.provider, onset - 60, span => span[1])];
+    if (!initial || initial[0] > onset + 60 || initial[1] < onset - 60) continue;
+    const start = Math.max(initial[0], onset - 60);
+    const origin = captions[from].offset;
+    if (captions[to].offset - origin >= end - start ||
+        captions[from].receipt < start - 1000 || captions[to].receipt > end + 1100) continue;
+    for (let index = from; index <= to; index++) {
+      const { eventId, offset, duration } = captions[index];
+      const fragmentStart = start + offset - origin;
+      const next = index < to ? start + captions[index + 1].offset - origin : end;
+      if (fragmentStart < start || fragmentStart >= end || anchored.has(eventId)) continue;
+      const fragmentEnd = Math.min(end, Math.max(next, fragmentStart + (duration ?? 0)));
+      const intervals = overlap(data.provider, fragmentStart, fragmentEnd, eventId);
+      if (intervals.length) anchored.set(eventId, intervals);
+    }
+  }
+  return anchored;
+}
+
 function assistantIntervals(fragments, marks, data) {
   if (!data.provider.length) return [];
   const captions = fragments.sort(captionOrder).map(fragment => ({
@@ -453,17 +484,20 @@ function assistantIntervals(fragments, marks, data) {
     duration: fragment.endMs > fragment.offsetMs ? fragment.endMs - fragment.offsetMs : undefined,
     receipt: captionReceipt(fragment, marks, data),
   }));
+  const anchored = promptedAssistantIntervals(captions, data);
   // Raw decoded audio includes muted output, which still occupies its place
   // in the alignment. Only the heard track contributes playable samples.
   const rows = assistantPlacements(captions, providerBursts(data.rawProvider, data.provider));
-  if (!rows) return [];
+  if (!rows) return [...anchored.values()].flat();
   const matches = [];
   matchAssistantRows(rows, matches, 0, rows.length);
-  return matches.flatMap(({ start, end }, row) => {
+  const inferred = matches.flatMap(({ start, end }, row) => {
     const { eventId, receipt } = captions[row];
+    if (anchored.has(eventId)) return [];
     // An old cut can disprove another origin without providing a seek itself.
     return end > receipt - assistantReceiptLag ? overlap(data.provider, start, end, eventId) : [];
   });
+  return [...anchored.values()].flat().concat(inferred);
 }
 
 export function createSpfReplay(body, fragments, unrecorded = new Set(), handoffOffsetMs) {

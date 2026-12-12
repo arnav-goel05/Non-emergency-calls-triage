@@ -50,6 +50,7 @@ export async function createSpfReplayCapture(context, signal) {
   const captions = new Map();
   const local = new Map();
   const localEnded = new Map();
+  const providerTurns = [];
   let origin;
   let rate;
   let windowSize;
@@ -85,6 +86,11 @@ export async function createSpfReplayCapture(context, signal) {
     },
     startLocal: (id, start = now()) => { if (!stopped) local.set(id, start); },
     endLocal: id => { if (!stopped && local.has(id)) localEnded.set(id, now()); },
+    providerTurn(first, last, start, end) {
+      if (!stopped && captions.has(first) && captions.has(last) && providerTurns.length < 600) {
+        providerTurns.push([first, last, start, end]);
+      }
+    },
     async finish() {
       if (stopped || signal.aborted) return;
       stopped = true;
@@ -124,6 +130,9 @@ export async function createSpfReplayCapture(context, signal) {
         application: clip(timeline(activity, 4, windowMs)),
         rawProvider: clip(timeline(activity, 8, windowMs)),
         captions: [...captions].map(([id, time]) => [id, elapsed(time)]),
+        ...(providerTurns.length && { providerTurns: providerTurns.map(([first, last, start, end]) => [
+          first, last, Math.max(0, elapsed(start)), Math.min(durationMs, elapsed(end)),
+        ]).filter(([, , start, end]) => end > start) }),
         local: [...local].map(([id, start]) => [
           id, Math.max(0, elapsed(start)), Math.min(durationMs, elapsed(localEnded.get(id) ?? cutoff)),
         ]).filter(([, start, end]) => end > start),

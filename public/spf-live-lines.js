@@ -1,0 +1,91 @@
+export const ATLAS_DISCLOSURE = 'This is Atlas, an AI voice assistant in a simulated Singapore Police Force non-emergency demo. OpenAI processes your speech. Please use fictional details. How can I help?';
+
+function normalise(text) {
+  return text.toLowerCase().replace(/\bseven[ -]+zero[ -]+nine[ -]+nine[ -]+nine\b/g, '70999')
+    .replace(/\bnine[ -]+nine[ -]+nine\b/g, '999')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+export function verifiedDisclosure(text) {
+  return normalise(text) === normalise(ATLAS_DISCLOSURE);
+}
+
+// Common backchannels can arrive before the delegated answer.
+export function substantiveLiveSpeech(text) {
+  return text.trim().split(/\s+/).filter(Boolean).length >= 4;
+}
+
+export function needsVerifiedLiveSpeech(id) {
+  return id === 'demo-disclosure' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
+}
+
+export function verifiesLiveSpeech(id, expected, heard) {
+  if (id === 'demo-disclosure') return verifiedDisclosure(heard);
+  const caption = heard.replace(/[’‘]/g, "'");
+  // A brief acknowledgment can precede the requested Live readout.
+  // Require the complete, unmodified critical message after it.
+  const readout = caption.replace(/^\s*(?:(?:okay|alright|got it|understood|sure|mm[ -]?hmm|mhm|uh[ -]?huh|thanks(?:[ ,—-]+that's helpful| for correcting that)?|i understand|i'm with you|i'll (?:take that down|help with that|(?:update|correct|check|note) that)(?: now)?)\b[\s,.!—-]*)+/i, '');
+  if (id.startsWith('scam-report-review-')) return normaliseDraft(readout) === normaliseDraft(expected);
+  return normalise(readout) === normalise(expected);
+}
+
+const promptChecks = [
+  [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|taken|took|misplaced|left behind)\b/i],
+  [/^lost-property:.*:clarify-operator/, /\b(?:train|line|operator|route|station)\b/i],
+  [/^lost-property:.*:sbs-transit/, /\bs\s*b\s*s\s+transit\b/i],
+  [/^lost-property:.*:smrt/, /\bs\s*m\s*r\s*t\b/i],
+  [/^scam-bank-first/, /\b(?:bank|fraud hotline)\b/i],
+  [/^scam-offer-report/, /\b(?:draft|report)\b/i],
+  [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that) (?:again|once more)|didn't catch|couldn't (?:hear|understand))\b/i],
+  [/^recovery-silence/, /\b(?:still (?:there|on the line|with me|need help)|tell me|can you hear)\b/i],
+  [/^handoff-notice/, /\b(?:operator|stay on the line)\b/i],
+  [/^neighbour-intake/, /\b(?:happening|going on|happened|now)\b/i],
+];
+
+export function matchesLivePrompt({ id }, text) {
+  if (!substantiveLiveSpeech(text)) return false;
+  const check = promptChecks.find(([pattern]) => pattern.test(id));
+  return check ? check[1].test(text.replace(/[’‘]/g, "'")) : true;
+}
+
+const spokenNumbers = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+  ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
+  eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+const numberWord = '(?:' + [...Object.keys(spokenNumbers), 'hundred', 'thousand'].join('|') + ')';
+const spokenNumber = new RegExp('\\b' + numberWord + '(?:[ -]+(?:and[ -]+)?' + numberWord + ')*\\b', 'gi');
+
+function normaliseDraft(text) {
+  const value = text.toLowerCase()
+    .replace(/\b(?:sgd|s\$)\s*([0-9,.]+)/g, '$1 singapore dollars')
+    .replace(/(\d),(?=\d{3}\b)/g, '$1')
+    .replace(/(\d)\.(?=\d)/g, '$1 decimal ')
+    .replace(spokenNumber, expression => {
+      const words = expression.split(/[ -]+/).filter(word => word !== 'and');
+      const leading = spokenNumbers[words[0]];
+      const next = spokenNumbers[words[1]];
+      if (words.length > 1 && words.every(word => spokenNumbers[word] < 10)) {
+        return words.map(word => spokenNumbers[word]).join('');
+      }
+      if ((words.length === 2 || words.length === 3 && spokenNumbers[words[2]] < 10) &&
+          leading > 0 && leading < 10 && next >= 20) {
+        return String(leading * 100 + next + (spokenNumbers[words[2]] ?? 0));
+      }
+      let sum = 0;
+      let group = 0;
+      for (const word of words) {
+        if (word === 'thousand') {
+          sum += (group || 1) * 1000;
+          group = 0;
+        } else if (word === 'hundred') {
+          group = (group || 1) * 100;
+        } else {
+          group += spokenNumbers[word];
+        }
+      }
+      return String(sum + group);
+    })
+    .replace(/\bis this correct\b/g, 'is that correct');
+  return normalise(value);
+}

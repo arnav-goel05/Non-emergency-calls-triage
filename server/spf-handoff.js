@@ -235,7 +235,7 @@ export function createSpfHandoff(call, {
   safetyMs = 10_000,
   urgentIntent,
   onUrgent,
-  fallbackMs = 16_000,
+  fallbackMs = call.liveSpeech ? 38_000 : 16_000,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   now,

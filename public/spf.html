@@ -107,6 +107,7 @@
           <div class="phone-duration"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 3h3l1.4 4.6-2.1 1.8a14 14 0 0 0 5.1 5.1l1.8-2.1L21 13.8v3a3 3 0 0 1-3.4 3C10.5 19 5 13.5 4.2 6.4A3 3 0 0 1 7.2 3Z"/></svg><time id="caller-timer" aria-label="Elapsed call time" datetime="PT0S">00:00</time></div>
           <h1 id="call-title" tabindex="-1">SPF</h1>
           <p id="call-status" role="status"></p>
+          <p id="caller-disclosure" class="notice" hidden></p>
           <p id="caller-dispatch" class="caller-dispatch" role="status" hidden></p>
         </div>
         <div class="phone-avatar" aria-hidden="true"><svg width="55" height="55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 3h3l1.4 4.6-2.1 1.8a14 14 0 0 0 5.1 5.1l1.8-2.1L21 13.8v3a3 3 0 0 1-3.4 3C10.5 19 5 13.5 4.2 6.4A3 3 0 0 1 7.2 3Z"/></svg></div>
@@ -117,7 +118,7 @@
         <button class="primary phone-start" id="start-voice" type="button" hidden>Start call</button>
         <p class="notice" id="voice-error" role="status" hidden></p>
         <audio id="voice-audio" autoplay playsinline muted hidden></audio>
-        <audio id="disclosure-audio" src="/assets/spf-disclosure.mp3" preload="auto" playsinline hidden></audio>
+        <audio id="disclosure-audio" src="/assets/spf-disclosure.mp3" preload="none" playsinline hidden></audio>
         <audio id="operator-audio" autoplay playsinline hidden></audio>
       </section>
       <p id="caller-scenario-status" class="panel spf-scenario-banner" role="status" hidden></p>
@@ -128,7 +129,7 @@
         <h2 id="scenario-menu-title">Scenarios</h2>
         <form method="dialog"><button class="secondary spf-scenario-close" type="submit" aria-label="Close scenarios">×</button></form>
       </header>
-      <p>Choose a fictional call to start a fresh session.</p>
+      <p>Choose a fictional call with an AI-generated caller.</p>
       <div class="spf-scenario-options" id="scenario-options"></div>
     </dialog>
     <dialog id="link-dialog" aria-labelledby="link-title">

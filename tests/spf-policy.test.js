@@ -935,3 +935,13 @@ test('a gun pointed at the caller triggers urgent handoff while a same-caption s
   assert.equal(script.state.handoff?.priority, 'urgent');
   assert.deepEqual(script.state.handoff.evidenceIds, [dangerId]);
 });
+
+test('MRT line matching preserves Unicode dash captions as evidence', async () => {
+  const { findMrtLines } = await import('../server/spf-mrt-directory.js');
+  const text = 'It was the North–South Line, not the East‑West Line.';
+  const matches = findMrtLines(text);
+  assert.deepEqual(matches.map(({ id, start, end }) => [id, text.slice(start, end)]), [
+    ['north-south', 'North–South Line'],
+    ['east-west', 'East‑West Line'],
+  ]);
+});

@@ -99,10 +99,11 @@ test('MRT correction requires an in-progress relevant reply and waits for the cu
   assert.equal(accepted(guidance, { snapshot: nextStep(corrected), output: [ended(corrected)] }), true);
 });
 
-test('answered handoff starts only after the notice, then puts the operator and caller on the confirmed connection', async () => {
+test('the operator can answer while the notice plays and waits for confirmed audio before speaking', async () => {
   const [, , answer, connection, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
   const snapshot = { handoff: waiting('urgent') };
-  assert.equal(accepted(answer, { snapshot, output: [playing('handoff-notice')] }), false);
+  assert.equal(accepted(answer, { snapshot, output: [] }), true);
+  assert.equal(accepted(answer, { snapshot, output: [playing('handoff-notice')] }), true);
   assert.equal(accepted(answer, { snapshot, output: [ended('handoff-notice')] }), true);
   const exchange = [];
   await answer.run({ answer: async () => exchange.push('answer') });
@@ -123,6 +124,25 @@ test('answered handoff starts only after the notice, then puts the operator and 
     { speaker: 'operator', text: 'This is the demo operator. Can you hear me?' },
     { speaker: 'caller', text: 'Yes, I can hear you. I’m still inside my flat.' },
   ]);
+});
+
+test('the operator reads back the resolved incident point, with a generic check for an approximate area', async () => {
+  const [, , , , operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
+  const handoff = { ...waiting('urgent'), status: 'connected' };
+  const clips = [];
+  const speak = async (url, { text }) => {
+    assert.ok((await stat(new URL('../public' + url, import.meta.url))).size > 0);
+    clips.push({ url, text });
+  };
+  const state = precision => ({ handoff, details: [{
+    location: { id: 'incidentLocation', precision, label: precision === 'point' ? 'Blk 183 Toa Payoh Central' : 'Toa Payoh' },
+  }] });
+  await operator.run({ speak, snapshot: state('area') });
+  await operator.run({ speak, snapshot: state('point') });
+  await caller.run({ speak, snapshot: state('point') });
+  assert.match(clips[0].url, /operator-check\.mp3$/);
+  assert.match(clips[1].text, /Toa Payoh Central on the map/);
+  assert.match(clips[2].text, /right block/);
 });
 
 test('pausing receiver readiness preserves the remaining wait and lets the same transfer recover', async t => {
