@@ -4,6 +4,8 @@ Atlas is a simulated Singapore Police Force (SPF) non-emergency intake desk. A c
 
 > **Simulation only.** Use fictional details. Atlas does not contact police, file reports, or dispatch responders.
 
+[Watch the 3-minute Atlas pitch video](docs/demo/atlas-pitch.mp4) for the motivation, the simulated MRT call, and the operator handoff. English captions are available in the video.
+
 [Desktop walkthrough](#desktop-walkthrough) · [Run locally](#run-locally) · [Demo scenarios](#demo-scenarios) · [How it works](#how-it-works)
 
 ![Atlas desktop operator dashboard showing the MRT scenario, the Bugis alighting pin, call replay, and the corrected train line](docs/screenshots/desktop-operator.png)
