@@ -25,7 +25,16 @@ Use fictional details throughout. All calls, handoffs and actions in this walkth
 
 ## Rehearse a manual microphone call
 
-1. From the home page, select **Start without a scenario**. If an automatic run is open, use its **Reset** button to return home.
+1. On the local home page, open Chrome DevTools and run the following in the Console to create a rehearsal session. If an automatic run is open, use **Reset** first.
+
+   ```js
+   const response = await fetch('/api/spf/sessions', { method: 'POST' });
+   if (!response.ok) throw new Error('Could not create rehearsal session.');
+   const { id, callerToken, operatorToken } = await response.json();
+   sessionStorage.setItem('atlas-spf-session', JSON.stringify({ id, callerToken, operatorToken }));
+   location.reload();
+   ```
+
 2. Open **Caller** in the same tab, or use **Copy caller link** and open it in a second Chrome window to keep the dashboard visible. For a narrow layout check, use a Caller viewport around 360 × 780 CSS pixels and verify that the phone header, call status, **Mute** and **End call** are reachable.
 3. For a scripted manual call, open the [separate presenter cue page](http://127.0.0.1:8787/spf-presenter.html) and choose the matching script. The cues are browser content and Atlas learns the details through spoken input.
 4. In Caller, choose **Start call**, grant microphone access and wait for the audible greeting. A second person stays at the dashboard and grants microphone access when answering a handoff. Both views must be able to reach the same origin in a secure context such as localhost. Use headphones or separate rooms when possible to prevent feedback. Keep the Caller tab open until the audio check finishes.

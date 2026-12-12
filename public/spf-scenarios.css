@@ -33,12 +33,6 @@
   border-inline-start: 8px solid var(--blue);
   flex: none;
 }
-.spf-home-manual {
-  border-top: 1px solid var(--line);
-  margin-top: 18px;
-  padding-top: 16px;
-}
-.spf-home-manual button { min-height: 44px; white-space: normal; }
 .spf-cues { line-height: 1.45; }
 .spf-cues > p { margin-top: 8px; color: var(--ink-muted); }
 .spf-cues ol { display: grid; gap: 9px; padding-inline-start: 22px; }

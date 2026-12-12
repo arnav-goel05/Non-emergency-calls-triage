@@ -73,7 +73,7 @@ function browserFixture(t, { saved = null, media } = {}) {
   return { document, Stream };
 }
 
-test('home offers each scenario and can start a manual session without playing one', async t => {
+test('home offers each scenario and waits for a selection before starting a session', async t => {
   const { document } = browserFixture(t);
   const get = id => document.getElementById(id);
   const starts = [];
@@ -86,20 +86,12 @@ test('home offers each scenario and can start a manual session without playing o
     return { ok: true, json: async () => ({}) };
   });
 
-  await import('../public/spf-client.js?manual-home');
+  await import('../public/spf-client.js?scenario-home');
   assert.deepEqual(get('home-scenario-options').children.map(button => button.textContent),
     SPF_SCENARIOS.map(scenario => scenario.title));
   assert.equal(get('setup').hidden, false);
   assert.equal(get('scenario-launcher').hidden, true);
   assert.equal(starts.length, 0);
-
-  get('start').click();
-  await flush();
-  assert.deepEqual(starts, [{ method: 'POST' }]);
-  assert.equal(get('setup').hidden, true);
-  assert.equal(get('operator').hidden, false);
-  assert.equal(get('scenario-launcher').hidden, false);
-  assert.equal(get('operator-scenario-banner').hidden, true);
 });
 
 test('built-in view controls preserve live handoff audio and allow switching before answer or after disconnect', async t => {

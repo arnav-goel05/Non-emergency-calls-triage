@@ -439,9 +439,7 @@ function render() {
   element('caller').hidden = operatorView;
   element('views').hidden = sharedCaller || !hasSession;
   element('header-timer').hidden = !operatorView;
-  for (const id of ['start', 'copy']) {
-    element(id).disabled = sessionChanging;
-  }
+  element('copy').disabled = sessionChanging;
   element('operator-view').disabled = sessionChanging || !operatorView && handoffLocksView();
   element('caller-view').disabled = sessionChanging || operatorView && handoffLocksView();
   scenarios?.render({ disabled: sessionChanging, hasSession });
@@ -627,7 +625,8 @@ async function changeSession(action) {
 async function startSession(scenarioId) {
   const created = await json('/api/spf/sessions', {
     method: 'POST',
-    ...(scenarioId && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scenarioId }) }),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenarioId }),
   });
   credentials = { id: created.id, callerToken: created.callerToken, operatorToken: created.operatorToken };
   try { sessionStorage.setItem(sessionKey, JSON.stringify(credentials)); } catch { /* Storage can be disabled. */ }
@@ -727,9 +726,6 @@ async function resetSession() {
 
 element('scenario-reset').addEventListener('click', () => {
   void changeSession(resetSession).catch(error => errorText(error.message));
-});
-element('start').addEventListener('click', () => {
-  void changeSession(startSession).catch((error) => errorText(error.message));
 });
 element('copy').addEventListener('click', async () => {
   if (!credentials) return;

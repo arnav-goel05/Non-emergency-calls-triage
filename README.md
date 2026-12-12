@@ -63,7 +63,7 @@ Use Node.js 22.13 or later and Chrome.
 1. Run `npm ci`.
 2. Copy `.env.example` to `.env.local` and set `OPENAI_API_KEY` using a project with access to `gpt-live-1.1`.
 3. Run `npm run dev` and open [Atlas](http://127.0.0.1:8787/).
-4. Choose a scenario on the home page, or select **Start without a scenario**, switch to **Caller**, and grant microphone access after selecting **Start call**.
+4. Choose a scenario on the home page.
 
 Set `CARTO_BASEMAP_KEY` for labeled Voyager tiles. Atlas uses OneMap GreyLite by default. Restrict any [CARTO Basemaps key](https://carto.com/basemaps/apikey) to the dashboard host because the browser sends it directly to CARTO. For presenter cues and manual checks, see the [rehearsal guide](docs/spf-rehearsal.md).
 
