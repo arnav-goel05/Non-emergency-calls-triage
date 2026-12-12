@@ -59,6 +59,12 @@ Use Node.js 22.13 or later and Chrome.
 
 Set `CARTO_BASEMAP_KEY` for labeled Voyager tiles. Atlas uses OneMap GreyLite by default. Restrict any [CARTO Basemaps key](https://carto.com/basemaps/apikey) to the dashboard host because the browser sends it directly to CARTO. For presenter cues and manual checks, see the [rehearsal guide](docs/spf-rehearsal.md).
 
+## Deploy to Render
+
+Use the [Render deployment link](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2Farnav-goel05%2FNon-emergency-calls-triage) to create a free Node.js web service in Singapore from [the Blueprint](render.yaml). Enter `OPENAI_API_KEY` when Render prompts for it. When the deployment is live, open the service's HTTPS URL and choose a call from **Scenarios**.
+
+The free service sleeps after 15 minutes of inactivity and can take about a minute to wake. Calls, recordings, and local diagnostics are temporary and are cleared on restart. [Render free tier](https://render.com/docs/free)
+
 ## How it works
 
 - **Voice.** WebRTC connects the caller to GPT-Live. The server supplies the next intake objective or verified guidance. GPT-Live phrases the reply and speaks it. The browser verifies critical readouts before playing them.
