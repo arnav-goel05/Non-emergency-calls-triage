@@ -97,9 +97,6 @@ export function loadEnv({
     spfSilenceSecondMs: duration(effective.ATLAS_SPF_SILENCE_SECOND_MS),
     cartoBasemapKey: effective.CARTO_BASEMAP_KEY ?? readSharedCartoKey(cwd, files) ?? '',
     openaiApiKey: effective.OPENAI_API_KEY || '',
-    geminiApiKey: effective.GEMINI_API_KEY || '',
-    hasGeminiApiKey: Boolean(effective.GEMINI_API_KEY),
-    geminiLiveModel: effective.GEMINI_LIVE_MODEL || 'gemini-4-live',
     logJson: effective.ATLAS_LOG_JSON === '1',
   };
 }

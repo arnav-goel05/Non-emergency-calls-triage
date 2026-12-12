@@ -1,9 +1,9 @@
 {
-  "name": "atlas-gemini-live",
+  "name": "atlas-spf-intake",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Atlas on Gemini 4 Live — Singapore Police Force intake demo",
+  "description": "Atlas on GPT-Live — Singapore Police Force non-emergency intake demo",
   "engines": {
     "node": ">=22.13.0"
   },

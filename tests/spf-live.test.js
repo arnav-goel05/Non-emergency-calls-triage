@@ -98,7 +98,10 @@ test('SPF provider events, playback lifecycle, role-scoped views, cancellation, 
     const { url } = await app.listen(0);
     assert.match(await (await fetch(url)).text(), /id="operator-view">Operator<\/button>/);
     assert.match(await (await fetch(url + '/spf/caller')).text(), /SPF non-emergency/);
-    assert.match(await (await fetch(url + '/gemini')).text(), /Police dispatch/);
+    assert.equal((await fetch(url + '/gemini')).status, 404);
+    assert.equal((await fetch(url + '/index.html')).status, 404);
+    assert.equal((await api(url + '/api/sessions', null, {})).status, 404);
+    assert.equal((await api(url + '/api/health')).data.ok, true);
     const created = await api(url + '/api/spf/sessions', null, {});
     assert.equal(created.status, 201);
     const { id, callerToken, operatorToken } = created.data;

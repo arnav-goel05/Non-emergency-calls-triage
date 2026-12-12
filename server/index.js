@@ -6,15 +6,11 @@ import { loadEnv } from './env.js';
 import { createDatabase } from './db.js';
 import { createObservability } from './observability.js';
 import { createSseHub } from './sse.js';
-import { createSessionService } from './sessions.js';
 import { createGptLiveProvider } from './spf-live-provider.js';
 import { createSpfPolicy } from './spf-policy.js';
 import { createSpfLocationResolver } from './spf-triage-location.js';
 import { createSpfSessions } from './spf-sessions.js';
 import { createSpfSpeechAudio } from './spf-speech-audio.js';
-import { createVoiceProxy } from './voice-ws.js';
-import { sanitizeSecretText } from './gemini-live.js';
-import { resolveEligibleStation, resolveIncidentMap } from './sg-geocoder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -152,10 +148,6 @@ export function createAtlasServer(options = {}) {
     ...(options.host !== undefined ? { host: options.host } : {}),
     ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
     ...(options.logJson !== undefined ? { logJson: options.logJson } : {}),
-    ...(options.geminiApiKey !== undefined
-      ? { geminiApiKey: options.geminiApiKey, hasGeminiApiKey: Boolean(options.geminiApiKey) }
-      : {}),
-    ...(options.geminiLiveModel !== undefined ? { geminiLiveModel: options.geminiLiveModel } : {}),
   };
   const publicDir = options.publicDir ?? DEFAULT_PUBLIC_DIR;
   const mapFetcher = options.mapFetcher ?? globalThis.fetch;
@@ -183,39 +175,6 @@ export function createAtlasServer(options = {}) {
     liveSpeech: options.spfLiveSpeech ?? !options.spfProvider,
     speechAudio: options.spfSpeechAudio ?? createSpfSpeechAudio(),
   });
-  const sessions = createSessionService({
-    db,
-    observability,
-    sse,
-    dispatchProgressMs: options.dispatchProgressMs ?? null,
-  });
-  const voiceProxy = createVoiceProxy({
-    sessions,
-    observability,
-    config,
-    geminiWsUrl: options.geminiWsUrl ?? null,
-    geminiApiKey: config.geminiApiKey,
-    geminiLiveModel: config.geminiLiveModel,
-    voiceName: options.voiceName,
-    systemInstruction: options.systemInstruction,
-    tools: options.geminiTools ?? null,
-    onToolCall: options.onGeminiToolCall ?? null,
-    onToolCallCancellation: options.onGeminiToolCallCancellation ?? null,
-    metricsIntervalMs: options.voiceMetricsIntervalMs,
-    maxAudioBufferedBytes: options.maxAudioBufferedBytes,
-    toolResponseBatchMs: options.toolResponseBatchMs,
-  });
-
-  function requireAuth(req, url, sessionId, { operatorOnly = false, allowQueryToken = false } = {}) {
-    const token = readBearerToken(req, url, { allowQueryToken });
-    const auth = sessions.authenticate(sessionId, token);
-    if (!auth.ok) return auth;
-    if (operatorOnly && auth.role !== 'operator') {
-      return { ok: false, status: 403, error: 'Operator authorization required.' };
-    }
-    return auth;
-  }
-
   async function handleRequest(req, res) {
     const startedAt = Date.now();
     const method = req.method || 'GET';
@@ -230,15 +189,9 @@ export function createAtlasServer(options = {}) {
     let trackedSessionId = null;
     let isSse = false;
 
-    const sessionMatch = pathname.match(/^\/api\/sessions\/([0-9a-f]{24})(?:\/([a-z-]+))?$/i);
-    if (sessionMatch) {
-      trackedSessionId = sessionMatch[1];
-    }
-
     res.on('finish', () => {
       if (isSse) return;
       if (!pathname.startsWith('/api/')) return;
-      if (method === 'GET' && sessionMatch?.[2] === 'diagnostics') return;
       observability.emit({
         sessionId: trackedSessionId,
         category: 'http',
@@ -254,7 +207,6 @@ export function createAtlasServer(options = {}) {
     });
 
     try {
-      // Health check
       if (pathname === '/api/spf/sessions' && method === 'POST') {
         sendJson(res, 201, spfSessions.create(await readJsonBody(req, 1024)));
         return;
@@ -348,329 +300,7 @@ export function createAtlasServer(options = {}) {
       }
 
       if (pathname === '/api/health' && method === 'GET') {
-        sendJson(res, 200, {
-          ok: true,
-          time: Date.now(),
-          model: config.geminiLiveModel,
-          geminiConfigured: config.hasGeminiApiKey,
-        });
-        return;
-      }
-
-      // Create session (zero-friction one-click start)
-      if (pathname === '/api/sessions' && method === 'POST') {
-        const body = await readJsonBody(req);
-        const created = sessions.createSession({
-          title: body.title,
-          scenarioId: body.scenarioId,
-        });
-        trackedSessionId = created.id;
-        sendJson(res, 201, created);
-        return;
-      }
-
-      // List incident history (operator-authenticated, metadata only — never returns tokens)
-      if (pathname === '/api/sessions' && method === 'GET') {
-        const token = readBearerToken(req, url);
-        if (!token) {
-          sendJson(res, 401, { error: 'Session authorization required.' });
-          return;
-        }
-        const owner = db.findTokenOwner(token);
-        if (!owner || owner.role !== 'operator') {
-          sendJson(res, 403, { error: 'Operator authorization required.' });
-          return;
-        }
-        const limit = url.searchParams.get('limit');
-        const history = sessions.listHistory({ limit });
-        sendJson(res, 200, { sessions: history, serverTime: Date.now() });
-        return;
-      }
-
-      // Session-scoped API routes
-      if (sessionMatch) {
-        const sessionId = sessionMatch[1];
-        const subroute = sessionMatch[2] || '';
-
-        if (!subroute && method === 'GET') {
-          const auth = requireAuth(req, url, sessionId);
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const snapshot = sessions.getSnapshot(sessionId, auth.role);
-          sendJson(res, 200, snapshot);
-          return;
-        }
-
-        if (subroute === 'events' && method === 'GET') {
-          const auth = requireAuth(req, url, sessionId, { allowQueryToken: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          isSse = true;
-          const initialSnapshot = sessions.getSnapshot(sessionId, auth.role);
-          sse.subscribe({
-            sessionId,
-            role: auth.role,
-            req,
-            res,
-            initialSnapshot,
-          });
-          return;
-        }
-
-        if (subroute === 'messages' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId);
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = sessions.addMessage(sessionId, auth.role, body);
-          if (!result.ok) {
-            sendJson(res, result.status, { error: result.error });
-            return;
-          }
-          sendJson(res, 201, result);
-          return;
-        }
-
-        if (subroute === 'fresh' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = sessions.createFreshSession(sessionId, body);
-          if (!result.ok) {
-            sendJson(res, result.status, { error: result.error });
-            return;
-          }
-          sendJson(res, 201, result.session);
-          return;
-        }
-
-        if (subroute === 'incident' && (method === 'PATCH' || method === 'POST')) {
-          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = sessions.updateIncident(sessionId, body);
-          if (!result.ok) {
-            sendJson(res, result.status, { error: result.error });
-            return;
-          }
-          if (body.incidentClosed === true || body.voiceHungUp === true) {
-            voiceProxy.closeSession(sessionId, {
-              hungUp: body.voiceHungUp === true,
-              reason: body.incidentClosed === true ? 'incident_closed' : 'operator_hangup',
-            });
-          }
-          sendJson(res, 200, result);
-          return;
-        }
-
-        if (subroute === 'map' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const snapshot = sessions.getSnapshot(sessionId, 'operator');
-          if (!snapshot) {
-            sendJson(res, 404, { error: 'Session not found.' });
-            return;
-          }
-          const resolved = await resolveIncidentMap(snapshot.incident, {
-            fetcher: mapFetcher,
-            ...(mapTimeoutMs !== undefined ? { timeoutMs: mapTimeoutMs } : {}),
-            ...(mapMinIntervalMs !== undefined ? { minIntervalMs: mapMinIntervalMs } : {}),
-          });
-          const rawFields = snapshot.incident?.fields ?? {};
-          const readRawField = (field) => {
-            if (typeof field === 'string') return field.trim() || null;
-            const value = field?.value ?? field?.text;
-            return typeof value === 'string' && value.trim() ? value.trim() : null;
-          };
-          const eventName = resolved.lookupUnavailable
-            ? 'map.unavailable'
-            : resolved.needsReview
-              ? 'map.uncertain'
-              : 'map.resolved';
-          observability.emit({
-            sessionId,
-            category: 'map',
-            event: eventName,
-            level: resolved.lookupUnavailable ? 'warn' : 'info',
-            payload: {
-              key: resolved.key,
-              status: resolved.status,
-              input: {
-                location: readRawField(rawFields.location),
-                area: readRawField(rawFields.area ?? rawFields.initialArea),
-                unit: readRawField(rawFields.unit),
-                callerLocation: readRawField(rawFields.callerLocation),
-                locationNeedsReview: Boolean(snapshot.incident?.locationNeedsReview),
-              },
-              callerSeparateFromIncident: Boolean(resolved.caller),
-              lookupSource: resolved.lookupSource,
-              needsReview: resolved.needsReview,
-              lookupUnavailable: resolved.lookupUnavailable,
-              hasArea: Boolean(resolved.area),
-              hasIncidentPin: Boolean(resolved.incident),
-              stationCount: resolved.stations.length,
-              eligibleStations: resolved.stations.map((station) => ({
-                id: station.id,
-                name: station.name,
-                distanceKm: station.distanceKm,
-              })),
-            },
-          });
-          sendJson(res, 200, resolved);
-          return;
-        }
-
-        if (subroute === 'dispatch' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = await sessions.approveDispatch(sessionId, body, {
-            resolveStation: (incident, stationId) =>
-              resolveEligibleStation(incident, stationId, {
-                fetcher: mapFetcher,
-                ...(mapTimeoutMs !== undefined ? { timeoutMs: mapTimeoutMs } : {}),
-                ...(mapMinIntervalMs !== undefined ? { minIntervalMs: mapMinIntervalMs } : {}),
-              }),
-            deliverVoiceUpdate: (text, meta) =>
-              voiceProxy.injectOperatorSystemUpdate(sessionId, text, {
-                actionType: meta?.actionType ?? 'dispatch',
-              }),
-          });
-          if (!result.ok) {
-            sendJson(res, result.status, {
-              error: result.error,
-              ...(result.code ? { code: result.code } : {}),
-            });
-            return;
-          }
-          sendJson(res, result.status, {
-            ok: true,
-            idempotent: result.idempotent,
-            duplicateIgnored: result.duplicateIgnored,
-            action: result.action,
-            voiceUpdateDelivered: result.voiceUpdateDelivered,
-            snapshot: result.snapshot,
-          });
-          return;
-        }
-
-        if (subroute === 'guidance' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = sessions.approveGuidance(sessionId, body, {
-            deliverVoiceUpdate: (text, meta) =>
-              voiceProxy.injectOperatorSystemUpdate(sessionId, text, {
-                actionType: meta?.actionType ?? 'routine_guidance',
-              }),
-          });
-          if (!result.ok) {
-            sendJson(res, result.status, {
-              error: result.error,
-              ...(result.code ? { code: result.code } : {}),
-            });
-            return;
-          }
-          sendJson(res, result.status, {
-            ok: true,
-            idempotent: result.idempotent,
-            duplicateIgnored: result.duplicateIgnored,
-            action: result.action,
-            voiceUpdateDelivered: result.voiceUpdateDelivered,
-            snapshot: result.snapshot,
-          });
-          return;
-        }
-
-        if (subroute === 'voice-text' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId);
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          if (auth.role !== 'caller') {
-            sendJson(res, 403, { error: 'Caller authorization required.' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = await voiceProxy.injectCallerTextTurn(sessionId, body.text, {
-            channel: body.channel === 'text' ? 'text' : 'voice',
-          });
-          if (!result.ok) {
-            sendJson(res, result.status, { error: result.error });
-            return;
-          }
-          sendJson(res, 201, result);
-          return;
-        }
-
-        if (subroute === 'voice-cue' && method === 'POST') {
-          const auth = requireAuth(req, url, sessionId);
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          if (auth.role !== 'caller') {
-            sendJson(res, 403, { error: 'Caller authorization required.' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = sessions.recordVoiceCue(sessionId, {
-            voiceCue: body.voiceCue,
-            voiceLevelDropDb: body.voiceLevelDropDb ?? body.dropDb,
-            messageId: typeof body.messageId === 'string' ? body.messageId : null,
-          });
-          if (!result.ok) {
-            sendJson(res, result.status, { error: result.error });
-            return;
-          }
-          sendJson(res, 201, {
-            ok: true,
-            recorded: true,
-            voiceCue: result.observation.voiceCue,
-            voiceLevelDropDb: result.observation.voiceLevelDropDb,
-            sourceTurnId: result.sourceTurnId,
-          });
-          return;
-        }
-
-        if (subroute === 'diagnostics' && method === 'GET') {
-          const auth = requireAuth(req, url, sessionId, { operatorOnly: true });
-          if (!auth.ok) {
-            sendJson(res, auth.status, { error: auth.error });
-            return;
-          }
-          const limit = url.searchParams.get('limit');
-          const diagnostics = sessions.getDiagnostics(sessionId, {
-            limit,
-            voiceStats: voiceProxy.getSessionStats(sessionId),
-          });
-          sendJson(res, 200, diagnostics);
-          return;
-        }
-
-        sendJson(res, 404, { error: 'Not found.' });
+        sendJson(res, 200, { ok: true, time: Date.now() });
         return;
       }
 
@@ -688,9 +318,7 @@ export function createAtlasServer(options = {}) {
       const relPath =
         pathname === '/' || /^\/spf(?:\/caller)?\/?$/.test(pathname)
           ? 'spf.html'
-          : /^\/(?:gemini|caller)\/?$/.test(pathname)
-            ? 'index.html'
-            : pathname.replace(/^\/+/, '');
+          : pathname.replace(/^\/+/, '');
       const resolved = path.resolve(publicDir, relPath);
       if (!resolved.startsWith(publicDir + path.sep) && resolved !== publicDir) {
         sendJson(res, 403, { error: 'Forbidden.' });
@@ -705,10 +333,9 @@ export function createAtlasServer(options = {}) {
     } catch (error) {
       if (res.destroyed || req.destroyed && !req.complete) return;
       const status = Number.isInteger(error?.status) ? error.status : 500;
-      const spfError = pathname.startsWith('/api/spf/');
-      const safeErrorMessage = spfError && status >= 500 && !error.spfPublic
+      const safeErrorMessage = status >= 500 && !error?.spfPublic
         ? 'Internal server error.'
-        : sanitizeSecretText(error?.message || 'Internal server error.', config.geminiApiKey);
+        : error?.message || 'Internal server error.';
       observability.emit({
         sessionId: trackedSessionId,
         category: 'error',
@@ -718,11 +345,10 @@ export function createAtlasServer(options = {}) {
           method,
           path: pathname,
           statusCode: status,
-          ...(spfError ? {} : { message: safeErrorMessage }),
         },
       });
       if (!res.headersSent) {
-        sendJson(res, status, { error: status >= 500 && !(spfError && error.spfPublic) ? 'Internal server error.' : safeErrorMessage });
+        sendJson(res, status, { error: safeErrorMessage });
       } else if (!res.writableEnded) {
         res.end();
       }
@@ -738,7 +364,6 @@ export function createAtlasServer(options = {}) {
       }
     });
   });
-  voiceProxy.attach(server);
 
   async function listen(port = config.port, host = config.host) {
     await new Promise((resolve, reject) => {
@@ -760,8 +385,6 @@ export function createAtlasServer(options = {}) {
 
   async function close() {
     spfSessions.close();
-    sessions.close();
-    voiceProxy.closeAll();
     sse.closeAll();
     await new Promise((resolve) => {
       if (!server.listening) {
@@ -779,9 +402,7 @@ export function createAtlasServer(options = {}) {
     db,
     observability,
     sse,
-    sessions,
     spfSessions,
-    voiceProxy,
     config,
     listen,
     close,
