@@ -1,27 +1,72 @@
-# Atlas — Singapore Police Force (SPF) intake demo
+# Atlas · Voice intake for Singapore police enquiries
 
-## SPF non-emergency intake on GPT-Live
+Atlas is a simulated Singapore Police Force (SPF) non-emergency intake desk. A caller speaks with Atlas while a separate operator dashboard shows the live transcript, captured details, next steps, and relevant locations.
 
-Run `npm ci`, set `OPENAI_API_KEY` in the ignored `.env.local` with access to `gpt-live-1.1`, and start the server with `npm run dev`. Open [Atlas](http://127.0.0.1:8787/) in Chrome. Use fictional details for all calls.
+> **Simulation only.** Use fictional details. Atlas does not contact police, file reports, or dispatch responders.
 
-- For automatic playback, choose one of the five calls in **Scenarios**. The call starts on the **Operator** dashboard and plays the AI-generated caller clips and Atlas’s live replies through the browser’s audio output. The caller clips use OpenAI’s `gpt-realtime-2.1-mini` with Marin. No microphone is needed. Use **Pause** and **Play** to hold and resume the run. Select the scenario again for a fresh call. To see the scenario status in a second window, use **Copy caller link** and open the link there.
-- For a manual call, choose **Start demo session** on the setup screen, then open **Caller** or use **Copy caller link** for a second window. In Caller, click **Start call**, grant microphone access and wait for the spoken greeting. For a scripted manual rehearsal, open the [separate presenter cue page](http://127.0.0.1:8787/spf-presenter.html).
+[Desktop walkthrough](#desktop-walkthrough) · [Run locally](#run-locally) · [Demo scenarios](#demo-scenarios) · [How it works](#how-it-works)
 
-The **Operator** view displays speaker-separated excerpts during the call. After a completed intake, **Call transcript** can replay the recording and seek to recorded statements. The recording requires operator access. **Reset** on the scenario banner or a new selection in **Scenarios** discards the temporary recording.
+![Atlas desktop operator dashboard showing the MRT scenario, the Bugis alighting pin, call replay, and the corrected train line](docs/screenshots/desktop-operator.png)
 
-GPT-Live 1.1 speaks every Atlas line. The server uses caller evidence and the triage rules to supply the next question, an official referral, or a verified answer. GPT-Live phrases routine replies naturally. The browser checks and buffers the greeting, any manual scam draft readbacks, and emergency fallback before releasing their Live audio. If verification or the voice connection fails, the app reports the failure and shows any available guidance in the dashboard. The recording includes the caller, Atlas audio played to the caller, and the simulated operator after takeover.
+*Operator view after the MRT call. The map shows Bugis as the caller’s alighting station, and the captured details preserve the original train line alongside the correction.*
 
-New intake paths use the same speech flow. Keep evidence, urgency, mandatory steps, and official referrals in the server policy. Send a brief intake objective or the verified answer through the policy's speech queue. Add source-backed answers for recurring follow-ups in [the guidance catalogue](server/spf-voice-guidance.js). Atlas can explain a lookup gap or offer the demo operator.
+## Desktop walkthrough
 
-WebRTC carries audio between the caller and OpenAI. The server connects to GPT-Live for transcript events with session storage disabled. Atlas keeps call transcripts in memory. Its SQLite diagnostics record identifiers, statuses and timings. The session's operator token is required to read them at `/api/spf/sessions/<sessionId>/diagnostics`. Atlas resolves confirmed map locations from local Singapore data when it can. Specific addresses or MRT stations that require an external lookup may be sent to OpenStreetMap Nominatim. SPF lookup results are kept in the current session projection.
+### Live voice and corrections
 
-Use the [SPF rehearsal guide](docs/spf-rehearsal.md) to check automatic playback, rehearse a manual call and record live outcomes. Run `node --test tests/spf-*.test.js` for scripted provider and application checks.
+Atlas replies in GPT-Live 1.1. Callers can interrupt an answer, correct a detail, or ask a follow-up. In the MRT scenario, correcting the train line from North South to Downtown changes the referral from SMRT to SBS Transit. The operator can open the original and corrected excerpts from **Captured details**.
 
-The dashboard shows a Singapore basemap for orientation. In **Lost item on the MRT**, Bugis appears as the caller’s alighting station and the pin links to their transcript. In **Neighbour complaint turns urgent**, watch the incident marker move from an approximate area to a building pin. Select the captured address to highlight what the caller said, then listen for the simulated operator to read the plotted address back after handoff. Set `CARTO_BASEMAP_KEY` in `.env.local` and restart Atlas to use labeled Voyager. Use a [CARTO Basemaps key](https://carto.com/basemaps/apikey) restricted to the dashboard's host because the operator's browser sends it directly to CARTO. Linked Git worktrees also use the primary checkout’s key when they have no local or process setting. Atlas shows OneMap GreyLite when the key is absent.
+For a microphone call, switch to **Caller** or open a separate window with **Copy caller link**. The operator dashboard follows the same call.
+
+![Atlas Caller view on desktop with the simulation disclosure and Start call button](docs/screenshots/desktop-caller.png)
+
+### Evidence, next steps, and replay
+
+**Captured details** links key facts to the words that support them. **Next steps** shows guidance, whether it was played, and numbered links to official references. In the scam scenario, Atlas confirms the transfer, gives bank-first guidance, and answers the caller’s question about the records they should keep.
+
+After a call, the operator can play the recording, seek with the waveform, and jump to audio from timestamped transcript entries when matching audio is available.
+
+![Atlas desktop scam review showing PayNow evidence, source-linked next steps, and the call replay waveform](docs/screenshots/desktop-scam-guidance.png)
+
+### Map updates and urgent handoff
+
+When a routine complaint becomes urgent, the operator can take over on the same call. In the neighbour scenario, the map narrows from an approximate Toa Payoh area to Block 183. Select the pin to highlight the caller’s address in the transcript. The simulated operator then reads back the address.
+
+![Atlas desktop urgent call showing the confirmed Block 183 map pin, linked caller evidence, and the handoff outcome](docs/screenshots/desktop-handoff.png)
+
+## Demo scenarios
+
+Open **Scenarios** to run a fictional call. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with the Marin voice. Atlas generates its replies live. The replays run without a microphone.
+
+![Atlas desktop scenario picker showing all five built-in calls](docs/screenshots/desktop-scenarios.png)
+
+| Scenario | What to watch for |
+| --- | --- |
+| **Lost item on the MRT** | The caller interrupts the initial referral. Atlas updates the transit referral and asks where the caller got off. Bugis appears as an alighting station. |
+| **Recent scam transfer** | Atlas confirms that money was sent, gives bank-first guidance, and answers what evidence to keep. |
+| **Neighbour complaint turns urgent** | The caller interrupts to disclose danger. The map narrows to a building and a simulated operator takes over. |
+| **Silent call** | Atlas checks whether the caller is still there, then records the call as unresolved if silence continues. |
+| **Unclear speech** | Atlas asks the caller to repeat and can request ordinary operator assistance if speech remains unclear. |
+
+## Run locally
+
+Use Node.js 22.13 or later and Chrome.
+
+1. Run `npm ci`.
+2. Copy `.env.example` to `.env.local` and set `OPENAI_API_KEY` using a project with access to `gpt-live-1.1`.
+3. Run `npm run dev` and open [Atlas](http://127.0.0.1:8787/).
+4. Choose a replay from **Scenarios**, or select **Start demo session**, switch to **Caller**, and grant microphone access after selecting **Start call**.
+
+Set `CARTO_BASEMAP_KEY` for labeled Voyager tiles. Atlas uses OneMap GreyLite by default. Restrict any [CARTO Basemaps key](https://carto.com/basemaps/apikey) to the dashboard host because the browser sends it directly to CARTO. For presenter cues and manual checks, see the [rehearsal guide](docs/spf-rehearsal.md).
+
+## How it works
+
+- **Voice.** WebRTC connects the caller to GPT-Live. The server supplies the next intake objective or verified guidance. GPT-Live phrases the reply and speaks it. The browser verifies critical readouts before playing them.
+- **Triage.** Server policy tracks caller evidence, corrections, missing details, and urgency. See the [triage guide](docs/spf-triage-guide.md) and [guidance catalogue](server/spf-voice-guidance.js) for the rules and sourced answers used by the app.
+- **Locations.** The dashboard resolves Singapore locations from local data when possible. Some address or MRT lookups use OpenStreetMap Nominatim.
+- **Session data.** The app keeps transcripts and recordings in memory. SQLite diagnostics record event identifiers, statuses, and timings. OpenAI session storage is disabled for GPT-Live. Only the operator can access the call recording and diagnostics. Starting another scenario or resetting discards the current recording.
 
 ## Verification
-
-Use Node.js 22.13 or later.
 
 ```bash
 npm run check
