@@ -377,3 +377,43 @@ test('a comma before a payment cannot turn the end of an OTP into thousands', as
     }
   }
 });
+
+test('a suffix payment never takes the last digit group of a credential', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const [label, code, ending, payment] of [
+    ['验证码是', '987 654', ',', '4800元'],
+    ['验证码是', '987 654', '，', '4800新元'],
+    ['My OTP is ', '987 654', ',', '4800元'],
+    ['PIN is ', '98 76', ',', '800 dollars'],
+    ['My OTP is ', '987,654', ',', '800 dollars'],
+    ['My OTP is ', '987…654', ',', '800 dollars'],
+    ['ரகசிய எண் ', '987 654', ',', '4800வெள்ளி'],
+    ['kod rahsia ialah ', '9876 5432', ',', '800 dolar'],
+    ['verification code ', '98 76 54 32', ',', '800USD'],
+    ['PIN is ', '98 76', ',\u200b', '800 Singapore dollars'],
+  ]) {
+    for (const gap of [0, 1, 20]) {
+      const left = label + code + ending;
+      const transcript = gap ? [fragment(left), fragment(payment, gap)] : [fragment(left + payment)];
+      const key = code.replace(/\D/g, '');
+      const start = f.requests.length;
+      const view = f.service.project({
+        transcript, details: [{ value: key }, { summary: left + payment }],
+      }, left + payment + gap);
+      await f.settle();
+      assert.equal(view.transcript.map(item => item.text).join(''), label + '•'.repeat(code.length) + ending + payment, left);
+      assert.equal(view.details[0].value, '•'.repeat(key.length), left);
+      for (const request of f.requests.slice(start)) assert(!request.text.replace(payment, '').match(/\d/), request.text);
+    }
+  }
+});
+
+test('ambiguous numeric continuations stay masked even with an unknown attached unit', () => {
+  for (const tail of [' 800 dollars', ',4800வெள்ளிகள்', ' 4800XYZ']) {
+    const view = createOperatorTranslations().project({
+      transcript: [fragment('PIN is 98 76' + tail)], details: [{ value: '9876' }],
+    });
+    assert.doesNotMatch(view.transcript[0].text, /\d/);
+    assert.equal(view.details[0].value, '••••');
+  }
+});

@@ -23,20 +23,24 @@ const credential = new RegExp(String.raw`${numericCredential.source}|\b(?:passwo
 // Share the same label and separators between complete and partial captions.
 // Keep grouped digits together without masking unrelated numbers in the turn.
 const separator = String.raw`[\s.,:=：，;；–—-]*`;
-const numericSeparator = String.raw`[\s\p{P}\p{Cf}−]*`;
+const numericGap = String.raw`[\s\p{P}\p{Cf}−]`;
+const numericSeparator = numericGap + '*';
 const prefixFor = label => String.raw`(?:${label.source})(?:${separator}(?:is\b|was\b|code\b|number\b|ialah\b|是)){0,3}`;
 const credentialPrefix = prefixFor(credential);
 const digits = String.raw`\p{Nd}(?:${numericSeparator}\p{Nd})*`;
 const numberGroups = new RegExp(digits, 'gu');
 const numericValue = new RegExp(`^${numericSeparator}${digits}${numericSeparator}$`, 'u');
-const currencyUnit = /(?:sgd|usd|aud|(?:(?:singapore|us|american|australian)\s+)?dollars?)\b/i;
-const currencySuffix = new RegExp(String.raw`^\s*${currencyUnit.source}`, 'i');
+const currencyUnit = /(?:sgd|usd|aud|dolar|ringgit|(?:(?:singapore|us|american|australian)\s+)?dollars?)\b|新?元|块|வெள்ளி(?![\p{L}\p{M}])/iu;
+const currencySuffix = new RegExp(String.raw`^\s*(?:${currencyUnit.source})`, 'iu');
 // Only skip opening quotes for digit groups. A password may itself start
 // with punctuation, or have punctuation between its digits and letters.
 const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Script=Han}|${currencyUnit.source}))`;
-// Joined provider deltas can read "987 654,then". Take the full number
-// before the ordinary password rule can backtrack to just "987".
-const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparator})(${digits})(?=\p{Cf}*\p{P}[\p{P}\p{Cf}]*[\p{L}\p{S}])`;
+// Consume grouped numeric credentials greedily, even when the next
+// delta starts with an unfamiliar unit. A trailing lookahead on the entire
+// sequence can backtrack into the code. Keep single alphanumeric tokens
+// on the password path so that their letters are also hidden.
+const groupedStart = String.raw`(?=\p{Nd}+${numericGap}+\p{Nd})`;
+const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparator})(${groupedStart}${digits}|\p{Nd}+(?=\p{Cf}*\p{P}))`;
 const ordinaryValue = String.raw`(${credentialPrefix}(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
 const secretValue = new RegExp(`${joinedNumber}|${ordinaryValue}`, 'giu');
 const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
@@ -78,23 +82,34 @@ function sameUtterance(source, english) {
   return words(source) === words(english);
 }
 
-// In "987 654. 4,800 dollars", the last amount has its own unit.
-// Keep the punctuation before it intact, including across caption pauses.
-// In "987 654,800 dollars" prefer a complete six-digit code before
-// the comma over interpreting "654,800" as the payment.
-const codeBeforeComma = /^(?:\p{Nd}[^\p{Nd}]*){5}\p{Nd}(?=,)/u;
-const trailingAmount = /[^\p{Nd}]+(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$/u;
+// A comma can divide code groups, introduce a payment, or mark thousands.
+// Prefer an explicit caption or sentence break. Without one, keep only
+// the last possible amount so "987,654,800 dollars" cannot reveal 654.
+const amountBreak = /(?<=\p{Nd})[^\p{Nd}]+(?=(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$)/gu;
 
-function redact(text) {
+function paymentBoundary(value, start, breaks) {
+  let last = -1, preferred = -1;
+  for (const gap of value.matchAll(amountBreak)) {
+    if (!/[.,，。;；!?！？…]/u.test(gap[0])) continue;
+    last = gap.index;
+    if (/\s/u.test(gap[0]) || breaks?.has(start + last + gap[0].length)) preferred = last;
+  }
+  return preferred > 0 ? preferred : last;
+}
+
+function redact(text, breaks) {
   if (!credential.test(text)) return text;
   // Preserve UTF-16 offsets, including when a value spans caption deltas.
   return text.replace(beforeCredential, value =>
     /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
       ? value : '•'.repeat(value.length))
     .replace(secretValue, (match, numericPrefix, number, prefix, value, offset, input) => {
-      if (number) return numericPrefix + '•'.repeat(number.length);
+      if (number) {
+        prefix = numericPrefix;
+        value = number;
+      }
       if (numericValue.test(value) && currencySuffix.test(input.slice(offset + match.length))) {
-        const boundary = codeBeforeComma.exec(value)?.[0].length ?? value.search(trailingAmount);
+        const boundary = paymentBoundary(value, offset + prefix.length, breaks);
         if (boundary > 0) return prefix + '•'.repeat(boundary) + value.slice(boundary);
       }
       return /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
@@ -119,7 +134,7 @@ function englishFields(value, translate, display, field, source = '') {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, englishFields(item, translate, display, key, context)]));
   }
   if (typeof value !== 'string' || !fields.has(field)) return value;
-  let text = maskNumbers(redact(value), display.numbers);
+  let text = maskNumbers(display.captions.get(value) ?? redact(value), display.numbers);
   for (const secret of display.secrets) {
     if (secret.length >= 3 || text === secret) text = text.replaceAll(secret, '•'.repeat(secret.length));
   }
@@ -205,20 +220,27 @@ export function createOperatorTranslations(translate, publish) {
     const translations = [];
     const timed = new Set(replay?.intervals?.map(item => item.eventId));
     const fragments = transcript.map(fragment => ({ ...fragment }));
-    const display = { masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
+    const display = { captions: new Map(), masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
     const pendingCredential = new Map();
     for (const group of transcriptGroups(fragments, timed, dashboard.handoff).flat()) {
       const original = group.fragments.map(fragment => fragment.text).join('');
       // Visual breaks and other speakers do not end a credential disclosure.
       const prefix = /^\s*(?:S\$|SGD)\s*\d[\d,.]*(?:\s|$)/i.test(original) ? '' : pendingCredential.get(group.speaker) ?? '';
       const combined = prefix + original;
-      const masked = redact(combined);
+      const breaks = new Set();
+      let position = prefix.length;
+      for (const fragment of group.fragments) {
+        breaks.add(position);
+        position += fragment.text.length;
+      }
+      const masked = redact(combined, breaks);
       const text = masked.slice(prefix.length);
       const unfinished = unfinishedCredential.exec(combined);
       if (unfinished) {
         pendingCredential.set(group.speaker, unfinished[0].trimEnd() + ' ');
       } else pendingCredential.delete(group.speaker);
       if (original !== text) {
+        display.captions.set(original, text);
         // A dashboard field can reassemble a code across pauses or omit
         // the separators that appeared in the caption.
         for (const match of masked.matchAll(/•+/g)) {
