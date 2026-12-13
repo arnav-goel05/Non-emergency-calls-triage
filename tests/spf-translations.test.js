@@ -271,3 +271,40 @@ test('quoted credentials stay masked in unquoted fields and translation requests
     assert(f.requests.every(request => !request.text.includes('Example123')));
   }
 });
+
+test('numeric credentials use the same digit sequence across captions, fields and translation requests', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const [open, close] of [['"', '"'], ['“', '”'], ['「', '」'], ['', '']]) {
+    for (const separator of [' ', '… ', '。', '?! ', '\u202f', '\u200b', ' — ', '，', '” “']) {
+      for (const gap of [0, 1, 20]) {
+        const left = 'My OTP is ' + open + '987';
+        const right = separator + '654' + close + '.';
+        const source = {
+          transcript: gap ? [fragment(left), fragment(right, gap)] : [fragment(left + right)],
+          details: [{ value: '987654' }, { value: '98‐76 54' }, { summary: 'Saya shared 987654.' }, { value: 'S$9870' }],
+        };
+        const view = f.service.project(source, JSON.stringify([open, separator, gap]));
+        const start = f.requests.length;
+        await f.settle();
+        assert.deepEqual(view.transcript.map(item => item.text.length), source.transcript.map(item => item.text.length));
+        assert.doesNotMatch(view.transcript.map(item => item.text).join(''), /\d/);
+        assert.deepEqual(view.details.slice(0, 2), [{ value: '••••••' }, { value: '••••••••' }]);
+        assert.equal(view.details[3].value, 'S$9870');
+        for (const request of f.requests.slice(start)) assert.doesNotMatch(request.text.replace('S$9870', ''), /\d/);
+      }
+    }
+  }
+});
+
+test('adjacent amounts survive pauses and summaries with reformatted numeric credentials', () => {
+  const service = createOperatorTranslations();
+  for (const caption of ['验证码是「987… 654」。谢谢', 'My OTP is ９８７…６５４', '“987 654” is my OTP', 'My OTP is 987654']) {
+    const view = service.project({
+      transcript: [fragment(caption), fragment('S$4800 sent', 20)],
+      details: [{ value: 'S$4800, 987 654, 123456' }],
+    });
+    assert.doesNotMatch(view.transcript[0].text, /\p{Nd}/u);
+    assert.equal(view.transcript[1].text, 'S$4800 sent');
+    assert.equal(view.details[0].value, 'S$4800, •••••••, 123456');
+  }
+});

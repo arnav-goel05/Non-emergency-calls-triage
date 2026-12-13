@@ -22,15 +22,48 @@ const credential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|passcode|code|p
 // Share the same label and separators between complete and partial captions.
 // Keep grouped digits together without masking unrelated numbers in the turn.
 const separator = String.raw`[\s.,:=：，;；–—-]*`;
-const credentialPrefix = String.raw`(?:${credential.source})${separator}(?:(?:is\b|was\b|code\b|number\b|ialah\b|是)${separator}){0,3}`;
-const digits = String.raw`\d(?:[\s.,，–—-]*\d)*`;
-// Punctuation inside a password belongs to the token. Only treat it as
-// sentence punctuation at whitespace or the end of a caption.
-const ending = String.raw`\p{P}*`;
-const groupedDigits = String.raw`${digits}(?=${ending}(?:$|\s))`;
-const secretValue = new RegExp(String.raw`(${credentialPrefix})(${groupedDigits}|\S+)`, 'giu');
-const beforeCredential = new RegExp(String.raw`(?<!\S)(?:${groupedDigits}|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\d))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
-const unfinishedCredential = new RegExp(String.raw`(${credentialPrefix}(?:${digits})?)${ending}\s*$`, 'iu');
+const numericSeparator = String.raw`[\s\p{P}\p{Cf}−]*`;
+const credentialPrefix = String.raw`(?:${credential.source})(?:${separator}(?:is\b|was\b|code\b|number\b|ialah\b|是)){0,3}`;
+const digits = String.raw`\p{Nd}(?:${numericSeparator}\p{Nd})*`;
+const numberGroups = new RegExp(digits, 'gu');
+const numericValue = new RegExp(`^${numericSeparator}${digits}${numericSeparator}$`, 'u');
+// Only skip opening quotes for digit groups. A password may itself start
+// with punctuation, or have punctuation between its digits and letters.
+const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Script=Han}))`;
+const secretValue = new RegExp(String.raw`(${credentialPrefix}(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`, 'giu');
+const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
+const unfinishedCredential = new RegExp(String.raw`${credentialPrefix}${numericSeparator}(?:${digits}${numericSeparator})?$`, 'iu');
+
+function digitKey(text) {
+  return text.normalize('NFKC').replace(/[^\p{Nd}]/gu, '');
+}
+
+// A summary may list an amount and a code side by side. Match whole
+// digit runs, longest first, so a partial caption cannot mask part of a sum.
+function maskNumbers(text, numbers) {
+  if (!numbers.size) return text;
+  const keys = [...numbers];
+  return text.replace(numberGroups, group => {
+    if (numbers.has(digitKey(group))) return '•'.repeat(group.length);
+    const runs = [...group.matchAll(/\p{Nd}+/gu)];
+    let result = '', offset = 0;
+    for (let i = 0; i < runs.length; i++) {
+      const start = runs[i].index;
+      let key = '', last = -1;
+      for (let j = i; j < runs.length; j++) {
+        key += digitKey(runs[j][0]);
+        if (numbers.has(key)) last = j;
+        if (!keys.some(number => number.startsWith(key))) break;
+      }
+      if (last < 0) continue;
+      const end = runs[last].index + runs[last][0].length;
+      result += group.slice(offset, start) + '•'.repeat(end - start);
+      offset = end;
+      i = last;
+    }
+    return result + group.slice(offset);
+  });
+}
 
 function sameUtterance(source, english) {
   const words = text => text.toLowerCase().replace(/\b(?:lah|lor|leh|ah|meh|sia)\b/g, '').replace(/[^\p{L}\p{N}]/gu, '');
@@ -65,7 +98,7 @@ function englishFields(value, translate, display, field, source = '') {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, englishFields(item, translate, display, key, context)]));
   }
   if (typeof value !== 'string' || !fields.has(field)) return value;
-  let text = redact(value);
+  let text = maskNumbers(redact(value), display.numbers);
   for (const secret of display.secrets) {
     if (secret.length >= 3 || text === secret) text = text.replaceAll(secret, '•'.repeat(secret.length));
   }
@@ -112,8 +145,8 @@ export function createOperatorTranslations(translate, publish) {
         if (!['ta', 'ms', 'zh'].includes(result.language) || !english || english.length > 5000 ||
             /[\p{Script=Han}\p{Script=Tamil}]/u.test(english)) continue;
         if (text.includes('•')) {
-          const visible = new Set(text.match(/\d+/g));
-          if (!english.includes('•') || english.match(/\d+/g)?.some(number => !visible.has(number))) continue;
+          const visible = new Set(text.match(/\p{Nd}+/gu));
+          if (!english.includes('•') || english.match(/\p{Nd}+/gu)?.some(number => !visible.has(number))) continue;
         }
         job.result = { language: result.language, status: 'ready', english: redact(english) };
         break;
@@ -151,19 +184,18 @@ export function createOperatorTranslations(translate, publish) {
     const translations = [];
     const timed = new Set(replay?.intervals?.map(item => item.eventId));
     const fragments = transcript.map(fragment => ({ ...fragment }));
-    const display = { masked: new Map(), secrets: new Set(), english: new Map(), malay: [] };
+    const display = { masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
     const pendingCredential = new Map();
     for (const group of transcriptGroups(fragments, timed, dashboard.handoff).flat()) {
       const original = group.fragments.map(fragment => fragment.text).join('');
       // Visual breaks and other speakers do not end a credential disclosure.
-      const prefix = pendingCredential.get(group.speaker) ?? '';
+      const prefix = /^\s*(?:S\$|SGD)\s*\d[\d,.]*(?:\s|$)/i.test(original) ? '' : pendingCredential.get(group.speaker) ?? '';
       const combined = prefix + original;
       const masked = redact(combined);
       const text = masked.slice(prefix.length);
       const unfinished = unfinishedCredential.exec(combined);
       if (unfinished) {
-        const lead = unfinished[1].trimEnd();
-        pendingCredential.set(group.speaker, /\d$/.test(unfinished[0]) ? lead : lead + ' ');
+        pendingCredential.set(group.speaker, unfinished[0].trimEnd() + ' ');
       } else pendingCredential.delete(group.speaker);
       if (original !== text) {
         // A dashboard field can reassemble a code across pauses or omit
@@ -172,6 +204,11 @@ export function createOperatorTranslations(translate, publish) {
           const secret = combined.slice(match.index, match.index + match[0].length);
           if (secret === match[0]) continue;
           const split = prefix.length - match.index;
+          if (numericValue.test(secret)) {
+            display.numbers.add(digitKey(secret));
+            if (split > 0 && split < secret.length) display.numbers.add(digitKey(secret.slice(split)));
+            continue;
+          }
           if (split > 0 && split < secret.length) display.secrets.add(secret.slice(split).trim());
           // Fields can omit sentence punctuation and quotes around a value.
           display.secrets.add(secret);
@@ -179,7 +216,6 @@ export function createOperatorTranslations(translate, publish) {
           if (token) display.secrets.add(token);
           const quoted = /^["'“‘「『«](.+)["'”’」』»]$/u.exec(token);
           if (quoted) display.secrets.add(quoted[1]);
-          if (/^\d[\d\s.,，–—-]+$/.test(secret)) display.secrets.add(secret.replace(/\D/g, ''));
         }
         let offset = 0;
         for (const fragment of group.fragments) {
