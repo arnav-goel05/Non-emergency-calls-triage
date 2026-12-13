@@ -185,3 +185,34 @@ test('late translation can reveal a quote spanning several caller bubbles', () =
     { label: 'Language', value: 'Tamil · caller preference', anchors: ['e1'] },
   ]);
 });
+
+test('each clause needs its own evidence of a language switch after a translated turn', () => {
+  const transcript = [turn(1, 'Saya di dalam.')];
+  const translations = { e1: { status: 'ready', language: 'ms', english: 'I am inside.' } };
+  for (const text of ['Uh, I see.', 'Yes, I know.', 'I see, I know.', 'Well, I do understand.',
+    'I see. Toa Payoh Central.', 'Yes I know.', 'I got it.', 'Uh, yes, I understand you.']) {
+    assert.deepEqual(handoffContext({ handoff, translations, transcript: [...transcript, turn(2, text)] }), [
+      { label: 'Language', value: 'Malay · observed', anchors: ['e1'] },
+    ], text);
+  }
+  for (const text of ['The door is locked.', 'Both windows were open.', 'Yes, I know his name.', 'Uh, I see him.']) {
+    assert.deepEqual(handoffContext({ handoff, translations, transcript: [...transcript, turn(2, text)] }), [
+      { label: 'Language', value: 'English · switched from Malay', anchors: ['e2', 'e1'] },
+    ], text);
+  }
+});
+
+test('trailing attribution and corrections qualify the preceding directive before applying it', () => {
+  for (const text of ['I prefer Tamil, he said.', 'English please, my neighbour asked.',
+    'I don’t want Malay anymore, she told me.', 'I prefer Tamil, actually English please, he said.']) {
+    assert.deepEqual(handoffContext({ handoff, transcript: [turn(1, 'Malay please.'), turn(2, text)] }), [
+      { label: 'Language', value: 'Malay · caller preference', anchors: ['e1'] },
+    ], text);
+  }
+  for (const text of ['I prefer Tamil, actually English please.', 'Tamil, please, actually, English, please.',
+    'I prefer Tamil, no, I mean English please.']) {
+    assert.deepEqual(handoffContext({ handoff, transcript: [turn(1, text)] }), [
+      { label: 'Language', value: 'English · caller preference', anchors: ['e1'] },
+    ], text);
+  }
+});

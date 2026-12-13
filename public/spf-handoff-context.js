@@ -8,12 +8,7 @@ const requestLead = /^(?:i (?:prefer|would prefer|want|would like)|i['’]d (?:p
 const withdrawalLead = /^(?:i (?:do not|don['’]t|no longer) (?:want|prefer)|(?:please )?(?:do not|don['’]t)) /;
 const speechLead = /^(?:(?:can|could|would) (?:we|you|i) (?:please )?)?(?:speak|continue|switch|talk|reply)(?: (?:in|to))? /;
 
-function languageRequest(text) {
-  const sentence = text.trim().toLowerCase().replace(/[?.!]+$/, '').replace(/\s+/g, ' ')
-    .replace(/^actually,? /, '')
-    .replace(/^please, /, 'please ').replace(/, please\b/, ' please')
-    // Only the leading clause can be a directive. A later one may be reported speech.
-    .split(',', 1)[0].trim();
+function languageRequest(sentence) {
   const polite = sentence.replace(/^please /, '').replace(/ please$/, '');
   const withdraw = withdrawalLead.test(polite);
   const lead = withdraw ? withdrawalLead : requestLead;
@@ -50,23 +45,49 @@ function maskQuotes(text, closing) {
   return { outside, closing, quoted };
 }
 
+// Inspect the whole sentence for attribution before accepting any directive.
+// Follow adjacent corrections in order, stopping at unrelated speech so a
+// reporting clause cannot introduce a new request.
+const attribution = /\b(?:said|says?|asked|asks|told|tells|replied|replies|requested|wrote|shouted|whispered)\b/;
 function languageRequests(outside) {
-  return outside.split(/[.!?]+/).map(languageRequest).filter(Boolean);
+  const requests = [];
+  for (const raw of outside.split(/[.!?]+/)) {
+    const sentence = raw.trim().toLowerCase().replace(/\s+/g, ' ')
+      .replace(/\b(actually|i mean), */g, '$1 ').replace(/^please, */, 'please ').replace(/, *please\b/g, ' please');
+    const clauses = sentence.split(/ *, */);
+    if (clauses.slice(1).some(clause => attribution.test(clause))) continue;
+    for (const clause of clauses) {
+      if (clause === 'no') continue;
+      const request = languageRequest(clause.replace(/^(?:actually|i mean) /, '').trim());
+      if (!request) break;
+      requests.push(request);
+    }
+  }
+  return requests;
 }
 
-// Missing translation metadata alone does not mean English. Require
-// sentence cues to avoid switching on a name, a number or a brief reply.
-const sentenceCue = /\b(?:i|my|we|he|she|they|it|there|someone|this|what|where|who|when|how|why|need|help|lost|threatened)\b/i;
-const acknowledgement = /^(?:yes|no|okay|ok|thanks|thank|please|sure|correct|right|lah|oh|ah|um|yeah|see|understand|got|fine)$/i;
-const functionWord = /^(?:i|we|you|he|she|they|that|it|is|am|are|was|were|do|does|did|can|could|will|would|should|have|has|had|not|cannot|s|m|t|d|ll|ve|re)$/i;
+// A filler or name in another clause cannot turn a bare acknowledgment
+// into a sentence. Accept noun subjects with a finite verb too.
+const sentenceCue = /\b(?:i|my|we|he|she|they|it|there|someone|this|what|where|who|when|how|why|need|help|lost|threatened)\b/;
+const finiteVerb = /\b(?:is|are|was|were|has|have|had|can|could|will|would|should|did|does)\b/;
+const filler = /^(?:yes|no|okay|ok|thanks|thank|please|sure|correct|right|lah|oh|ah|uh+|um+|well|yeah|fine)$/;
+const functionWord = /^(?:i|we|you|he|she|they|that|it|is|am|are|was|were|do|does|did|can|could|will|would|should|have|has|had|not|cannot|s|m|t|d|ll|ve|re)$/;
+const assent = /^(?:see|know|understand|got|agree|hear|acknowledge)$/;
+const modifier = /^(?:already|really|fully|completely|totally|now|clearly)$/;
+
+function meaningfulClause(clause) {
+  const words = clause.toLowerCase().replace(/\b(?:can|won|shan)['’]t\b/g, 'not')
+    .replace(/n['’]t\b/g, ' not').match(/\p{L}+/gu)?.filter(word => !filler.test(word)) ?? [];
+  const sentence = words.join(' ');
+  if (words.length < 3) return /\b(?:help|lost|stop)\b/.test(sentence);
+  if (!sentenceCue.test(sentence) && !finiteVerb.test(sentence)) return false;
+  const content = words.filter(word => !functionWord.test(word) && !modifier.test(word));
+  return content.some(word => !assent.test(word));
+}
 
 function observedLanguage(meaning, translation) {
   if (translation && translation.status !== 'ready') return;
-  if (!meaning || !sentenceCue.test(meaning)) return;
-  const words = meaning.replace(/\b(?:can|won|shan)['’]t\b/gi, 'not')
-    .replace(/n['’]t\b/gi, ' not').match(/\p{L}+/gu) ?? [];
-  if (words.every(word => acknowledgement.test(word) || functionWord.test(word))) return;
-  if (words.length < 3 && !/\b(?:help|lost|stop)\b/i.test(meaning)) return;
+  if (!meaning?.split(/[.!?,;]+/).some(meaningfulClause)) return;
   return translation ? languages.get(translation.language) : 'English';
 }
 
