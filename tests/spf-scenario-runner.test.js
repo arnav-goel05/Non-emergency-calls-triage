@@ -50,10 +50,18 @@ test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh 
   const outcome = { route: 'sbs-transit' };
   const old = { eventId: 'old', speaker: 'caller', text: 'I’ll do that.' };
   runner.observeSnapshot({ state: 'active', outcome, transcript: [old] });
-  await output('lost-property:4:sbs-transit');
+  for (const suffix of ['', ':resume-1', ':en', ':zh:resume-invalid', ':zh:resume-1:zh']) {
+    await output('lost-property:4:sbs-transit' + suffix);
+    assert.equal(names().at(-1), 'downtown-line.mp3', suffix);
+  }
+  await output('lost-property:4:sbs-transit:zh');
   assert.equal(names().at(-1), 'form-question.mp3');
   await output('lost-form-station:1');
+  assert.equal(names().at(-1), 'form-question.mp3');
+  await output('lost-form-station:1:zh');
   assert.equal(names().at(-1), 'bugis.mp3');
+  const guidance = mrtScenario.steps.find(step => step.expect.includes('Bugis'));
+  assert.ok(!guidance.until({ snapshot: { outcome }, output: [{ id: 'lost-form-answer:2:zh', state: 'ended' }] }));
   await output('lost-form-answer:2');
   assert.equal(names().at(-1), 'bugis.mp3');
   const mapped = { state: 'active', outcome, details: [{ rows: [{
@@ -61,13 +69,27 @@ test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh 
   }] }], transcript: [old] };
   runner.observeSnapshot(mapped);
   await settle();
+  assert.equal(names().at(-1), 'bugis.mp3');
+  await output('lost-form-answer:2:zh');
   assert.equal(names().at(-1), 'thanks.mp3');
   runner.observeSnapshot({ ...mapped, transcript: [old, { ...old, eventId: 'new' }] });
   await settle();
   assert.equal(names().at(-1), 'thanks.mp3');
+  await output('lost-close:3:zh');
+  assert.equal(names().at(-1), 'thanks.mp3');
   await output('lost-close:3');
   assert.equal(names().at(-1), 'hangup');
   assert.equal(statuses.at(-1).status, 'completed');
+});
+
+test('the MRT referral accepts both Mandarin resume formats only once playback ends', () => {
+  const step = mrtScenario.steps.find(step => step.expect.includes('Downtown Line'));
+  const snapshot = { outcome: { route: 'sbs-transit' } };
+  for (const suffix of ['resume-1:zh', 'zh:resume-1']) {
+    const id = 'lost-property:4:sbs-transit:' + suffix;
+    assert.equal(step.until({ snapshot, output: [{ id, state: 'playing' }] }), false);
+    assert.equal(step.until({ snapshot, output: [{ id, state: 'ended' }] }), true);
+  }
 });
 
 test('a paused checkpoint retains actual completion and emits a single next line on Play', async t => {

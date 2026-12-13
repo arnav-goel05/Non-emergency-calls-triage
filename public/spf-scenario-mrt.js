@@ -7,7 +7,7 @@ const finished = (output, route) => output.some(item => item.state === 'ended' &
 const theft = /^lost-property:\d+:clarify-theft(?::|$)/;
 const line = /^lost-property:\d+:clarify-operator(?::|$)/;
 const smrt = /^lost-property:\d+:smrt(?::|$)/;
-const sbs = /^lost-property:\d+:sbs-transit(?::|$)/;
+const sbs = /^lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)$/;
 
 export const mrtScenario = {
   preload: [clips + 'downtown-line.mp3'],
@@ -37,21 +37,21 @@ export const mrtScenario = {
       run: speak('form-question'),
     },
     {
-      expect: 'Atlas to finish asking where the caller got off',
-      until: ({ output }) => finished(output, /^lost-form-station:/),
+      expect: 'Atlas to finish asking in Mandarin where the caller got off',
+      until: ({ output }) => finished(output, /^lost-form-station:\d+:zh$/),
       run: speak('bugis'),
     },
     {
-      expect: 'the Bugis map pin and Atlas to finish the form guidance',
+      expect: 'the Bugis map pin and Atlas to finish the form guidance in Mandarin',
       timeoutMs: 48_000,
-      until: ({ snapshot, output }) => finished(output, /^lost-form-answer:/) &&
+      until: ({ snapshot, output }) => finished(output, /^lost-form-answer:\d+:zh$/) &&
         snapshot?.details?.some(detail => detail.rows?.some(row =>
           row.label === 'Alighting station' && row.location?.precision === 'point' && /bugis/i.test(row.location.label))),
       run: speak('thanks', { captureReply: true }),
     },
     {
       expect: 'Atlas to finish replying in English',
-      until: ({ output, snapshot, closingCallerCaptionIds }) => finished(output, /^lost-close:/) ||
+      until: ({ output, snapshot, closingCallerCaptionIds }) => finished(output, /^lost-close:\d+$/) ||
         Boolean(closingCallerCaptionIds && snapshot?.transcript?.some(item =>
           item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)) &&
           output.some(spokenFarewell)),
