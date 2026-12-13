@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import test from 'node:test';
+import { createLivePlaybackTracker } from '../public/spf-voice.js';
 import { createAtlasServer } from '../server/index.js';
 import { createSpfReplay, maxReplayBytes } from '../server/spf-replay.js';
 import { createSpfSpeechAudio } from '../server/spf-speech-audio.js';
@@ -70,7 +71,7 @@ async function snapshots(url, token) {
 const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
 async function scenario(t, {
-  providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation, scenarioId,
+  liveSpeech = false, providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation, scenarioId,
 } = {}) {
   const clock = fixtureClock();
   const commands = [];
@@ -79,6 +80,7 @@ async function scenario(t, {
   const app = createAtlasServer({
     dbPath: ':memory:',
     spfNow: clock.now,
+    spfLiveSpeech: liveSpeech,
     mapFetcher,
     spfSpeechAudio: speechAudio,
     spfPolicySettings: {
@@ -3151,3 +3153,68 @@ test('the scam replay confirms the transfer, delivers bank guidance and never of
   assert.equal(next.nextSteps.length, 1);
   assert.equal(next.outcome.status, 'guidance-given');
 });
+
+for (const interrupted of [false, true]) {
+  test(`live scam with ${interrupted ? 'interrupted' : 'uninterrupted'} listening cue preserves bank-first advice and evidence`, async t => {
+    const call = await scenario(t, { scenarioId: 'recent-scam-transfer', liveSpeech: true });
+    const send = async body => {
+      const result = await call.caller('/media', { attempt: call.attempt, ...body });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+    };
+    const turns = [];
+    const current = {
+      nativeText: '', speechIds: new Set(), context: { get currentTime() { return call.clock.now() / 1000; } },
+      replay: { providerTurn: (...args) => turns.push(args) },
+    };
+    let posted = Promise.resolve();
+    const tracker = createLivePlaybackTracker(current, (_, event) => {
+      posted = posted.then(() => send({ kind: 'playback', ...event }));
+    }, () => {});
+    const requestSpeech = async pattern => {
+      const item = await call.speech();
+      assert.match(item.id, pattern);
+      current.livePrompt = { ...item, requested: true, captionIds: [] };
+      await send({ kind: 'live-speech', id: item.id });
+      return item.id;
+    };
+    const hear = async (words, interrupt = false) => {
+      tracker.sample(true, call.clock.now());
+      const caption = call.fragment(words, 'output');
+      tracker.caption(caption);
+      call.clock.tick(200);
+      if (interrupt) tracker.interrupt('local_interruption');
+      tracker.sample(false, call.clock.now() + 2000);
+      await posted;
+      call.clock.tick(2000);
+      return caption.event_id;
+    };
+    call.say('I think I was scammed on WhatsApp.');
+    const question = await requestSpeech(/^scam-check-transfer$/);
+    await hear('Mm-hmm. I hear you.', interrupted);
+    assert.deepEqual(turns, []);
+    assert.equal((await call.state()).nextSteps.length, 0);
+    if (interrupted) {
+      call.say('Wait, let me check.');
+      await requestSpeech(/^scam-check-transfer:fallback$/);
+    } else {
+      assert.equal((await call.speech()).id, question);
+    }
+    const heard = await hear('Did you send any money?');
+    assert.deepEqual(turns.map(turn => turn.slice(0, 2)), [[heard, heard]]);
+    call.say('Yes, I sent it by PayNow about ten minutes ago.');
+    const bank = await requestSpeech(/^scam-bank-first$/);
+    await hear('I understand about your bank.');
+    assert.equal((await call.state()).nextSteps[0].playbackStatus, 'pending');
+    assert.equal((await call.speech()).id, bank);
+    const action = await hear('Call your bank immediately on its official fraud hotline.');
+    const snapshot = await call.state();
+    assert.equal(snapshot.nextSteps[0].playbackStatus, 'played');
+    assert.deepEqual(snapshot.nextSteps[0].spokenEvidence, [{ eventId: action }]);
+    assert.equal(snapshot.outcome.status, 'guidance-given');
+    call.say('Should I keep the WhatsApp chat and the transfer screenshot?');
+    await requestSpeech(/^scam-evidence-answer:/);
+    await hear('Keep the chat and your transfer screenshot.');
+    assert.equal(await call.speech(), undefined);
+    assert.equal(turns.length, 3);
+  });
+}

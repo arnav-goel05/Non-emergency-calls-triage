@@ -14,7 +14,7 @@ const guidance = [
   },
   {
     domain: 'scam',
-    matches: /\b(?:what (?:evidence|details|records|screenshots)|(?:evidence|records|screenshots) (?:should|do|can) i|(?:chat|screenshot|transfer record).*\bshould i keep (?:both|it|them)|what should i (?:include|prepare|keep))\b/i,
+    matches: /\b(?:what (?:evidence|details|records|screenshots)|(?:evidence|records|screenshots) (?:should|do|can) i|should i (?:keep|save) (?:(?:the|my|a) )?(?:(?:whatsapp|transfer|transaction|payment) )?(?:chats?|screenshots?|messages?|records?)|(?:chat|screenshot|transfer record).*\bshould i keep (?:both|it|them)|what should i (?:include|prepare|keep))\b/i,
     answer: () => ({
       source: 'https://www.scamshield.gov.sg/important-information-for-police-report/',
       text: 'Keep the messages and any screenshots. If the transaction is still visible in your banking app, keep that record too so you have it when you speak to your bank.',

@@ -10,9 +10,13 @@ export function verifiedDisclosure(text) {
   return normalise(text) === normalise(ATLAS_DISCLOSURE);
 }
 
-// Common backchannels can arrive before the delegated answer.
+// Evaluate the requested content independently of any leading listening cue.
+function withoutListeningCue(text) {
+  return text.trim().replace(/[’‘]/g, "'").replace(/^(?:(?:m+[ -]?hm+|mm+|uh[ -]?huh|okay|alright|got it|understood|i (?:hear you|understand)|i'm (?:here )?with you|take your time|that sounds (?:hard|difficult|stressful)|i'm sorry(?: to hear that)?)\b[\s,.!…—-]*)+/i, '');
+}
+
 export function substantiveLiveSpeech(text) {
-  return text.trim().split(/\s+/).filter(Boolean).length >= 4;
+  return withoutListeningCue(text).split(/\s+/).filter(Boolean).length >= 4;
 }
 
 export function needsVerifiedLiveSpeech(id) {
@@ -38,7 +42,7 @@ const promptChecks = [
   [/^lost-form-station/, /\b(?:get off|got off|alight|station|exit)\b/i],
   [/^lost-form-answer/, /\b(?:form|description|describe|bugis)\b/i],
   [/^scam-evidence-answer/, /\b(?:keep|save|preserve)\b/i],
-  [/^scam-bank-first/, /\b(?:bank|fraud hotline)\b/i],
+  [/^scam-bank-first/, /\b(?:call|contact|phone|ring|reach(?: out to)?|get in touch with)\b.*\b(?:bank|fraud hotline)\b/is],
   [/^scam-offer-report/, /\b(?:draft|report)\b/i],
   [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that) (?:again|once more)|didn't catch|couldn't (?:hear|understand))\b/i],
   [/^recovery-silence/, /\b(?:still (?:there|on the line|with me|need help)|tell me|can you hear)\b/i],
@@ -48,7 +52,9 @@ const promptChecks = [
 
 export function matchesLivePrompt({ id }, text) {
   const check = promptChecks.find(([pattern]) => pattern.test(id));
-  return check ? text.trim().split(/\s+/).length >= 3 && check[1].test(text.replace(/[’‘]/g, "'")) : substantiveLiveSpeech(text);
+  if (!check) return substantiveLiveSpeech(text);
+  const content = withoutListeningCue(text);
+  return content.split(/\s+/).length >= 3 && check[1].test(content);
 }
 
 const spokenNumbers = {

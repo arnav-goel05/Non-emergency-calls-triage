@@ -758,9 +758,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       const exact = needsVerifiedLiveSpeech(id);
       const type = exact ? 'session.instructions.append' : 'session.commentary.append';
       const text = disclosure ? ATLAS_DISCLOSURE : item.text;
+      const ordinaryQuestion = text.endsWith('?') && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
       const content = exact
         ? 'Read each word exactly, including any amounts and currency. Begin immediately, with no introduction, and then stop: <say>' + text + '</say>'
-        : 'Speak now using only this approved information. Start directly without a preamble. ' + text +
+        : 'Speak now using only this approved information. ' +
+          (ordinaryQuestion ? 'A brief listening cue is optional within this question. ' : 'Start directly without a preamble. ') + text +
           (id === 'handoff-notice' && text.endsWith('?') ? ' Announce the handoff, ask this location question, then listen.' : text.endsWith('?') ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
       const eventId = 'speak_' + makeToken(8);
       if (!live?.send({ type, event_id: eventId, delegation_id: null, content })) {

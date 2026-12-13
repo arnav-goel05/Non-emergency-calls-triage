@@ -311,7 +311,6 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
   assert.ok(!(await transcript()).includes('Sure, checking.'));
   assert.equal((await speak('policy-question')).status, 200);
   assert.equal(relay.commands.at(-1).type, 'session.commentary.append');
-  assert.match(relay.commands.at(-1).content, /Start directly without a preamble/);
   assert.match(relay.commands.at(-1).content, /Which train line were you on/);
   relay.emit({ type: 'session.output_transcript.delta', event_id: 'heard', delta: 'Which train line?' });
   await play('provider-2', 'started');
@@ -337,4 +336,16 @@ test('critical speech accepts an acknowledgment before a complete readout, and r
   assert.equal(verifiesLiveSpeech('scam-report-review-2', correctedDraft, "Thanks. I'll update that. " + correctedDraft), true);
   assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, draft.replace('four hundred and eighty', '48.0')), false);
   assert.equal(verifiesLiveSpeech('handoff-emergency-fallback', 'Call nine nine nine or text seven zero nine nine nine.', 'Call 999 or text 70999.'), true);
+});
+
+test('listening cues cannot establish substantive speech, a transfer question or a critical readout', async () => {
+  const { matchesLivePrompt, verifiesLiveSpeech, ATLAS_DISCLOSURE } = await import('../public/spf-live-lines.js');
+  for (const cue of ['Mm-hmm.', 'I hear you.', 'I’m here with you.', 'I’m sorry to hear that.']) {
+    for (const id of ['caller-answer:1', 'scam-check-transfer', 'scam-bank-first', 'recovery-silence-check']) {
+      assert.equal(matchesLivePrompt({ id }, cue), false);
+    }
+    assert.equal(matchesLivePrompt({ id: 'scam-check-transfer' }, cue + ' Transfer…'), false);
+    assert.equal(matchesLivePrompt({ id: 'scam-check-transfer' }, cue + ' Did you send any money?'), true);
+    assert.equal(verifiesLiveSpeech('demo-disclosure', ATLAS_DISCLOSURE, cue + ' ' + ATLAS_DISCLOSURE), false);
+  }
 });

@@ -54,6 +54,66 @@ export function createSpfPlaybackTracker(emit) {
   };
 }
 
+// Associate caption fragments with measured playout. A cue can have its own
+// provider segment without settling the authorized application question.
+export function createLivePlaybackTracker(current, playback, scenarioOutput) {
+  const tracker = createSpfPlaybackTracker((event) => {
+    const prompt = current.livePrompt;
+    if (prompt?.requested && event.state === 'started') {
+      prompt.segment = event.id;
+      prompt.firstAudible = prompt.lastAudible = current.context.currentTime * 1000;
+    }
+    if (prompt?.segment === event.id && event.state !== 'started') {
+      const matched = matchesLivePrompt(prompt, current.nativeText);
+      if (event.state !== 'completed' || matched) {
+        current.livePrompt = undefined;
+        current.speechIds.add(prompt.id);
+        const state = event.state === 'completed' ? 'completed' : event.state;
+        if (state === 'completed' && prompt.firstCaption && prompt.lastCaption) {
+          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs);
+        }
+        if (prompt.started || state === 'completed') {
+          if (!prompt.started) void playback(current, {
+            id: prompt.id, state: 'started', captionIds: prompt.captionIds,
+          }, current.nativeText);
+          void playback(current, { id: prompt.id, state, reason: event.reason,
+            browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
+        } else {
+          void playback(current, { id: prompt.id, state, reason: event.reason }, current.nativeText);
+        }
+      } else {
+        prompt.segment = undefined;
+        prompt.firstCaption = prompt.lastCaption = undefined;
+        prompt.captionIds = [];
+      }
+    }
+    void playback(current, event);
+    if (event.state !== 'started') current.nativeText = '';
+  });
+
+  function caption(event) {
+    if (tracker.playing() || !current.local?.startedAt && !current.scenarioClip) {
+      current.nativeText += event.delta;
+      const id = tracker.currentId();
+      if (id) scenarioOutput(current, { id, state: 'started' });
+      const prompt = current.livePrompt;
+      if (prompt?.requested && !prompt.captureController && event.delta.trim()) {
+        prompt.firstCaption ??= event.event_id;
+        prompt.lastCaption = event.event_id;
+        if (prompt.captionIds.length < 256) prompt.captionIds.push(event.event_id);
+      }
+      if (id && prompt?.segment === id && prompt.started) {
+        scenarioOutput(current, { id: prompt.id, state: 'started' }, current.nativeText);
+      }
+      if (id && prompt?.segment === id && !prompt.started && matchesLivePrompt(prompt, current.nativeText)) {
+        prompt.started = true;
+        void playback(current, { id: prompt.id, state: 'started', captionIds: prompt.captionIds }, current.nativeText);
+      }
+    }
+  }
+  return { ...tracker, caption };
+}
+
 function token() {
   return [...crypto.getRandomValues(new Uint8Array(16))]
     .map((value) => value.toString(16).padStart(2, '0')).join('');
@@ -747,39 +807,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       scenarioClips: new Map(),
       lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
-    current.tracker = createSpfPlaybackTracker((event) => {
-      const prompt = current.livePrompt;
-      if (prompt?.requested && event.state === 'started') {
-        prompt.segment = event.id;
-        prompt.firstAudible = prompt.lastAudible = current.context.currentTime * 1000;
-      }
-      if (prompt?.segment === event.id && event.state !== 'started') {
-        const matched = matchesLivePrompt(prompt, current.nativeText);
-        if (event.state !== 'completed' || matched) {
-          current.livePrompt = undefined;
-          current.speechIds.add(prompt.id);
-          const state = event.state === 'completed' ? 'completed' : event.state;
-          if (state === 'completed' && prompt.firstCaption && prompt.lastCaption) {
-            current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs);
-          }
-          if (prompt.started || state === 'completed') {
-            if (!prompt.started) void playback(current, {
-              id: prompt.id, state: 'started', captionIds: prompt.captionIds,
-            }, current.nativeText);
-            void playback(current, { id: prompt.id, state, reason: event.reason,
-              browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
-          } else {
-            void playback(current, { id: prompt.id, state, reason: event.reason }, current.nativeText);
-          }
-        } else {
-          prompt.segment = undefined;
-          prompt.firstCaption = prompt.lastCaption = undefined;
-          prompt.captionIds = [];
-        }
-      }
-      void playback(current, event);
-      if (event.state !== 'started') current.nativeText = '';
-    });
+    current.tracker = createLivePlaybackTracker(current, playback, scenarioOutput);
     run = current;
     onError('');
     onStatus(synthetic ? 'Preparing scenario audio…' : 'Requesting microphone…');
@@ -853,24 +881,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           if ((synthetic || current.liveSpeech) && typeof event.delta === 'string' && !current.seenNativeCaptions.has(event.event_id)) {
             current.seenNativeCaptions.add(event.event_id);
             if (current.checkedCaption !== undefined) current.checkedCaption += event.delta;
-            if (current.tracker.playing() || !current.local?.startedAt && !current.scenarioClip) {
-              current.nativeText += event.delta;
-              const id = current.tracker.currentId();
-              if (id) scenarioOutput(current, { id, state: 'started' });
-              const prompt = current.livePrompt;
-              if (prompt?.requested && !prompt.captureController && event.delta.trim()) {
-                prompt.firstCaption ??= event.event_id;
-                prompt.lastCaption = event.event_id;
-                if (prompt.captionIds.length < 256) prompt.captionIds.push(event.event_id);
-              }
-              if (id && prompt?.segment === id && prompt.started) {
-                scenarioOutput(current, { id: prompt.id, state: 'started' }, current.nativeText);
-              }
-              if (id && prompt?.segment === id && !prompt.started && matchesLivePrompt(prompt, current.nativeText)) {
-                prompt.started = true;
-                void playback(current, { id: prompt.id, state: 'started', captionIds: prompt.captionIds }, current.nativeText);
-              }
-            }
+            current.tracker.caption(event);
           }
         }
         if (current.checkedCaption === undefined &&
