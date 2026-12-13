@@ -69,7 +69,16 @@ const scamAdvice = {
   'scam-evidence-answer': /^(?:keep|save|preserve|hold on to)\b.*\b(?:chats?|messages?|records?|screenshots?|evidence|receipts?|conversations?|proof|details|them|both|it)\b/i,
 };
 
+// Require a question about sending money. A listening cue, the word
+// "money", or an unfinished verb cannot settle the requested question.
+function tamilTransferQuestion(clause) {
+  const subject = /^(?:நீங்க(?:ள்)?\s+)?(?:யாரு?க்காவது\s+)?(?:ஏதாவது\s+|ஏதும்\s+)?(?:பணம்|பணத்தை|காசு|தொகை)\s+/u;
+  const ending = /^(?:அனுப்பி(?:னீங்களா|னீர்களா|யிருக்கிறீர்களா|யிருக்கீங்களா|ட்டீங்களா|விட்டீர்களா|விட்டீங்களா)|செலுத்தினீர்களா|மாற்றினீர்களா|பரிமாற்றம் செய்தீர்களா)$/u;
+  return subject.test(clause) && ending.test(clause.replace(subject, '').trim());
+}
+
 function matchesScamClause(route, clause) {
+  if (route === 'scam-check-transfer' && tamilTransferQuestion(clause)) return true;
   const question = scamQuestions[route];
   if (question) {
     const request = route.startsWith('scam-report-')

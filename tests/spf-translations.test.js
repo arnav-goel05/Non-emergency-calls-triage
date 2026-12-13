@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate as flush } from 'node:timers/promises';
+import { createOperatorTranslations } from '../server/spf-translations.js';
+import { matchesLivePrompt } from '../public/spf-live-lines.js';
+
+function fixture(t, translate) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [];
+  let snapshots = 0;
+  const service = createOperatorTranslations((text, signal) => {
+    const deferred = Promise.withResolvers();
+    requests.push({ ...deferred, text, signal });
+    return translate ? translate(text) : deferred.promise;
+  }, () => snapshots++);
+  t.after(service.reset);
+  return {
+    requests, service, count: () => snapshots,
+    async settle() { t.mock.timers.tick(1000); await flush(); },
+  };
+}
+
+function fragment(text, sequence = 0, speaker = 'caller') {
+  return { text, speaker, sequence, offsetMs: sequence * 100, eventId: 'f' + sequence, streamId: speaker + ':provider' };
+}
+
+test('translated turns follow source order, regrouping, attempt, role and reset even when obsolete jobs resolve', async t => {
+  const f = fixture(t);
+  const source = { transcript: [fragment('எனக்கு')] };
+  const view = (attempt = 'first') => f.service.project(source, attempt);
+  assert.equal(view().translations.f0.status, 'pending');
+  await f.settle();
+  source.transcript.push(fragment(' பயம்.', 1));
+  view();
+  await f.settle();
+  const [old, first] = f.requests;
+  assert(old.signal.aborted);
+  assert.equal(first.text, 'எனக்கு பயம்.');
+  first.resolve({ language: 'ta', english: 'I’m afraid.' });
+  old.resolve({ language: 'ta', english: 'Wrong.' });
+  await flush();
+  assert.equal(view().translations.f0.english, 'I’m afraid.');
+  source.handoff = { requestedAfterSequence: 0 };
+  assert.deepEqual(Object.keys(view().translations), ['f0', 'f1']);
+  await f.settle();
+  source.transcript[0].speaker = 'operator';
+  view('second');
+  await f.settle();
+  assert(f.requests[2].signal.aborted);
+  assert(f.requests[3].signal.aborted);
+  f.service.reset();
+  for (const request of f.requests.slice(2)) {
+    assert(request.signal.aborted);
+    request.resolve({ language: 'ta', english: 'Wrong.' });
+  }
+  await flush();
+  assert.equal(f.count(), 1);
+});
+
+test('all speakers and every display field use English while retaining IDs, links, source offsets and originals', async t => {
+  const glossary = new Map([
+    ['南北线', 'North South Line'], ['滨海市区线', 'Downtown Line'], ['武吉士站', 'Bugis'],
+    ['下车', 'Alight'], ['请联系新捷运。', 'Contact SBS Transit.'], ['Saya ambil alih.', 'I’ll take over.'],
+  ]);
+  const f = fixture(t, text => ({ language: text.startsWith('Saya') ? 'ms' : 'zh', english: glossary.get(text) }));
+  const url = 'https://example.org/path';
+  const source = {
+    transcript: [fragment('滨海市区线'), fragment('请联系新捷运。', 1, 'assistant'), fragment('Saya ambil alih.', 2, 'operator')],
+    details: [{ label: 'Journey', rows: [{
+      label: 'Line', value: '滨海市区线', evidence: [{ eventId: 'f0', start: 0, end: 5, text: '滨海市区线' }],
+      superseded: [{ value: '南北线' }], location: { id: 'station', label: '武吉士站' }, notes: ['下车'],
+    }] }],
+    nextSteps: [{ instruction: '请联系新捷运。', officialSource: { url, title: '武吉士站' } }],
+    outcome: { summary: '滨海市区线', quote: '下车' },
+  };
+  const before = structuredClone(source);
+  const view = () => f.service.project(source, 'a');
+  assert.equal(view().details[0].rows[0].value, 'Translating…');
+  await f.settle();
+  const { translations, details, nextSteps, outcome } = view();
+  assert.deepEqual(Object.values(translations).map(item => item.english),
+    ['Downtown Line', 'Contact SBS Transit.', 'I’ll take over.']);
+  assert.deepEqual(details[0].rows[0], {
+    label: 'Line', value: 'Downtown Line', evidence: [{ eventId: 'f0', start: 0, end: 5, text: 'Downtown Line' }],
+    superseded: [{ value: 'North South Line' }], location: { id: 'station', label: 'Bugis' }, notes: ['Alight'],
+  });
+  assert.deepEqual(nextSteps, [{ instruction: 'Contact SBS Transit.', officialSource: { url, title: 'Bugis' } }]);
+  assert.deepEqual(outcome, { summary: 'Downtown Line', quote: 'Alight' });
+  assert.deepEqual(source, before);
+});
+
+test('bounded failure keeps originals, masks split secrets before sending and avoids repeating English', async t => {
+  const f = fixture(t, text => {
+    if (text.includes('OTP')) throw new Error('Unavailable');
+    return { language: 'ms', english: 'Okay, I see.' };
+  });
+  const source = {
+    transcript: [fragment('எனக்கு OTP is 98'), fragment('7654', 1), fragment('Okay lah, I see.', 2, 'assistant')],
+    details: [{ evidence: [{ eventId: 'f1', text: '7654', start: 0, end: 4 }] }],
+  };
+  const view = () => f.service.project(source, 'a');
+  assert.doesNotMatch(JSON.stringify(view()), /98|7654/);
+  await f.settle();
+  assert.deepEqual(f.requests.map(item => item.text), ['எனக்கு OTP is ••••••', 'எனக்கு OTP is ••••••', 'Okay lah, I see.']);
+  assert.deepEqual(view().translations, { f0: { status: 'unavailable', language: 'ta' } });
+  assert.equal(view().transcript[0].text, 'எனக்கு OTP is ••');
+  await f.settle();
+  assert.equal(f.requests.length, 3);
+});
+
+test('the Tamil transfer question requires both money and a completed question', () => {
+  const match = text => matchesLivePrompt({ id: 'scam-check-transfer:1' }, text);
+  assert(match('நான் கேட்கிறேன். பணம் அனுப்பினீங்களா?'));
+  assert(match('நீங்கள் பணம் அனுப்பினீர்களா?'));
+  assert(match('Mm-hmm. நீங்கள் ஏதும் பணம் அனுப்பிவிட்டீர்களா?'));
+  assert(match('நீங்கள் ஏதும் பணத்தை அனுப்பிவிட்டீர்களா?'));
+  assert(!match('நான் கேட்கிறேன்.'));
+  assert(!match('பணம் அனுப்பி'));
+  assert(!match('தகவல் அனுப்பினீங்களா?'));
+});

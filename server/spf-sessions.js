@@ -1,3 +1,4 @@
+import { createOperatorTranslations } from './spf-translations.js';
 import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ATLAS_DISCLOSURE, needsVerifiedLiveSpeech } from '../public/spf-live-lines.js';
@@ -141,7 +142,16 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       observability.emit({ sessionId: id, category: event.split('.')[0], event, payload: safe, level });
     };
 
+    const translations = createOperatorTranslations(provider.translate, () => {
+      if (state !== 'reset') sse.broadcast(id, 'snapshot', role => role === 'operator' ? snapshot(role) : null);
+    });
+
     function snapshot(role = 'operator') {
+      const data = originalSnapshot(role);
+      return role === 'operator' && state !== 'reset' ? translations.project(data, attempt) : data;
+    }
+
+    function originalSnapshot(role = 'operator') {
       const base = {
         id, state, reason, startedAt, endedAt, muted, serverTime: now(), providerState,
         ...(scenario && { scenario }),
@@ -503,6 +513,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function reset(cause = 'reset') {
       finish(cause);
       state = 'reset';
+      translations.reset();
       notify({ type: 'call', state, reason: cause });
       sse.broadcast(id, 'reset', { id });
       sse.closeSession(id, cause);
@@ -761,7 +772,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       const ordinaryQuestion = text.endsWith('?') && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
       const content = exact
         ? 'Read each word exactly, including any amounts and currency. Begin immediately, with no introduction, and then stop: <say>' + text + '</say>'
-        : 'Speak now using only this approved information. ' +
+        : 'Speak now in the caller’s current language using only this approved information. ' +
           (ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ') + text +
           (id === 'handoff-notice' && text.endsWith('?') ? ' Announce the handoff, ask this location question, then listen.' : text.endsWith('?') ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
       const eventId = 'speak_' + makeToken(8);
@@ -951,7 +962,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     const scoped = {
-      id, liveSpeech, snapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
+      id, liveSpeech, snapshot: originalSnapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
       cutoffReplay() {
         replayClosed = true;
       },

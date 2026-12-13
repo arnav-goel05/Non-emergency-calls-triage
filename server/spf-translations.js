@@ -1,0 +1,160 @@
+import { transcriptGroups } from '../public/spf-turns.js';
+
+// These hints select display work only. Live hears the caller directly and
+// follows language switches independently of caption and translation latency.
+const malay = new Set(`saya awak anda aku kami kita dia mereka minta tolong ugut mengugut cederakan tendang menendang
+pintu sekarang masih dalam luar dekat ada sudah dah belum sedang tengah mahu nak boleh tidak tak bukan jangan yang untuk
+dari dengan atau dan apa mana siapa bila berapa kenapa macam bagaimana kerana ini itu betul terima kasih bahasa bercakap
+panggil telefon beritahu rumah jiran selamat takut bising kunci berkunci duit wang hantar hilang beg laporan polis
+kecemasan kembali tunggu cepat lama tadi minit lepas sebentar disini sini berhenti perlukan bantuan ambil alih`.split(/\s+/));
+
+function displayLanguage(text) {
+  if (/\p{Script=Tamil}/u.test(text)) return 'ta';
+  if (/\p{Script=Han}/u.test(text)) return 'zh';
+  // Some mixed captions arrive in a third script. Surface the uncertainty
+  // instead of guessing their language or silently treating them as English.
+  if (/(?=\p{L})\P{Script=Latin}/u.test(text)) return 'und';
+  if (/^(?:Dan|Ada|Mana|Dia|Kami|Wang)[.!?]?$/i.test(text.trim())) return;
+  if (text.toLowerCase().split(/[^a-z]+/).some(word => malay.has(word))) return 'ms';
+}
+
+const credential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|code|pin)|pin|pass(?:word|code)|(?:verification|authentication|security) code|cvv|(?:account|card) number|kata laluan|kod rahsia)\b|密码|验证码|கடவுச்சொல்|ரகசிய எண்/iu;
+const secretValue = /((?:\b(?:password|passcode|pin|o[. -]?t[. -]?p|cvv|kata laluan|kod rahsia)\b|密码|验证码|கடவுச்சொல்|ரகசிய எண்)\s*(?:(?:is\b|was\b|code\b|number\b|ialah\b|是)\s*){0,3}[:=：]?\s*)([^\s,;，。]+)/giu;
+
+function sameUtterance(source, english) {
+  const words = text => text.toLowerCase().replace(/\b(?:lah|lor|leh|ah|meh|sia)\b/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+  return words(source) === words(english);
+}
+
+function redact(text) {
+  if (!credential.test(text)) return text;
+  // Preserve UTF-16 offsets, including when a value spans caption deltas.
+  return text.replace(secretValue, (match, prefix, value) =>
+    /^(?:and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
+      ? match : prefix + '•'.repeat(value.length))
+    .replace(/(?<![\p{L}\d])(?:\d[ -]?){3,}\d|\d{3,}(?=\s*(?:is|was|as)\b)/gu, digits => '•'.repeat(digits.length));
+}
+
+const fields = new Set(['intent', 'title', 'label', 'displayLabel', 'value', 'displayValue', 'text', 'instruction',
+  'summary', 'notes', 'note', 'excerpt', 'quote', 'gaps', 'description', 'preview', 'address']);
+
+function englishFields(value, translate, masked, field, source = '') {
+  if (Array.isArray(value)) return value.map(item => englishFields(item, translate, masked, field, source));
+  if (value && typeof value === 'object') {
+    // A narrow evidence excerpt can contain the value without the credential
+    // noun. Read those offsets back from the already masked caption.
+    if (masked.has(value.eventId) && typeof value.text === 'string') {
+      value = { ...value, text: masked.get(value.eventId).slice(value.start, value.end) };
+    }
+    const anchors = value.evidence ?? value.anchors;
+    const context = Array.isArray(anchors) ? JSON.stringify(anchors.map(anchor =>
+      typeof anchor === 'string' ? anchor : [anchor.eventId, anchor.start, anchor.end])) : source;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, englishFields(item, translate, masked, key, context)]));
+  }
+  if (typeof value !== 'string' || !fields.has(field)) return value;
+  const text = redact(value);
+  const language = displayLanguage(text);
+  if (!language) return text;
+  const result = translate(['field', source], text, language);
+  if (result.status === 'original') return text;
+  return result.english ?? (result.status === 'pending' ? 'Translating…' : text + ' · Translation unavailable');
+}
+
+// One instance per call. Results never feed back into intake, prompt checks,
+// scenario decisions, or the original event ledger.
+export function createOperatorTranslations(translate, publish) {
+  const work = new Map();
+  let running = 0;
+
+  function pump() {
+    for (const job of work.values()) {
+      if (running >= 3) break;
+      if (!job.queued) continue;
+      job.queued = false;
+      running++;
+      run(job).finally(() => { running--; pump(); });
+    }
+  }
+
+  async function run(job) {
+    const { controller, text, key, language } = job;
+    for (let retry = 0; retry < 2; retry++) {
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]);
+        const result = await translate(text, signal);
+        if (work.get(key) !== job) return;
+        if (signal.aborted) continue;
+        if (!['ta', 'zh', 'und'].includes(language) && (
+          ['en', 'und'].includes(result.language) && !result.english ||
+          result.english && sameUtterance(text, result.english))) {
+          job.result = { status: 'original' };
+          break;
+        }
+        const english = result.english?.trim();
+        if (!['ta', 'ms', 'zh'].includes(result.language) || !english || english.length > 5000 ||
+            /[\p{Script=Han}\p{Script=Tamil}]/u.test(english)) continue;
+        if (text.includes('•') && (!english.includes('•') || /\d{4,}/.test(english))) continue;
+        job.result = { language: result.language, status: 'ready', english: redact(english) };
+        break;
+      } catch {
+        if (work.get(key) !== job) return;
+      }
+    }
+    job.result ??= { language, status: 'unavailable' };
+    if (language || job.result.language) publish();
+  }
+
+  function discard(job) {
+    clearTimeout(job.timer);
+    work.delete(job.key);
+    job.controller.abort();
+  }
+
+  function project({ transcript, replay, ...dashboard }, attempt) {
+    const current = new Set();
+    function lookup(identity, text, language) {
+      const key = JSON.stringify([attempt, ...identity, text]);
+      current.add(key);
+      let job = work.get(key);
+      if (!job) {
+        job = { key, text, language, controller: new AbortController() };
+        work.set(key, job);
+        if (translate && text.length <= 5000 && [...work.values()].filter(other => !other.result).length <= 32) {
+          job.timer = setTimeout(() => { job.queued = true; pump(); }, 650);
+          job.timer.unref?.();
+        } else job.result = { language, status: 'unavailable' };
+      }
+      return job.result ?? { language, status: 'pending' };
+    }
+
+    const translations = [];
+    const timed = new Set(replay?.intervals?.map(item => item.eventId));
+    const fragments = transcript.map(fragment => ({ ...fragment }));
+    const masked = new Map();
+    for (const group of transcriptGroups(fragments, timed, dashboard.handoff).flat()) {
+      const original = group.fragments.map(fragment => fragment.text).join('');
+      const text = redact(original);
+      if (original !== text) {
+        let offset = 0;
+        for (const fragment of group.fragments) {
+          const replacement = text.slice(offset, offset + fragment.text.length);
+          if (fragment.text !== replacement) masked.set(fragment.eventId, replacement);
+          fragment.text = replacement;
+          offset += fragment.text.length;
+        }
+      }
+      const language = displayLanguage(text);
+      // Latin-script Malay can share every token with a name or a loanword.
+      // Keep unclassified speech single until the provider confirms a switch.
+      if (!language && (!translate || !/[a-z]/i.test(text) || group.streamId === 'assistant:application')) continue;
+      const events = group.fragments.map(fragment => [fragment.eventId, fragment.sequence, fragment.text.length]);
+      const result = lookup(['turn', group.speaker, group.streamId, events], text, language);
+      if (result.language) translations.push([group.fragments[0].eventId, result]);
+    }
+    const view = englishFields(dashboard, lookup, masked);
+    for (const job of work.values()) if (!current.has(job.key)) discard(job);
+    return { ...view, transcript: fragments, replay, ...(translations.length && { translations: Object.fromEntries(translations) }) };
+  }
+
+  return { project, reset() { for (const job of work.values()) discard(job); } };
+}

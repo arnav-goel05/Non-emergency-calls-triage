@@ -71,7 +71,7 @@ async function snapshots(url, token) {
 const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
 async function scenario(t, {
-  liveSpeech = false, providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation, scenarioId,
+  translate, liveSpeech = false, providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation, scenarioId,
 } = {}) {
   const clock = fixtureClock();
   const commands = [];
@@ -90,6 +90,7 @@ async function scenario(t, {
       handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout, urgentNoAnswerMs: 200 },
     },
     spfProvider: {
+      translate,
       async open({ onEvent, onDisconnect }) {
         relay = { emit: onEvent, disconnect: onDisconnect };
         return {
@@ -3221,3 +3222,35 @@ for (const interrupted of [false, true]) {
     assert.equal(turns.length, 3);
   });
 }
+
+test('operator SSE finishes Tamil translations during review without changing routing or caller state', async t => {
+  const delayed = Promise.withResolvers();
+  const call = await scenario(t, {
+    translate: text => {
+      if (text.includes('பயமா')) return delayed.promise;
+      if (text.includes('பணம்')) return { language: 'ta', english: 'Did you send money?' };
+      return { language: 'en', english: '' };
+    },
+  });
+  const events = await call.operatorEvents();
+  t.after(events.close);
+  const [opening] = call.say('Someone scammed me. I… எனக்கு பயமா இருக்கு.');
+  assert.match((await call.speech()).id, /^scam-check-transfer/);
+  const question = call.fragment('பணம் அனுப்பினீங்களா?', 'output');
+  call.clock.tick(2100);
+  const [closing] = call.say('I did not send any money.');
+  await call.hangup();
+  const pending = await events.until(snapshot => snapshot.state === 'review' &&
+    snapshot.translations?.[question.event_id]?.status === 'ready');
+  assert.equal(pending.translations[opening.event_id].status, 'pending');
+  assert.equal(pending.translations[question.event_id].english, 'Did you send money?');
+  delayed.resolve({ language: 'ta', english: 'Someone scammed me. I… I am afraid.' });
+  const ready = await events.until(snapshot => snapshot.translations?.[opening.event_id]?.status === 'ready');
+  assert.equal(ready.state, 'review');
+  assert.equal(ready.translations[opening.event_id].english, 'Someone scammed me. I… I am afraid.');
+  assert.equal(ready.translations[closing.event_id], undefined);
+  assert.deepEqual(ready.transcript, pending.transcript);
+  assert.deepEqual(ready.details, pending.details);
+  assert.deepEqual(ready.nextSteps, pending.nextSteps);
+  assert.equal((await call.caller()).data.translations, undefined);
+});

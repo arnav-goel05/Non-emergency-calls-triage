@@ -193,6 +193,32 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   operatorRow.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(seeks, [2000, 5100]);
 
+  container.scrollHeight = container.clientHeight = 520;
+  const tamil = {
+    transcript: [
+      { ...fragments[0], text: 'I… எனக்கு ' },
+      { ...fragments[0], eventId: 'last', text: 'பயமா இருக்கு.' },
+    ],
+    replay: { intervals: [{ eventId: 'first', startMs: 800 }, { eventId: 'last', startMs: 975 }] },
+  };
+  view.render({ ...tamil, translations: { first: { language: 'ta', status: 'pending' } } });
+  const pending = container.children[0].children[0];
+  assert.equal(pending.children[2].textContent, 'Translating…');
+  view.highlight([{ eventId: 'last', start: 0, end: 5 }]);
+  pending.focus();
+  view.render({ ...tamil, translations: { first: { language: 'ta', status: 'ready', english: 'I’m scared.' } } });
+  const [bubble, tags] = container.children[0].children;
+  assert.equal(document.activeElement, bubble);
+  assert.equal(bubble.children.length, 3);
+  assert.equal(bubble.children[1].firstElementChild.textContent, 'பயமா ');
+  assert.equal(bubble.children[1].lang, 'ta');
+  assert.equal(bubble.children[2].lang, 'en');
+  assert.equal(bubble.children[2].textContent, 'I’m scared.');
+  assert.equal(tags.children[0].textContent, 'Tamil');
+  bubble.listeners.get('keydown')({ key: ' ', preventDefault() {} });
+  bubble.listeners.get('click')({ target: { closest: () => bubble.children[1] } });
+  assert.deepEqual(seeks.slice(-2), [800, 975]);
+
   view.render({ transcript: fragments, reason: 'no_response' });
   const ending = container.children.at(-1).children[0];
   assert.equal(ending.textContent, 'No response · unresolved');
