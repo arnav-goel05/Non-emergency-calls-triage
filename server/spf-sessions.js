@@ -815,7 +815,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       const type = exact ? 'session.instructions.append' : 'session.commentary.append';
       const text = disclosure ? ATLAS_DISCLOSURE : item.text;
       const ordinaryQuestion = text.endsWith('?') && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
-      const content = exact
+      const content = id === 'recovery-silence-check'
+        ? 'Ask once in English only. Read exactly without a preface or extra words, then listen: <say>' + text + '</say>'
+        : id === 'recovery-repeat-request'
+        ? 'Ask once in English unless the caller clearly established another language. No preface or extra words. Then listen. ' + text
+        : exact
         ? 'Read each word exactly, including any amounts and currency. Start with the first word of the passage without any cue, acknowledgement or introduction. Stop after the last word: <say>' + text + '</say>'
         : id === 'handoff-notice' && item.language === 'ms'
         ? 'Switch immediately to Malay only. Start with “Saya”. No thanks, acknowledgement, English preface or extra words. Say only this, then listen: <say>' + text + '</say>'

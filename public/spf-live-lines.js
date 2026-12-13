@@ -22,12 +22,12 @@ export function substantiveLiveSpeech(text) {
 const exactMrt = /^(?:lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)(?::retry-1)?|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh(?::retry-1)?|lost-close:\d+)$/;
 export function needsVerifiedLiveSpeech(id) {
   return exactMrt.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
-    id === 'demo-disclosure' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
+    id === 'demo-disclosure' || id === 'recovery-silence-check' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
 }
 
 export function verifiesLiveSpeech(id, expected, heard) {
   if (id === 'demo-disclosure') return verifiedDisclosure(heard);
-  if (exactMrt.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
+  if (id === 'recovery-silence-check' || exactMrt.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
     const words = text => text.normalize('NFC').toLowerCase().replace(/[\p{P}\s]/gu, '');
     return Boolean(words(expected)) && words(heard) === words(expected);
   }

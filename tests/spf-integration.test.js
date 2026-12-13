@@ -3587,3 +3587,46 @@ test('interrupted live SMRT captions stay marked after the operator changes', as
   const marked = (await call.state()).transcript.filter(item => item.playbackState === 'interrupted');
   assert.deepEqual(marked.map(item => item.eventId), [output]);
 });
+
+test('silent live call requests one verified English check and waits for audible completion before closing', async t => {
+  const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
+  const call = await scenario(t, { liveSpeech: true, scenarioId: 'silent-call' });
+  call.clock.tick(7999);
+  assert.equal(await call.speech(), undefined);
+  call.clock.tick(1);
+  const { id, text } = await call.speech();
+  assert.equal(id, 'recovery-silence-check');
+  assert.equal(needsVerifiedLiveSpeech(id), true);
+  const request = { attempt: call.attempt, kind: 'live-speech', id };
+  for (let i = 0; i < 2; i++) assert.equal((await call.caller('/media', request)).status, 200);
+  assert.equal(call.commands.length, 1);
+  assert.equal(call.commands[0].type, 'session.instructions.append');
+  assert.match(call.commands[0].content, /once in English only/);
+  assert.ok(call.commands[0].content.endsWith('<say>' + text + '</say>'));
+  assert.equal(verifiesLiveSpeech(id, text, 'நீங்கள் இருக்கிறீர்களா?'), false);
+  assert.equal(verifiesLiveSpeech(id, text, 'Mm-hmm. ' + text), false);
+  assert.equal(verifiesLiveSpeech(id, text, 'Are you still there?'), false);
+  assert.equal(verifiesLiveSpeech(id, text, text), true);
+  call.fragment(text, 'output');
+  call.clock.tick(10001);
+  assert.equal((await call.state()).conversationStatus, 'checking-presence');
+  await call.play(id);
+  call.clock.tick(9999);
+  assert.equal((await call.state()).state, 'active');
+  call.clock.tick(1);
+  const review = await call.state();
+  assert.equal(review.reason, 'no_response');
+  assert.equal(review.outcome.status, 'unresolved');
+  assert.deepEqual(review.transcript.map(fragment => fragment.eventId), ['demo-disclosure', id]);
+});
+
+test('unclear speech defaults to one English repeat unless the caller established another language', async t => {
+  const call = await scenario(t, { liveSpeech: true });
+  call.say('[unintelligible]');
+  const { id, text } = await call.speech();
+  assert.equal(id, 'recovery-repeat-request');
+  assert.equal((await call.caller('/media', { attempt: call.attempt, kind: 'live-speech', id })).status, 200);
+  const command = call.commands.at(-1);
+  assert.match(command.content, /once in English unless the caller clearly established another language/);
+  assert.ok(command.content.endsWith(text));
+});
