@@ -415,6 +415,9 @@ test('caller answers distinguish a recap from the following advice in one captio
 
 test('a quiet gap after a cue or incomplete question leaves the live step pending until its own delivery', () => {
   for (const [id, partial, delivery] of [
+    ['recovery-repeat-request', 'Could you go over that again later?', 'Could you go over that again'],
+    ['recovery-repeat-request', 'Could you say it once more tomorrow?', 'I could not make that out. Could you say it once more'],
+    ['recovery-repeat-request', 'Please repeat that later.', 'I didn’t quite hear that. Could you say it a bit more clearly, once more'],
     ['scam-report-correction-2', 'That must be really stressful.', 'What should I correct in the report draft?'],
     ['scam-report-correction-3:fallback', 'I hear you about correcting the report.', 'Could you tell me what needs to be changed?'],
     ['scam-check-transfer', 'Mm-hmm. Did you send', 'Mm-hmm. Did you transfer any money?'],
@@ -617,7 +620,7 @@ test('repeat recovery requires a request directed at the caller in the establish
     'I didn’t catch that. Could you say that a little louder?',
     'Could you repeat that?', 'Please try again.', 'Could you say it once more?',
     'Would you mind repeating that?', 'Would you mind saying that again?', 'Would you mind trying again?',
-    'Could you repeat what you said?', 'Please repeat.', 'Repeat that, please.',
+    'Could you repeat what you said?', 'Please repeat.', 'Repeat that, please.', 'Sorry, please repeat that.',
     '不好意思，我没听清楚。您能再说一遍吗？', '请再说一次。',
     'Maaf, saya kurang jelas. Boleh awak ulang sekali lagi?', 'Tolong ulang semula.',
     'மன்னிக்கவும், சரியாகக் கேட்கவில்லை. மீண்டும் சொல்ல முடியுமா?', 'இன்னொரு முறை சொல்லுங்கள்.',
@@ -635,6 +638,10 @@ test('repeat recovery distinguishes a request now from a deferred retry as capti
   const prompt = { id: 'recovery-repeat-request' };
   for (const caption of ['Try again later.', 'Please try again tomorrow.', 'Could you try again, later?',
     'Could you try again, please, tomorrow?', 'Could you try again please later?',
+    'Could you go over that again later?', 'Could you go over that once more tomorrow?',
+    'Could you repeat that later?', 'Please repeat tomorrow.', 'Would you mind repeating that, please, later?',
+    'Could you say that again later?', 'Would you mind saying that again tomorrow?',
+    'Could you say it a bit more clearly, once more tomorrow?', 'Please say it louder, later.',
     'I can go over that again.', 'Could you go over that']) {
     for (let end = 1; end <= caption.length; end++) {
       const prefix = caption.slice(0, end);
@@ -643,13 +650,14 @@ test('repeat recovery distinguishes a request now from a deferred retry as capti
     assert.equal(matchesLivePrompt(prompt, caption, { final: true }), false, caption);
   }
   for (const caption of ['Please try again', 'Could you try again, please', 'Could you try again please',
-    'Could you try again now', 'Could you try again, now']) {
+    'Could you try again now', 'Could you try again, now',
+    'I missed that. Could you go over that again', 'Please go over it one more time, please',
+    'Could you repeat that', 'Please repeat your last sentence', 'Would you mind repeating what you just said',
+    'Could you say it a bit more clearly, once more', 'Could you say it once more, please']) {
     assert.equal(matchesLivePrompt(prompt, caption), false, caption);
     assert.equal(matchesLivePrompt(prompt, caption + '?'), true, caption);
     assert.equal(matchesLivePrompt(prompt, caption, { final: true }), true, caption);
   }
-  assert.equal(matchesLivePrompt(prompt, 'Could you go over that again?'), true);
-  assert.equal(matchesLivePrompt(prompt, 'I missed that. Could you go over that again'), true);
 });
 
 test('a description of repeat requests never releases recovery audio while streaming', async () => {

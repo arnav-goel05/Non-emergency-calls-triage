@@ -122,18 +122,17 @@ function hasDelivery(text, matches, final = false) {
 }
 
 function repeatRequest(clause, endsSentence) {
-  // Match the caller's requested action from the start of the clause. Atlas
-  // offering to repeat itself or excusing a repeat cannot advance recovery.
-  const action = clause.replace(/^would you mind (repeat|say|try)ing\b/i, '$1')
-    .replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, '');
-  // A bare “Repeat” could still become “Repeat requests” as captions stream.
-  if (/^repeat\b/i.test(action)) {
-    return action !== clause || /^repeat (?:that|it|this|your|the|please|once|again)\b/i.test(action);
+  // Every English request can still acquire a deferral such as “later”.
+  // Require a complete action at punctuation or measured playback completion.
+  if (endsSentence) {
+    const action = clause.replace(/^would you mind (repeat|say|try)ing\b/i, '$1')
+      .replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, '')
+      .replace(/ (?:please|now)$/i, '');
+    if (/^try again$/i.test(action)) return true;
+    if (/^go over (?:it|that|this) (?:again|once more|one more time)$/i.test(action)) return true;
+    if (/^repeat(?: (?:it|that|this|(?:your|the) (?:last )?(?:sentence|question|answer|message|part|words|request|details)))?(?: (?:once|again|once more|one more time))?$/i.test(action)) return true;
+    if (/^say (?:it|that|this) (?:again|once (?:more|again)|one more time|(?:a (?:bit|little) )?(?:slower|louder|more (?:clearly|slowly))(?: once more)?)$/i.test(action)) return true;
   }
-  // “Try again” can still become “Try again later” until the sentence ends.
-  if (/^try again(?: (?:please|now))?$/i.test(action)) return endsSentence;
-  if (/^go over (?:it|that|this) (?:again|once more|one more time)\b/i.test(action)) return true;
-  if (/^say (?:it|that|this) (?:again|once (?:more|again)|one more time|(?:a (?:bit|little) )?(?:slower|louder|more (?:clearly|slowly)))\b/i.test(action)) return true;
 
   const mandarin = clause.replace(/\s/g, '');
   if (/^(?:请问|麻烦|请)?(?:您|你)?(?:能不能|能否|可以|能|可不可以)?(?:请|麻烦)?(?:您|你)?(?:再(?:说|讲|說|講)(?:一遍|一次|一下)|再?(?:重复|重複)(?:一遍|一次|一下))/.test(mandarin)) return true;
@@ -145,7 +144,7 @@ function hasRepeatRequest(text, final) {
   // Keep hesitations and retry modifiers in the same clause as the request.
   const caption = text.normalize('NFC').replace(/[。！？]/g, '.').replace(/，/g, ',')
     .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more')
-    .replace(/\btry again\s*,\s*(please|now)\b/gi, 'try again $1');
+    .replace(/\s*,\s*(please|now|once more)(?=\s*(?:[.!?…;]|$))/gi, ' $1');
   // “What you said” is the object here. Keep any preceding recap intact.
   const request = caption.replace(/\b(repeat(?:ing)?|say(?:ing)?) what you (?:just )?said\b/gi, '$1 that');
   return hasDelivery(request, repeatRequest, final);
