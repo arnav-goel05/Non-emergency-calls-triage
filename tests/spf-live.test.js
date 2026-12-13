@@ -372,6 +372,28 @@ test('scam prompts require the requested question or advice even when a cue name
   }
 });
 
+test('recaps keep their introductory words across commas until a separate delivery', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  for (const [id, recap, delivery] of [
+    ['scam-bank-first', 'I understand you need to call your bank.', 'Call your bank immediately, on their official fraud hotline, and ask them to secure your account and stop any further loss.'],
+    ['scam-bank-first', 'I understand you can call your bank only tomorrow', "Mm-hmm. Mm-hmm. Please call your bank's official fraud hotline right away, and tell them to secure your account and stop any more loss."],
+    ['scam-evidence-answer:2', 'I understand you need to keep the messages.', 'Yes, keep the WhatsApp messages and any screenshots.'],
+    ['caller-answer:1', 'You want to know, can I file the report?', 'I understand, I can help with a draft.'],
+    ['scam-check-transfer', 'You’re asking, did you transfer any money?', 'I hear you. Did you transfer any money?'],
+    ['scam-offer-report-draft', 'I hear you asking, would you like a draft?', 'I hear you. Would you like help preparing a police report draft?'],
+    ['scamshield-check', 'I hear you can call ScamShield tomorrow.', 'Please call ScamShield.'],
+    ['scam-report-ready-1', 'I understand you should submit the report.', 'You must submit the report.'],
+  ]) {
+    // Streaming playback can start on any caption prefix.
+    for (let end = 1; end <= recap.length; end++) {
+      const prefix = recap.slice(0, end);
+      assert.equal(matchesLivePrompt({ id }, prefix), false, prefix);
+    }
+    assert.equal(matchesLivePrompt({ id }, delivery), true, delivery);
+    assert.equal(matchesLivePrompt({ id }, recap + '… ' + delivery), true, id);
+  }
+});
+
 test('caller answers distinguish a recap from the following advice in one caption', async () => {
   const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
   const prompt = { id: 'caller-answer:1:fallback' };

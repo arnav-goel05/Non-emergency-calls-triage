@@ -92,13 +92,14 @@ const callerAnswers = [
   /\b(?:would you|can i|you can|i can)\b.*\boperator\b/i,
 ];
 
-// Keep the introductory words here. Stripping “I understand” first can
-// turn a restatement of the caller's request into apparent advice.
-const callerRecap = /\b(?:i (?:hear you|understand|see|know)|you(?:'re| are| were)? (?:asking|wondering|asked|said|mentioned|want to know))\b/i;
+// A comma can introduce the caller's quoted question. Check for reported
+// speech before splitting it off or stripping a leading listening cue.
+// A standalone “I understand,” can still introduce actual guidance.
+const callerRecap = /\b(?:i (?:hear you|understand|see|know)(?=\s+\w)|you(?:'re| are| were)? (?:asking|wondering|asked|said|mentioned|want to know))\b/i;
 
-function matchesCallerAnswer(text) {
-  return text.replace(/[’‘]/g, "'").split(/[,.!?…—;:]+|\bbut\b/i).some(clause =>
-    !callerRecap.test(clause) && callerAnswers.some(pattern => pattern.test(clause)));
+function hasDelivery(text, matches) {
+  return text.replace(/[’‘]/g, "'").split(/[.!?…;]+|\bbut\b/i).some(sentence =>
+    !callerRecap.test(sentence) && sentence.split(/[,—:]+/).some(part => matches(withoutListeningCue(part))));
 }
 
 const promptChecks = [
@@ -117,11 +118,13 @@ const promptChecks = [
 export function matchesLivePrompt({ id }, text) {
   const route = id.split(':')[0].replace(/^(scam-report-(?:ready|correction))-\d+$/, '$1');
   if (Object.hasOwn(scamQuestions, route) || Object.hasOwn(scamAdvice, route)) {
-    return withoutListeningCue(text).split(/[,.!?…—;:]+/).some(part => matchesScamClause(route, part.trim()));
+    return hasDelivery(text, clause => matchesScamClause(route, clause));
   }
   // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
-  if (route === 'caller-answer') return matchesCallerAnswer(text);
+  if (route === 'caller-answer') {
+    return hasDelivery(text, clause => callerAnswers.some(pattern => pattern.test(clause)));
+  }
   const check = promptChecks.find(([pattern]) => pattern.test(id));
   if (!check) return substantiveLiveSpeech(text);
   const content = withoutListeningCue(text);
