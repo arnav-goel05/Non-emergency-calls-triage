@@ -19,6 +19,14 @@ export function spokenFarewell(item) {
   return /^(?:(?:okay|alright|you're welcome) )?(?:(?:goodbye|bye)(?: take care)?|take care(?: goodbye| bye)?)$/i.test(text);
 }
 
+function asksForAddress({ id, state, text }) {
+  if (id !== 'handoff-notice' || state !== 'ended' || !text || !/\boperator\b/i.test(text)) return false;
+  const notice = text.replace(/\s+/g, ' ');
+  return /\b(?:blok(?: atau (?:jalan|alamat))?|jalan|alamat) (?:yang )?(?:berapa|mana)\b/i.test(notice) ||
+    /\b(?:berapa(?:kah)? (?:nombor )?blok|apa(?:kah)? (?:alamat|nombor blok))\b/i.test(notice) ||
+    /(?:^|[.!?]\s*|\b(?:boleh(?:kah)?(?: (?:awak|anda))?|tolong|sila) )(?:beritahu|beri|berikan|nyatakan) (?:saya )?(?:alamat|nombor blok)\b/i.test(notice);
+}
+
 function hasMappedAddress(snapshot) {
   return snapshot?.details?.some(({ location }) => location?.id === 'incidentLocation' &&
     location.precision === 'point' && location.label === 'Blk 183 Toa Payoh Central');
@@ -78,8 +86,7 @@ export const scenarioScripts = {
       {
         expect: 'the urgent operator request and Atlas to finish asking for the block',
         until: ({ snapshot, output }) => snapshot?.handoff?.priority === 'urgent' &&
-          snapshot.handoff.status === 'waiting' && output.some(item => item.id === 'handoff-notice' &&
-            item.state === 'ended' && /\boperator\b/i.test(item.text) && /\bblok (?:berapa|mana)\b/i.test(item.text)),
+          snapshot.handoff.status === 'waiting' && output.some(asksForAddress),
         run: caller('neighbour-turns-urgent', 'address'),
       },
       {

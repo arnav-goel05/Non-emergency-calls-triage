@@ -45,6 +45,26 @@ test('unclear speech waits for the spoken repeat and ordinary handoff notice', (
   }), true);
 });
 
+test('neighbour waits for a complete Malay location question in the urgent notice itself', () => {
+  const address = scenarioScripts['neighbour-turns-urgent'].steps[2];
+  const notice = 'Okay. Saya sedang hubungkan operator sekarang.';
+  const live = notice + ' Blok atau jalan mana kejadian ni berlaku?';
+  const ready = (output, handoff = waiting('urgent')) => accepted(address, { snapshot: { handoff }, output });
+  for (const text of [live, notice + ' Blok yang mana?', notice + ' Berapa nombor blok awak?',
+    notice + ' Apa alamat penuh awak?', notice + ' Boleh beritahu saya nombor blok?']) {
+    assert.equal(ready([ended('handoff-notice', text)]), true, text);
+  }
+  const complete = ended('handoff-notice', live);
+  assert.equal(ready([complete], waiting('ordinary')), false);
+  assert.equal(ready([complete], { ...waiting('urgent'), status: 'connected' }), false);
+  assert.equal(ready([playing('handoff-notice', live)]), false);
+  assert.equal(ready([{ ...complete, state: 'interrupted' }]), false);
+  assert.equal(ready([ended('handoff-notice', notice), ended('provider-1', live)]), false);
+  for (const fragment of ['Blok atau jalan', 'Saya dah terima alamat.', 'Saya akan beri alamat.', 'Mana dia sekarang?', 'Blok 183.']) {
+    assert.equal(ready([ended('handoff-notice', notice + ' ' + fragment)]), false, fragment);
+  }
+});
+
 test('neighbour interrupts the live intake, asks for the block while waiting, and answers with the exact point', async () => {
   const [, interrupt, address, answer, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
   const location = precision => ({
