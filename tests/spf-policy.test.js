@@ -1115,6 +1115,39 @@ function afterTransferQuestion(statement) {
   return run;
 }
 
+test('a final Tamil denial supersedes an affirmative and its transfer details', () => {
+  for (const [lead, denial] of [
+    ['ஆமாம். ', 'ஆனால் நான் பணம் அனுப்பவில்லை'],
+    ['Yes. PayNow மூலமா. ', 'இல்லை, நான் இன்னும் பணம் அனுப்பவில்லை'],
+    ['ஆமாம், PayNow மூலம் ஒரு பத்து நிமிஷம் ஆச்சு. ', 'நான் பணம் இன்னும் அனுப்பவில்லை'],
+    ['நான் பணம் அனுப்பினேன், ', 'ஆனா இதுவரை நான் பணம் அனுப்பவில்லை'],
+    ['ஆமாம், PayNow மூலமா, ', 'இல்லை, நான் இன்னும் பணம் அனுப்பவில்லை'],
+    ['I sent it by PayNow. ', 'ஆனால் நான் பணம் அனுப்பவில்லை'],
+  ]) {
+    const run = afterTransferQuestion(lead + denial + '.');
+    const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+    assert.equal(rows['Money transfer']?.value, 'No transfer', lead + denial);
+    assert.equal(rows['Money transfer'].evidence[0].text, denial);
+    assert.equal(rows.Method, undefined);
+    assert.equal(rows['Transfer timing'], undefined);
+    assert.deepEqual(run.state.nextSteps, []);
+    assert.ok(!run.speech.some(item => item.id === 'scam-bank-first'));
+  }
+});
+
+test('Tamil corrections respect the final payment assertion and ignore unrelated denials', () => {
+  for (const reply of [
+    'இல்லை. ஆனால் நான் பணம் அனுப்பினேன்.',
+    'ஆமாம். ஆனால் நான் இன்னும் ஸ்கிரீன்ஷாட் அனுப்பவில்லை.',
+    'ஆமாம். ஆனால் அவர் பணம் அனுப்பவில்லை.',
+    'ஆமாம். என்னிடம் ஸ்கிரீன்ஷாட் இல்லை.',
+    'ஆமாம். ஆனால் நான் பணம் அனுப்பவில்லைன்னு சொன்னாங்க.',
+  ]) {
+    const run = afterTransferQuestion(reply);
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first', reply);
+  }
+});
+
 test('Tamil screenshot delivery cannot confirm or override a money transfer', () => {
   for (const denial of ['', 'நான் பணம் அனுப்பவில்லை. ']) {
     const run = afterTransferQuestion(denial + 'நான் ஸ்கிரீன்ஷாட் அனுப்பினேன்.');

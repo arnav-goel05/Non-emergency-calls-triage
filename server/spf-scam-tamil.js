@@ -14,15 +14,19 @@ const negative = /^(?:அனுப்ப|செலுத்த|கட்ட|ம�
 const positive = /^(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
 const yes = /^(?:ஆமா(?:ம்|ங்க)?|ஆம்|yes)(?:[,.!…\s]+|$)/iu;
 const no = /^(?:இல்லை|இல்ல|இல்லங்க|no)(?:[,.!…\s]+|$)/iu;
+const contrast = /^(?:ஆனால்|ஆனா|ஆனாலும்|இருந்தாலும்|but)[,\s]+/iu;
+const adverb = /^(?:இன்னும்|இன்னமும்|இதுவரை|இதுவரைக்கும்|இதுவரையில்|இப்போ|இப்போது)\s+/u;
 const correction = /^(?:தவறு|மன்னிக்கவும்|சாரி|உண்மையில்|actually|sorry|correction)[,.!…\s]+/iu;
-const unsafe = /[?]|தெரிய|இருக்கலாம்|ஒருவேளை|நினைக்கி|சொன்ன|சொல்லி|என்று|ன்னு|\b(?:if|maybe|think|said|claimed|whether|unsure)\b/iu;
+// The reported-speech suffix ன்னு also occurs inside இன்னும் (yet).
+const unsafe = /[?]|தெரிய|இருக்கலாம்|ஒருவேளை|நினைக்கி|சொன்ன|சொல்லி|என்று|ன்னு(?!ம்)|\b(?:if|maybe|think|said|claimed|whether|unsure)\b/iu;
 
 function transferStatement(statement, answering) {
-  const words = statement.replace(correction, '');
-  const body = words.replace(yes, '').replace(no, '').replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '');
+  const words = statement.replace(contrast, '').replace(correction, '');
+  const body = words.replace(yes, '').replace(no, '').replace(adverb, '')
+    .replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '').replace(adverb, '');
   const method = via.exec(body);
   const object = body.replace(via, '').trim();
-  const verb = object.replace(payment, '');
+  const verb = object.replace(payment, '').replace(adverb, '');
   // A bare verb can answer the transfer question, but an explicit object
   // such as a screenshot must never inherit "money" from the question.
   if (payment.test(object) || method || answering) {
@@ -56,6 +60,23 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
       recordsFact = { field: 'records', value, ...span(recordText) };
     }
     if (clause.question || unsafe.test(source)) continue;
+    // A correction can follow the first answer without a sentence break.
+    // Keep the subject and object intact so other people's actions and
+    // non-payment verbs cannot be mistaken for the caller's transfer.
+    let revision;
+    for (const boundary of source.matchAll(/[,\s]+/gu)) {
+      const tail = source.slice(boundary.index + boundary[0].length);
+      if (!contrast.test(tail) && !(boundary[0].includes(',') && no.test(tail))) continue;
+      if (!/\p{Script=Tamil}/u.test(tail)) continue;
+      const revised = transferStatement(tail, answering);
+      if (revised) revision = { ...revised, ...span(tail) };
+    }
+    if (revision) {
+      transfer = revision;
+      detailEnd = transfer.end;
+      timing = undefined;
+      continue;
+    }
     const time = elapsed.exec(source);
     const statement = (time ? source.replace(time[0], '') : source).trim().replace(/[,\s]+$/u, '');
     // In a mixed reply, bind an English yes only to an immediately
