@@ -308,3 +308,31 @@ test('adjacent amounts survive pauses and summaries with reformatted numeric cre
     assert.equal(view.details[0].value, 'S$4800, •••••••, 123456');
   }
 });
+
+test('suffix currencies stay visible beside a grouped OTP across pauses and summaries', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const payment of ['4800 dollars sent', '4800 SGD', '4,800.50 Singapore dollars', '4,800 USD', '4800 AUD']) {
+    for (const gap of [0, 20]) {
+      const left = 'My OTP is 987';
+      const right = ' 654. ' + payment;
+      const source = {
+        transcript: gap ? [fragment(left), fragment(right, gap)] : [fragment(left + right)],
+        details: [{ summary: '987654, S$4800' }, { value: '987654' }, { summary: left + right }],
+      };
+      const view = f.service.project(source, payment + gap);
+      await f.settle();
+      const safe = 'My OTP is •••••••. ' + payment;
+      assert.equal(view.transcript.map(item => item.text).join(''), safe);
+      assert.deepEqual(view.details, [{ summary: '••••••, S$4800' }, { value: '••••••' }, { summary: safe }]);
+      assert(f.requests.every(request => !/987|654/.test(request.text)));
+    }
+  }
+});
+
+test('a separate dashboard code stays masked when another number follows in the caption', () => {
+  const view = createOperatorTranslations().project({
+    transcript: [fragment('My OTP is 987 654. 123456 is my postal code.')],
+    details: [{ summary: '987654, S$4800' }, { value: '987 654' }],
+  });
+  assert.deepEqual(view.details, [{ summary: '••••••, S$4800' }, { value: '•••••••' }]);
+});

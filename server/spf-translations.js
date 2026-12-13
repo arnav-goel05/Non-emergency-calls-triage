@@ -70,15 +70,25 @@ function sameUtterance(source, english) {
   return words(source) === words(english);
 }
 
+// In "987 654. 4,800 dollars", the last amount has its own unit.
+// Keep the punctuation before it intact, including across caption pauses.
+const currencySuffix = /^\s*(?:sgd|usd|aud|(?:(?:singapore|us|american|australian)\s+)?dollars?)\b/i;
+const trailingAmount = /[^\p{Nd}]+(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$/u;
+
 function redact(text) {
   if (!credential.test(text)) return text;
   // Preserve UTF-16 offsets, including when a value spans caption deltas.
   return text.replace(beforeCredential, value =>
     /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
       ? value : '•'.repeat(value.length))
-    .replace(secretValue, (match, prefix, value) =>
-      /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
-        ? match : prefix + '•'.repeat(value.length));
+    .replace(secretValue, (match, prefix, value, offset, input) => {
+      if (numericValue.test(value) && currencySuffix.test(input.slice(offset + match.length))) {
+        const boundary = value.search(trailingAmount);
+        if (boundary > 0) return prefix + '•'.repeat(boundary) + value.slice(boundary);
+      }
+      return /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
+        ? match : prefix + '•'.repeat(value.length);
+    });
 }
 
 const fields = new Set(['intent', 'title', 'label', 'displayLabel', 'value', 'displayValue', 'text', 'instruction',
@@ -205,7 +215,14 @@ export function createOperatorTranslations(translate, publish) {
           if (secret === match[0]) continue;
           const split = prefix.length - match.index;
           if (numericValue.test(secret)) {
-            display.numbers.add(digitKey(secret));
+            // Captions can run into the next number without a label.
+            // A standalone field may stop at an earlier digit-group boundary.
+            let key = '';
+            for (const run of secret.matchAll(/\p{Nd}+/gu)) {
+              key += digitKey(run[0]);
+              if (key.length >= 3) display.numbers.add(key);
+            }
+            display.numbers.add(key);
             if (split > 0 && split < secret.length) display.numbers.add(digitKey(secret.slice(split)));
             continue;
           }
