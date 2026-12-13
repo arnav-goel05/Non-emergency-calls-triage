@@ -90,6 +90,47 @@ test('all speakers and every display field use English while retaining IDs, link
   assert.deepEqual(source, before);
 });
 
+test('split Tamil evidence uses one turn translation and keeps every original highlight range', async t => {
+  const english = 'Yes, via PayNow about ten minutes ago.';
+  const transcript = ['ஆமாம்', ', PayNow', ' மூலமா ஒரு', ' பத்து', ' நிமிஷ', 'ம் ஆச்ச', 'ு.'].map((text, i) => fragment(text, i));
+  const evidence = transcript.map(({ eventId, text }, i) => {
+    const start = i === 2 ? text.indexOf('ஒரு') : 0;
+    return { eventId, start, end: text.length, text: text.slice(start) };
+  });
+  const source = { transcript, details: [
+    { value: 'about ten minutes ago', evidence: evidence.slice(2) },
+    { value: 'PayNow', evidence: [{ ...evidence[1], start: 2, text: 'PayNow' }] },
+  ], nextSteps: [{ evidence: evidence.slice(3) }] };
+  const before = structuredClone(source);
+  const f = fixture(t, () => ({ language: 'ta', english }));
+  const view = () => f.service.project(source, 'a');
+  const join = row => row.evidence.map(span => span.text).join('');
+  assert.equal(join(view().details[0]), 'Translating…');
+  await f.settle();
+  const result = view();
+  assert.equal(join(result.details[0]), english);
+  assert.equal(join(result.nextSteps[0]), english);
+  assert.equal(join(result.details[1]), 'PayNow');
+  const ranges = row => row.evidence.map(({ text, ...range }) => range);
+  assert.deepEqual(ranges(result.details[0]), ranges(source.details[0]));
+  assert.deepEqual(f.requests.map(request => request.text), [transcript.map(item => item.text).join('')]);
+  assert.deepEqual(source, before);
+});
+
+test('failed turn translation keeps grouped evidence masked across split credentials', async t => {
+  const transcript = [fragment('எனக்கு OTP is 98'), fragment('7654', 1)];
+  const evidence = transcript.map(({ text, eventId }) => ({ text, eventId, start: 0, end: text.length }));
+  const source = { transcript, details: [{ evidence }] };
+  const f = fixture(t, () => { throw new Error('Unavailable'); });
+  const view = () => f.service.project(source, 'a');
+  assert.doesNotMatch(JSON.stringify(view()), /98|7654/);
+  await f.settle();
+  const result = view();
+  assert.equal(result.details[0].evidence.map(span => span.text).join(''),
+    'எனக்கு OTP is •••••• · Translation unavailable');
+  assert.deepEqual(f.requests.map(request => request.text), Array(2).fill('எனக்கு OTP is ••••••'));
+});
+
 test('bounded failure keeps originals, masks split secrets before sending and avoids repeating English', async t => {
   const f = fixture(t, text => {
     if (text.includes('OTP')) throw new Error('Unavailable');

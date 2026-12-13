@@ -149,7 +149,41 @@ function redact(text, breaks) {
 const fields = new Set(['intent', 'title', 'label', 'displayLabel', 'value', 'displayValue', 'text', 'instruction',
   'summary', 'notes', 'note', 'excerpt', 'quote', 'gaps', 'description', 'preview', 'address']);
 
+// Caption boundaries can fall inside a word. Put the turn's English once on
+// the first span and retain each source range for highlighting and seeking.
+// A standalone excerpt (e.g. a station name) still gets its own rendering.
+function englishEvidence(spans, translate, display, field, source) {
+  const output = [];
+  for (let i = 0; i < spans.length;) {
+    const first = display.turns.get(spans[i]?.eventId);
+    let end = i + 1;
+    if (first && typeof spans[i].text === 'string') {
+      while (end < spans.length) {
+        const next = display.turns.get(spans[end]?.eventId);
+        if (next?.result !== first.result || next.index !== first.index + end - i ||
+            typeof spans[end].text !== 'string') break;
+        end++;
+      }
+    }
+    const group = spans.slice(i, end);
+    const excerpt = group.length > 1 ? group.map(span =>
+      display.turns.get(span.eventId).text.slice(span.start, span.end)).join('') : '';
+    const result = first?.result;
+    if (!displayLanguage(excerpt) && !(result?.language === 'ms' && /[a-z]/i.test(excerpt))) {
+      for (const span of group) output.push(englishFields(span, translate, display, field, source));
+    } else {
+      const english = result.english ?? (result.status === 'pending' ? 'Translating…' : excerpt + ' · Translation unavailable');
+      for (let j = i; j < end; j++) output.push({ ...spans[j], text: j === i ? english : '' });
+    }
+    i = end;
+  }
+  return output;
+}
+
 function englishFields(value, translate, display, field, source = '') {
+  if (Array.isArray(value) && (field === 'evidence' || field === 'anchors')) {
+    return englishEvidence(value, translate, display, field, source);
+  }
   if (Array.isArray(value)) return value.map(item => englishFields(item, translate, display, field, source));
   if (value && typeof value === 'object') {
     // A narrow evidence excerpt can contain the value without the credential
@@ -250,7 +284,7 @@ export function createOperatorTranslations(translate, publish) {
     const translations = [];
     const timed = new Set(replay?.intervals?.map(item => item.eventId));
     const fragments = transcript.map(fragment => ({ ...fragment }));
-    const display = { captions: new Map(), masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
+    const display = { turns: new Map(), captions: new Map(), masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
     const bubbles = transcriptGroups(fragments, timed, dashboard.handoff).flat();
     // Labels can follow a value several bubbles later, even with another
     // speaker in between. Scan one continuous text per speaker, then map
@@ -329,7 +363,10 @@ export function createOperatorTranslations(translate, publish) {
       const result = lookup(['turn', group.speaker, group.streamId, events], text, language);
       if (result.language === 'ms' && result.english) display.malay.push(text);
       if (!language && result.english) display.english.set(text, result.english);
-      if (result.language) translations.push([group.fragments[0].eventId, result]);
+      if (result.language) {
+        translations.push([group.fragments[0].eventId, result]);
+        group.fragments.forEach(({ eventId, text }, index) => display.turns.set(eventId, { result, index, text }));
+      }
     }
     // Match complete codes before replacing any shorter caption fragments.
     display.secrets = [...display.secrets].sort((a, b) => b.length - a.length);
