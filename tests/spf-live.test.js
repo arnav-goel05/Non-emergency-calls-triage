@@ -500,3 +500,23 @@ test('Tamil clarification requires the transfer question in Tamil', async () => 
   assert.equal(matchesLivePrompt(prompt, 'Did you send any money?'), false);
   assert.equal(matchesLivePrompt(prompt, 'நான் கேட்கிறேன். பணம் அனுப்பினீங்களா?'), true);
 });
+
+test('a spontaneous reply anchors caption IDs only to completed audible playback near their arrival', () => {
+  for (const mode of ['completed', 'interrupted', 'stale', 'muted']) {
+    const turns = [];
+    const current = { nativeText: '', context: { currentTime: 1 }, providerMuted: mode === 'muted',
+      replay: { providerTurn: (...args) => turns.push(args) } };
+    const tracker = createLivePlaybackTracker(current, () => {}, () => {});
+    tracker.caption({ event_id: 'first', delta: ' Goodbye' });
+    current.providerMuted = false;
+    const start = mode === 'stale' ? 3000 : 1040;
+    current.context.currentTime = start / 1000;
+    tracker.sample(true, start);
+    tracker.caption({ event_id: 'last', delta: ', take care.' });
+    current.context.currentTime = (start + 960) / 1000;
+    tracker.sample(true, start + 960);
+    if (mode === 'interrupted') tracker.interrupt('local_interruption');
+    tracker.sample(false, start + 3000);
+    assert.deepEqual(turns, mode === 'completed' ? [['first', 'last', start, start + 1000]] : [], mode);
+  }
+});

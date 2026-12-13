@@ -455,8 +455,8 @@ export function createSpfPolicy(call, {
         }
         return;
       }
-      if (domain === 'scam' && !currentSpeech && !answer && scam.snapshot().bank.status === 'advice-delivered' &&
-          /\b(?:i(?:’|'| wi)ll|i am going to|i['’]m going to) (?:call|contact|ring) (?:them|(?:my |the )?bank)\b/i.test(assertions)) {
+      if (domain === 'scam' && !currentSpeech && !answer && !recovery.hasActivePlayback() && scam.snapshot().bank.status === 'advice-delivered' &&
+          /\b(?:i(?:’|'| wi)ll|i am going to|i['’]m going to) (?:keep (?:them|both|it) and )?(?:call|contact|ring|phone) (?:them|(?:my |the )?bank)\b/i.test(callerAssertions(current.text, { omitReportedClaims: true }))) {
         call.speak({ id: 'scam-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }

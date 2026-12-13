@@ -50,9 +50,13 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
     if (!source) continue;
     const start = clause.start + clause.text.indexOf(source);
     const span = quote => ({ start: start + source.indexOf(quote), end: start + source.indexOf(quote) + quote.length });
+    // Speech captions may join the statement and “should I keep both?” without punctuation.
+    const both = source.search(/\s+(?:இரண்டையும்|ரெண்டையும்)\s+/u);
     const comma = source.lastIndexOf(',');
     const recordText = comma >= 0 && retain.test(source.slice(comma + 1))
-      ? source.slice(0, comma).trimEnd() : clause.question ? '' : source;
+      ? source.slice(0, comma).trimEnd()
+      : both >= 0 && retain.test(source.slice(both)) ? source.slice(0, both)
+      : clause.question ? '' : source;
     if (!unsafe.test(recordText) && mentionsTamilRecords(recordText)) {
       const screenshot = /ஸ்கிரீன்|ஸ்க்ரீன்|screenshot/iu.test(recordText);
       const chat = /உரையாட|சாட்|மெசேஜ்|செய்தி|chat|messages?/iu.test(recordText);

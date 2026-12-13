@@ -1241,3 +1241,25 @@ test('a comma before the Tamil retention question preserves the records assertio
     assert.equal(row.evidence[0].text, statement);
   }
 });
+
+test('mic records survive an unpunctuated Tamil question and a coordinated English bank commitment', () => {
+  const statement = 'என்னிடம் WhatsApp செய்தியும் screenshot-உம் இருக்கு';
+  for (const nativeReply of [false, true]) {
+    const run = afterTransferQuestion('ஆமாம், நான் PayNow மூலம் பணம் அனுப்பினேன் சுமார் பத்து நிமிடங்களுக்கு முன்பு');
+    run.playback('scam-bank-first', 'started');
+    run.playback('scam-bank-first', 'completed');
+    run.fragment(' ' + statement + ' இரண்டையும் வைத்திருக்க வேண்டுமா');
+    run.advance(2550);
+    const answer = run.speech.at(-1).id;
+    assert.match(answer, /^scam-evidence-answer:ta:/);
+    run.playback(answer, 'started');
+    run.playback(answer, 'completed');
+    run.fragment(' Thanks, I’ll keep them and phone my bank right away. Goodbye');
+    if (nativeReply) run.playback('provider-3', 'started');
+    run.advance(3400);
+    const row = scamRows(run.state).find(row => row.label === 'Supporting records');
+    assert.equal(row?.value, 'Chat and screenshot');
+    assert.equal(row.evidence[0].text, statement);
+    assert.equal(run.speech.filter(item => item.id.startsWith('scam-close:')).length, nativeReply ? 0 : 1);
+  }
+});

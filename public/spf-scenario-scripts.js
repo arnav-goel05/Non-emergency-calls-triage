@@ -43,7 +43,10 @@ export const scenarioScripts = {
       },
       {
         expect: 'Atlas to finish the English closing reply',
-        until: ({ output }) => ended(output, /^scam-close:/),
+        until: ({ output, snapshot, closingCallerCaptionIds }) => ended(output, /^scam-close:/) ||
+          Boolean(closingCallerCaptionIds && snapshot?.transcript?.some(item =>
+            item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)) &&
+            output.some(item => item.startedThisTurn && item.spontaneousReply && item.state === 'ended')),
       },
     ],
   },

@@ -7,6 +7,7 @@ const sampleMs = 40;
 // as a playback estimate and keep late provider speech evidence in that window.
 const outputQuietMs = 1900;
 const outputDrainMs = 240;
+const spontaneousCaptionToleranceMs = 240;
 const outputDelayMs = 200;
 const outputProofGraceMs = 120;
 const outputProofMs = 900;
@@ -58,7 +59,22 @@ export function createSpfPlaybackTracker(emit) {
 // Associate caption fragments with measured playout. A cue can have its own
 // provider segment without settling the authorized application question.
 export function createLivePlaybackTracker(current, playback, scenarioOutput) {
+  // A spontaneous reply can start before policy settles the caller's captions.
+  // Only anchor a contiguous, ungated caption range near the measured onset.
+  let spontaneous;
   const tracker = createSpfPlaybackTracker((event) => {
+    if (event.state === 'started' && !current.livePrompt) {
+      spontaneous ??= {};
+      spontaneous.start = current.context.currentTime * 1000;
+    } else if (event.state !== 'started') {
+      if (event.state === 'completed' && !current.livePrompt && spontaneous?.first &&
+          Math.abs(spontaneous.receipt - spontaneous.start) <= spontaneousCaptionToleranceMs &&
+          spontaneous.lastReceipt <= spontaneous.end + spontaneousCaptionToleranceMs && !spontaneous.gated) {
+        event.spontaneousReply = true;
+        current.replay?.providerTurn(spontaneous.first, spontaneous.last, spontaneous.start, spontaneous.end);
+      }
+      spontaneous = undefined;
+    }
     const prompt = current.livePrompt;
     if (prompt?.requested && event.state === 'started') {
       prompt.segment = event.id;
@@ -102,6 +118,14 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
       const id = tracker.currentId();
       if (id) scenarioOutput(current, { id, state: 'started' });
       const prompt = current.livePrompt;
+      if (!prompt && event.delta.trim()) {
+        spontaneous ??= {};
+        spontaneous.first ??= event.event_id;
+        spontaneous.lastReceipt = current.context.currentTime * 1000;
+        spontaneous.receipt ??= spontaneous.lastReceipt;
+        spontaneous.last = event.event_id;
+        if (current.providerMuted || current.providerNeedsDrain) spontaneous.gated = true;
+      }
       if (prompt?.requested && !prompt.captureController && event.delta.trim()) {
         prompt.firstCaption ??= event.event_id;
         prompt.lastCaption = event.event_id;
@@ -116,7 +140,11 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
       }
     }
   }
-  return { ...tracker, caption };
+  function sample(audible, time) {
+    tracker.sample(audible, time);
+    if (audible && spontaneous) spontaneous.end = current.context.currentTime * 1000 + sampleMs;
+  }
+  return { ...tracker, caption, sample };
 }
 
 function token() {
@@ -241,18 +269,19 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     return queued(run, 'media', { kind: 'media', state, reason, browserTimeMs }).catch(() => {});
   }
 
-  function scenarioOutput(current, { id, state }, text) {
+  function scenarioOutput(current, { id, state, spontaneousReply }, text) {
     if (!current.synthetic) return;
     const channel = id.startsWith('provider-') ? 'native' : 'local';
     onScenarioOutput?.({
       id, text: text ?? (channel === 'native' ? current.nativeText : current.local?.text),
-      channel, state: ({ started: 'playing', completed: 'ended' })[state] ?? state,
+      channel, ...(spontaneousReply && { spontaneousReply }), state: ({ started: 'playing', completed: 'ended' })[state] ?? state,
     });
   }
 
   function playback(current, values, text) {
     // A scenario can hang up synchronously when it sees this completion.
-    const report = queued(current, 'media', { kind: 'playback', ...values });
+    const { spontaneousReply, ...playout } = values;
+    const report = queued(current, 'media', { kind: 'playback', ...playout });
     scenarioOutput(current, values, text);
     return report.then(() => true, () => false);
   }
