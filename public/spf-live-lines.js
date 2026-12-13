@@ -120,9 +120,13 @@ function hasDelivery(text, matches) {
 function repeatRequest(clause) {
   // Match the caller's requested action from the start of the clause. Atlas
   // offering to repeat itself or excusing a repeat cannot advance recovery.
-  const action = clause.replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, '')
-    .replace(/^would you mind (repeat|say|try)ing\b/i, '$1');
-  if (/^(?:repeat|try again)\b/i.test(action)) return true;
+  const action = clause.replace(/^would you mind (repeat|say|try)ing\b/i, '$1')
+    .replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, '');
+  // A bare “Repeat” could still become “Repeat requests” as captions stream.
+  if (/^repeat\b/i.test(action)) {
+    return action !== clause || /^repeat (?:that|it|this|your|the|please|once|again)\b/i.test(action);
+  }
+  if (/^try again\b/i.test(action)) return true;
   if (/^say (?:it|that|this) (?:again|once (?:more|again)|one more time|(?:a (?:bit|little) )?(?:slower|louder|more (?:clearly|slowly)))\b/i.test(action)) return true;
 
   const mandarin = clause.replace(/\s/g, '');
@@ -135,7 +139,9 @@ function hasRepeatRequest(text) {
   // Keep the hesitation in “a bit more, once more” in the same clause.
   const caption = text.normalize('NFC').replace(/[。！？]/g, '.').replace(/，/g, ',')
     .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more');
-  return hasDelivery(caption, repeatRequest);
+  // “What you said” is the object here. Keep any preceding recap intact.
+  const request = caption.replace(/\b(repeat(?:ing)?|say(?:ing)?) what you (?:just )?said\b/gi, '$1 that');
+  return hasDelivery(request, repeatRequest);
 }
 
 const promptChecks = [

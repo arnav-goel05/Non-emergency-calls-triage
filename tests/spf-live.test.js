@@ -616,6 +616,8 @@ test('repeat recovery requires a request directed at the caller in the establish
     'I didn’t quite hear that. Could you say it a bit more clearly, once more?',
     'I didn’t catch that. Could you say that a little louder?',
     'Could you repeat that?', 'Please try again.', 'Could you say it once more?',
+    'Would you mind repeating that?', 'Would you mind saying that again?', 'Would you mind trying again?',
+    'Could you repeat what you said?', 'Please repeat.', 'Repeat that, please.',
     '不好意思，我没听清楚。您能再说一遍吗？', '请再说一次。',
     'Maaf, saya kurang jelas. Boleh awak ulang sekali lagi?', 'Tolong ulang semula.',
     'மன்னிக்கவும், சரியாகக் கேட்கவில்லை. மீண்டும் சொல்ல முடியுமா?', 'இன்னொரு முறை சொல்லுங்கள்.',
@@ -623,6 +625,16 @@ test('repeat recovery requires a request directed at the caller in the establish
   for (const caption of [
     'You don’t need to repeat that.', 'I’ll repeat that.', 'Could you please not repeat that?',
     'I can try again.', 'Repeating that won’t help.', 'You asked, could you repeat that?', 'Could you say that',
+    'You asked, could you repeat what you said?', 'You said, would you mind repeating that?',
     '不用再说一遍。', 'Saya akan ulang sekali lagi.', 'நான் மீண்டும் சொல்கிறேன்.',
   ]) assert.equal(matchesLivePrompt(prompt, caption), false, caption);
+});
+
+test('a description of repeat requests never releases recovery audio while streaming', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  const caption = 'Repeat requests are unnecessary.';
+  for (let end = 1; end <= caption.length; end++) {
+    const prefix = caption.slice(0, end);
+    assert.equal(matchesLivePrompt({ id: 'recovery-repeat-request' }, prefix), false, prefix);
+  }
 });
