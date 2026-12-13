@@ -1,4 +1,4 @@
-import { doubtfulMrtClaim, mandarinAlighting, mrtCorrection } from './spf-mrt-mandarin.js';
+import { mandarinAlighting, mandarinClaim, mrtCorrection } from './spf-mrt-mandarin.js';
 import {
   findMrtLines, findMrtOperators, getMrtLine, getMrtOperator,
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
@@ -72,10 +72,13 @@ export function identifiesMrtLoss(text) {
     callerClauses(text).some(clause => !clause.question && ITEM_STILL_ON_RAIL.test(clause.text)));
 }
 
-function lostItemMentions(text) {
+const BACKPACK_DESCRIPTION = /^\s*it(?:['’]s| is| was) a (?<item>(?:gr[ae]y|black|blue|red|green|white|brown) backpack)\s*$/diu;
+
+function lostItemMentions(text, previous) {
+  const patterns = /^(?:bag|backpack)$/i.test(previous) ? [...ITEM_MENTIONS, BACKPACK_DESCRIPTION] : ITEM_MENTIONS;
   return callerClauses(text).flatMap(clause => {
     if (clause.question) return [];
-    const match = ITEM_MENTIONS.map(pattern => pattern.exec(clause.text)).find(Boolean);
+    const match = patterns.map(pattern => pattern.exec(clause.text)).find(Boolean);
     const intro = match && clause.text.slice(0, match.index);
     if (!match || META_THEFT.test(intro) || REPORTED_ASSERTION.test(intro)) return [];
     const value = match.groups.item.trim();
@@ -89,7 +92,7 @@ function lostItemMentions(text) {
 }
 
 export function captureLostItem(ledger, text, evidence) {
-  const item = lostItemMentions(text).at(-1);
+  const item = lostItemMentions(text, ledger.get(LOST_PROPERTY_FIELDS.item)?.value).at(-1);
   if (!item) return;
   applyLostPropertyProposal(ledger, {
     field: LOST_PROPERTY_FIELDS.item, value: item.value, evidence: evidence(item.start, item.end),
@@ -152,7 +155,6 @@ function clauseBefore(text, position) {
 }
 
 function negatedMention(text, mention) {
-  if (/(?:不是|并非|並非|没坐|沒坐|不在|不是坐)\s*$/u.test(text.slice(0, mention.start))) return true;
   const before = clauseBefore(text, mention.start);
   const after = text.slice(mention.end).split(/[,.;!?\n]|\b(?:but|instead)\b/i)[0];
   return /\b(?:not|never|wasn't|isn't|weren't|rather than|instead of)\s+(?:(?:on|at|near|inside|in|from)\s+)?(?:the\s+)?$/i.test(before) ||
@@ -172,27 +174,32 @@ function mentionMatches(value, mention, discover) {
 
 function directoryMentions(text, discover) {
   const candidates = discover(text)
-    .filter((mention) => !negatedMention(text, mention) && !otherTravellerMention(text, mention.start));
+    .filter((mention) => !negatedMention(text, mention) && !otherTravellerMention(text, mention.start) &&
+      mandarinClaim(text, mention) !== 'excluded');
   const firstCurrent = candidates.findLastIndex((mention, index) => {
     if (index === 0) return false;
     const transition = text.slice(candidates[index - 1].end, mention.start);
-    return CORRECTION.test(transition) && !UNCERTAIN.test(transition) && !/\bor\b/i.test(transition);
+    return (CORRECTION.test(transition) || mrtCorrection.test(transition)) && !UNCERTAIN.test(transition) && !/\bor\b/i.test(transition);
   });
   return candidates.slice(Math.max(0, firstCurrent));
 }
 
-function competingLines(text) {
-  return [...new Set(directoryMentions(text, findMrtLines).map(({ id }) => id))];
+// The same name can occur in a denial and an assertion. Match by position
+// in the original stream, including when the name spans caption fragments.
+function coveredByEvidence(mention, ranges) {
+  return mention.start >= ranges[0].start && mention.end <= ranges.at(-1).end;
 }
 
-function validateDirectoryFact({ text, context, value }, discover) {
-  const supplied = discover(text);
-  if (!supplied.length) return null;
-  if (/\p{Script=Han}/u.test(context) && doubtfulMrtClaim(context)) return null;
+function competingLines(context, ranges) {
+  const candidates = directoryMentions(context, findMrtLines).filter(line => coveredByEvidence(line, ranges));
+  return [...new Set(candidates.map(({ id }) => id))];
+}
+
+function validateDirectoryFact(context, ranges, value, discover) {
   const candidates = directoryMentions(context, discover);
   const last = candidates.at(-1);
-  if (!last || !mentionMatches(normalized(value), last, discover) ||
-      !supplied.some((mention) => mention.id === last.id && !negatedMention(text, mention))) return null;
+  if (!last || mandarinClaim(context, last) !== 'asserted' || !mentionMatches(normalized(value), last, discover) ||
+      !candidates.some(mention => mention.id === last.id && coveredByEvidence(mention, ranges))) return null;
   if (new Set(candidates.map(({ id }) => id)).size > 1) return null;
   return {
     value: last.id,
@@ -243,7 +250,7 @@ function latestTheftAssertion(text) {
   return null;
 }
 
-function validateProposal({ field, value, text, context, contextRanges }, questionRoute) {
+function validateProposal({ field, value, text, context, contextRanges }, questionRoute, previous) {
   if (typeof value !== 'string' || !value.trim() || value.length > 180) return null;
   const assertions = callerAssertionEvidence({ text, context, contextRanges });
   const exact = assertions.exact.replace(/[’]/g, "'");
@@ -255,26 +262,26 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
         ? { value: 'mrt-lost-property' }
         : null;
     case LOST_PROPERTY_FIELDS.line:
-      return validateDirectoryFact({ text: exact, context: conversation, value }, findMrtLines);
+      return validateDirectoryFact(conversation, contextRanges, value, findMrtLines);
     case LOST_PROPERTY_FIELDS.operator:
-      return validateDirectoryFact({ text: exact, context: conversation, value }, findMrtOperators);
+      return validateDirectoryFact(conversation, contextRanges, value, findMrtOperators);
     case LOST_PROPERTY_FIELDS.routeUncertainty: {
-      const candidates = competingLines(exact);
+      const candidates = competingLines(conversation, contextRanges);
       if (candidates.length > 1) return { value: candidates.join('|'), uncertain: true };
       const [line] = directoryMentions(exact, findMrtLines).slice(-1);
       const [operator] = directoryMentions(exact, findMrtOperators).slice(-1);
       const definite = [
-        line && validateDirectoryFact({ text: exact, context: conversation, value: line.id }, findMrtLines),
-        operator && validateDirectoryFact({ text: exact, context: conversation, value: operator.id }, findMrtOperators),
+        line && validateDirectoryFact(conversation, contextRanges, line.id, findMrtLines),
+        operator && validateDirectoryFact(conversation, contextRanges, operator.id, findMrtOperators),
       ].some(candidate => candidate && !candidate.uncertain);
       return definite ? { value: 'resolved' } : null;
     }
     case LOST_PROPERTY_FIELDS.routeUnable:
       return questionRoute === 'clarify-operator' &&
-        (ROUTE_UNKNOWN_REPLY.test(exact.trim()) || competingLines(exact).length > 1)
+        (ROUTE_UNKNOWN_REPLY.test(exact.trim()) || competingLines(conversation, contextRanges).length > 1)
         ? { value: 'unknown', uncertain: true } : null;
     case LOST_PROPERTY_FIELDS.item: {
-      const mention = lostItemMentions(conversation).at(-1);
+      const mention = lostItemMentions(conversation, previous?.value).at(-1);
       return mention && normalized(mention.value) === clean && normalized(exact) === clean
         ? { value: exact.trim(), uncertain: mention.uncertain, affectsRouting: false } : null;
     }
@@ -290,7 +297,7 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
     }
     case LOST_PROPERTY_FIELDS.alighting: {
       const match = mandarinAlighting(conversation, questionRoute === 'form-station');
-      if (match && value === match.value && exact === conversation.slice(match.start, match.end)) {
+      if (match && value === match.value && coveredByEvidence(match, contextRanges) && exact === conversation.slice(match.start, match.end)) {
         return { value, affectsRouting: false };
       }
       // English alighting evidence uses the standard journey validator.
@@ -312,8 +319,8 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
 export function applyLostPropertyProposal(ledger, proposal, { questionRoute, refreshRouteEvidence } = {}) {
   const evidence = proposal?.evidence ?? ledger.findEvidence(proposal?.quote, { streamId: proposal?.streamId });
   return ledger.propose({ ...proposal, evidence }, (input) => {
-    const validated = validateProposal(input, questionRoute);
     const previous = ledger.get(input.field);
+    const validated = validateProposal(input, questionRoute, previous);
     const station = [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting, LOST_PROPERTY_FIELDS.station].includes(input.field);
     const directory = [LOST_PROPERTY_FIELDS.line, LOST_PROPERTY_FIELDS.operator].includes(input.field);
     if (validated?.negated && (!previous || normalized(previous.value) !== normalized(validated.value))) return null;

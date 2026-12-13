@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createEvidenceLedger } from '../server/spf-evidence.js';
+import { applyLostPropertyProposal as apply, captureLostItem } from '../server/spf-lost-property.js';
+
+function setup(text) {
+  const ledger = createEvidenceLedger();
+  ledger.appendFragment({ eventId: 'previous', speaker: 'caller', text: 'North South Line', offsetMs: 0 });
+  assert.ok(apply(ledger, { field: 'mrtLine', value: 'north-south', quote: 'North South Line' }).ok);
+  ledger.appendFragment({ eventId: 'reply', speaker: 'caller', text, offsetMs: 100 });
+  return ledger;
+}
+
+test('Mandarin denials, hearsay and guesses cannot establish a route from a narrow quote', () => {
+  for (const text of ['我没有坐滨海市区线。', '他坐的是滨海市区线。', '我应该是坐滨海市区线吧。',
+    '我不是坐的滨海市区线。', '她搭的是滨海市区线。', '我没搭滨海市区线。']) {
+    const ledger = setup(text);
+    assert.equal(apply(ledger, { field: 'mrtLine', value: 'downtown', quote: '滨海市区线', correction: true }).ok, false, text);
+    assert.equal(ledger.get('mrtLine').value, 'north-south');
+  }
+});
+
+test('only the caller’s own alternatives create route uncertainty', () => {
+  for (const text of ['朋友说是滨海市区线或者南北线。', '如果是滨海市区线或者南北线怎么办？']) {
+    const ledger = setup(text);
+    for (const field of ['mrtRouteUncertainty', 'mrtRouteUnable']) {
+      for (const quote of [text, '滨海市区线或者南北线']) {
+        assert.equal(apply(ledger, { field, value: 'unknown', quote }, { questionRoute: 'clarify-operator' }).ok, false, text);
+      }
+    }
+    assert.equal(ledger.snapshot().routingRevision, 1);
+  }
+  const quote = '我可能坐了滨海市区线或者南北线。';
+  assert.equal(apply(setup(quote), { field: 'mrtRouteUncertainty', value: 'unknown', quote }).fact.status, 'uncertain');
+});
+
+test('Mandarin corrections retain only the current line, even before an unrelated question', () => {
+  for (const text of ['我说错了，是滨海市区线。', '南北线，说错了，滨海市区线。',
+    '我记错了，我坐的是滨海市区线。那填表的时候要写什么？', '我坐的不是南北线，是滨海市区线。']) {
+    const ledger = setup(text);
+    const route = apply(ledger, { field: 'mrtLine', value: 'downtown', quote: '滨海市区线', correction: true });
+    assert.equal(route.fact?.status, 'confirmed', text);
+    assert.equal(route.fact.evidence[0].text, '滨海市区线');
+    assert.equal(apply(ledger, { field: 'mrtRouteUncertainty', value: 'unknown', quote: text }).fact?.value, 'resolved', text);
+  }
+});
+
+test('Bugis alighting needs an affirmative, unretracted statement', () => {
+  for (const text of ['我没有在武吉士站下车。', '我在武吉士站下车，不对，是在别的站下车。', '他在武吉士站下车。']) {
+    assert.equal(apply(setup(text), { field: 'mrtAlightingStation', value: 'Bugis', quote: '武吉士站' },
+      { questionRoute: 'form-station' }).ok, false, text);
+  }
+  const ledger = setup('我在武吉士站下车。那填表的时候要写什么？');
+  assert.ok(apply(ledger, { field: 'mrtAlightingStation', value: 'Bugis', quote: '武吉士站' }).ok);
+});
+
+test('an explicit backpack description refines a generic bag without changing routing', () => {
+  const ledger = createEvidenceLedger();
+  function capture(eventId, text, offsetMs) {
+    ledger.appendFragment({ eventId, speaker: 'caller', text, offsetMs });
+    captureLostItem(ledger, text, (start, end) => [{ eventId, start, end }]);
+  }
+  capture('opening', 'I think I left my bag on the MRT.', 0);
+  capture('reply', "No, I don't think anyone took it. It's a grey backpack.", 100);
+  assert.equal(ledger.get('lostItem').value, 'grey backpack');
+  assert.equal(ledger.get('lostItem').evidence[0].text, 'grey backpack');
+  assert.equal(ledger.snapshot().routingRevision, 0);
+});
+
+test('a later denied repetition cannot be used as the evidence for an earlier assertion', () => {
+  const name = '滨海市区线';
+  const text = '我坐的是滨海市区线。他没有坐滨海市区线。';
+  const ledger = setup(text);
+  const route = start => apply(ledger, { field: 'mrtLine', value: 'downtown',
+    evidence: [{ eventId: 'reply', start, end: start + name.length }] });
+  assert.equal(route(text.lastIndexOf(name)).ok, false);
+  assert.equal(route(text.indexOf(name)).ok, true);
+});
