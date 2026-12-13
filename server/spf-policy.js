@@ -28,7 +28,9 @@ const clarification = { id: 'clarify-request', kind: 'question', text: 'What do 
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|ah+|eh+|erm+|mm+|huh|mhm|ahem|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
 // GPT-Live can end a nonlexical caption before writing the closing bracket.
-const providerNoiseCue = /^\[[ \t]{0,8}(?:clear(?:s|ing)? (?:the )?throat|cough(?:s|ing)?|breath(?:ing)?|(?:background )?noise)[ \t]{0,8}\]?$/i;
+const providerNoise = /\[[ \t]{0,8}(?:clear(?:s|ing)? (?:the )?throat|cough(?:s|ing)?|sigh(?:s|ing)?|breath(?:ing)?|(?:background )?noise)[ \t]{0,8}/i;
+const providerNoiseCue = new RegExp('^' + providerNoise.source + '\\]?$', 'i');
+const embeddedNoise = new RegExp(providerNoise.source + '\\]', 'gi');
 // Translate a span of concatenated provider text to exact, contiguous caller fragments.
 function excerpt(fragments) {
   let text = '';
@@ -397,7 +399,9 @@ export function createSpfPolicy(call, {
     }
     const noise = providerNoiseCue.test(current.text.trim());
     if (noise && (!speechActivity || !fragments.every(fragment => fragment.speechActivity === speechActivity))) return;
-    if (noise || unclearCue.test(text) || incompleteRequest.test(text.replace(recoveryPreface, ''))) {
+    // Only remove closed, recognized markers for recovery. Keep caller evidence and offsets intact.
+    const recoveryText = text.replace(embeddedNoise, ' ').trim().replace(/\s+/g, ' ');
+    if (noise || unclearCue.test(recoveryText) || incompleteRequest.test(recoveryText.replace(recoveryPreface, ''))) {
       const assessment = { ...analysis, intent: 'unclear_speech' };
       if (recovery.assess(assessment)) return;
       if (recovery.hasActivePlayback()) {

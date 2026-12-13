@@ -2192,6 +2192,32 @@ test('SPF uses an observed burst for a truncated noise caption and preserves sub
   }
 });
 
+test('SPF keeps nonverbal captions as evidence while recognizing an unfinished repeat', async t => {
+  const call = await scenario(t, { scenarioId: 'unclear-call' });
+  call.say('Hi, sorry ah, I’m calling about—');
+  await call.play('recovery-repeat-request');
+  const repeat = call.say(' [sigh', " ]It's about what happened at");
+  const state = await call.state();
+  assert.equal(state.handoff?.priority, 'ordinary');
+  assert.equal(state.conversationStatus, 'unclear-after-repeat');
+  assert.deepEqual(state.handoff.evidenceIds, repeat.map(event => event.event_id));
+  const evidence = state.transcript.filter(entry => state.handoff.evidenceIds.includes(entry.eventId));
+  assert.deepEqual(evidence.map(entry => entry.text), repeat.map(event => event.delta));
+  assert.deepEqual(state.details, []);
+  assert.equal((await call.speech()).id, 'handoff-notice');
+});
+
+test('SPF retains clear facts after a nonverbal marker on the second attempt', async t => {
+  const call = await scenario(t);
+  call.say('Hi, [cough]I’m calling about—');
+  await call.play('recovery-repeat-request');
+  call.say(" [sigh ]It's about what happened at the station. I left a backpack on the MRT.");
+  const state = await call.state();
+  assert.equal(state.handoff, null);
+  assert.equal(state.intent, 'MRT lost property');
+  assert.equal(state.conversationStatus, null);
+});
+
 test('SPF accepts a complete request after a hesitant Singlish greeting without asking for a repeat', async t => {
   const call = await scenario(t);
   call.say('Hi, sorry ah, I’m calling about a backpack I left on the MRT.');
