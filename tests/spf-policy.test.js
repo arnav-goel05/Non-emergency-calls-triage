@@ -1683,7 +1683,8 @@ test('original Mandarin theft evidence and line correction survive the English f
 
 test('MRT switches reject hypothetical items and reported, uncertain or conflicting Mandarin theft', () => {
   assert.equal(liveTurns().say('If I got off the train without my wallet, who would I call?'), undefined);
-  for (const claim of ['“没有被偷”', '朋友说没有被偷', '没有被偷吗？', '可能没有被偷', '没有被偷，但是可能被偷了']) {
+  for (const claim of ['“没有被偷”', '朋友说没有被偷', '没有被偷吗？', '可能没有被偷', '没有被偷，但是可能被偷了',
+    '没有被偷，应该吧。', '没有被偷，我不確定。', '没有被偷，是朋友告诉我的。']) {
     const { say, row } = liveTurns();
     say('I exited the train without my red wallet.');
     say(claim);
@@ -1721,7 +1722,9 @@ test('Malay safety and home address retain their own spans through English noise
 });
 
 test('Malay quoted or qualified safety does not unlock mediation or misplace the caller', async () => {
-  for (const claim of ['“Kami semua selamat”', 'Mungkin kami semua selamat', 'Kami semua selamat?', 'Dia kata, kami semua selamat', 'Kami semua tidak selamat']) {
+  for (const claim of ['“Kami semua selamat”', 'Mungkin kami semua selamat', 'Kami semua selamat?', 'Dia kata, kami semua selamat', 'Kami semua tidak selamat',
+    'Kami semua selamat, tapi anak saya tidak selamat.', 'Dia beritahu saya, kami semua selamat.',
+    'Kami semua selamat. Kami tidak selamat.', 'Dia beritahu saya. Kami semua selamat.']) {
     const { say, row, state } = liveTurns();
     say('Jiran saya bising setiap malam.');
     say(claim);
@@ -1733,4 +1736,23 @@ test('Malay quoted or qualified safety does not unlock mediation or misplace the
   say('Bunyi itu di Blok dua ratus lima belas, Tampines Street 21.');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(lookups, [['Block 215 Tampines Street 21', 'incident']]);
+});
+
+test('English safety replies switch the Malay timing prompt back to English', () => {
+  for (const claim of ['No one is in danger.', 'English please, no one is in danger.']) {
+    const { say, row } = liveTurns();
+    assert.equal(say('Jiran saya bising.').id, 'neighbour-safety:ms');
+    assert.match(say(claim)?.text ?? '', /when.*noise/i, claim);
+    assert.match(row('Current safety').value, /^no one is in danger$/i);
+    assert.equal(say('Every night.').id, 'neighbour-community-resolution');
+  }
+});
+
+test('a comma after the Malay request preserves the original complaint and safety spans', () => {
+  const { say, row } = liveTurns();
+  assert.equal(say('Boleh cakap Melayu, jiran saya selalu buat bising pada waktu malam').id, 'neighbour-safety:ms');
+  assert.equal(say('Tiada sesiapa dalam bahaya, kami tinggal di Blok seratus lapan puluh tiga, Toa Payoh Central').id, 'neighbour-community-resolution');
+  assert.equal(row('Complaint').value, 'jiran saya selalu buat bising pada waktu malam');
+  assert.equal(row('Current safety').value, 'Tiada sesiapa dalam bahaya');
+  assert.equal(row('Caller location').evidence.map(e => e.text).join(''), 'Blok seratus lapan puluh tiga, Toa Payoh Central');
 });
