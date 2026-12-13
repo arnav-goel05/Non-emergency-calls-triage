@@ -25,11 +25,21 @@ export function needsVerifiedLiveSpeech(id) {
     id === 'demo-disclosure' || id === 'recovery-silence-check' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
 }
 
+function exactWords(text) {
+  return text.normalize('NFC').toLowerCase().replace(/[\p{P}\s]/gu, '');
+}
+
+// Only these first attempts can receive an unheard retry from the server.
+// Caption deltas append, so even a long pause cannot disqualify a prefix.
+export function hasMandarinMismatch(id, expected, heard) {
+  return /^(?:lost-property:\d+:sbs-transit(?::resume-\d+)?|lost-form-(?:station|answer):\d+):zh$/.test(id) &&
+    !exactWords(expected).startsWith(exactWords(heard));
+}
+
 export function verifiesLiveSpeech(id, expected, heard) {
   if (id === 'demo-disclosure') return verifiedDisclosure(heard);
   if (id === 'recovery-silence-check' || exactIntake.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
-    const words = text => text.normalize('NFC').toLowerCase().replace(/[\p{P}\s]/gu, '');
-    return Boolean(words(expected)) && words(heard) === words(expected);
+    return Boolean(exactWords(expected)) && exactWords(heard) === exactWords(expected);
   }
   const caption = heard.replace(/[’‘]/g, "'");
   // A brief acknowledgment can precede the requested Live readout.

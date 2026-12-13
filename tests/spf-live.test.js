@@ -568,6 +568,23 @@ test('a truncated farewell keeps its actual short duration for replay and scenar
   assert.equal(events.at(-1).durationMs, 320);
 });
 
+test('early mismatch detection is limited to retryable Mandarin lines and ignores normalized prefixes', async () => {
+  const { hasMandarinMismatch } = await import('../public/spf-live-lines.js');
+  for (const id of ['lost-property:5:sbs-transit:zh', 'lost-property:5:sbs-transit:resume-1:zh',
+    'lost-form-station:5:zh', 'lost-form-answer:6:zh']) {
+    const expected = '您在武吉士站下车。';
+    for (const prefix of ['', ' ，', ' 您 在,武吉士', '您在武吉士站下车!']) {
+      assert.equal(hasMandarinMismatch(id, expected, prefix), false);
+    }
+    assert.equal(hasMandarinMismatch(id, expected, '您在武吉士站上'), true);
+    assert.equal(hasMandarinMismatch(id, expected, expected + '谢谢'), true);
+    assert.equal(hasMandarinMismatch(id + ':retry-1', expected, '嗯'), false);
+  }
+  for (const id of ['lost-property:5:clarify-theft:zh', 'lost-form-answer:6', 'demo-disclosure']) {
+    assert.equal(hasMandarinMismatch(id, '请问', '谢谢'), false);
+  }
+});
+
 test('verified multilingual speech rejects altered words, prefixes and incomplete passages', async () => {
   const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
   for (const [id, expected, changed] of [

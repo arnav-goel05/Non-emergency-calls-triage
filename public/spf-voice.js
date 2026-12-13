@@ -1,5 +1,5 @@
 import { createPauseObserver } from './spf-observations.js';
-import { ATLAS_DISCLOSURE, matchesLivePrompt, needsVerifiedLiveSpeech, verifiesLiveSpeech } from './spf-live-lines.js';
+import { ATLAS_DISCLOSURE, hasMandarinMismatch, matchesLivePrompt, needsVerifiedLiveSpeech, verifiesLiveSpeech } from './spf-live-lines.js';
 import { createSpfReplayCapture } from './spf-replay-capture.js';
 
 const sampleMs = 40;
@@ -813,6 +813,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         if (current.providerOutput?.input.measure() > 0.003) {
           heardAt = performance.now();
           firstVoiceAt ??= heardAt;
+        } else if (heardAt !== undefined &&
+            performance.now() - Math.max(heardAt, current.lastProviderCaption ?? -Infinity) >= outputQuietMs &&
+            hasMandarinMismatch(item.id, item.text, current.checkedCaption)) {
+          throw new Error('The spoken guidance did not match the approved line.');
         }
         await pause();
       }
