@@ -9,7 +9,7 @@ const callerAddress = 'Yes, that’s right.';
 
 // Replay can associate a short listening cue with audio too. Only a complete
 // farewell can finish the scenario in place of the verified closing prompt.
-function spokenFarewell(item) {
+export function spokenFarewell(item) {
   if (!item.startedThisTurn || !item.spontaneousReply || item.state !== 'ended') return false;
   const text = item.text?.trim().replace(/[’‘]/g, "'").replace(/[,.!\s]+/g, ' ').trim();
   // Captions can arrive in full before audio cuts out. Allow up to 250 words

@@ -3340,3 +3340,31 @@ test('completed live reply and caller pause survive replay in transcript order e
   assert.deepEqual(review.observations, expected);
   assert.deepEqual(review.replay.intervals.map(item => item.eventId), [input, input, output, output]);
 });
+
+test('a Mandarin correction supersedes an in-flight alighting lookup without display translation', async t => {
+  let finishOld;
+  const call = await scenario(t, {
+    resolveLocation: name => name === 'Bugis'
+      ? { label: 'Bugis MRT', latitude: 1.3, longitude: 103.856, precision: 'point' }
+      : new Promise(resolve => { finishOld = resolve; }),
+  });
+  call.say('I left my bag on the North South Line MRT. Nobody took it. I got off at Rochor.');
+  await call.play((await call.speech()).id);
+  assert.equal(typeof finishOld, 'function');
+  const journey = async () => (await call.state()).details.find(row => row.label === 'MRT line');
+  for (const text of ['我朋友说是滨海市区线。', '“是滨海市区线”', '可能是滨海市区线。', '我不是在武吉士站下车。']) {
+    call.say(text);
+    assert.equal((await journey()).value, 'North-South Line');
+    assert.equal((await journey()).rows[0].value, 'Rochor');
+  }
+  const [first, second] = call.say('更正一下，我搭的是蓝线。其实我在武吉', '士站下车。');
+  await call.play((await call.speech()).id);
+  const updated = await journey();
+  assert.equal(updated.value, 'Downtown Line');
+  assert.equal(updated.rows[0].location.label, 'Bugis MRT');
+  assert.deepEqual(updated.rows[0].evidence.map(e => e.eventId), [first.event_id, second.event_id]);
+  finishOld({ label: 'Rochor MRT', latitude: 1.303, longitude: 103.852, precision: 'point' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await journey()).rows[0].location.label, 'Bugis MRT');
+  assert.equal((await call.state()).outcome.route, 'sbs-transit');
+});

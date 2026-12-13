@@ -5,31 +5,31 @@ export const SPF_SCENARIOS = [
     "cues": [
       [
         "Open",
-        "Hi, I think I left my bag on the train. Who should I call?"
+        "Hi, sorry ah, I think I left my bag on the MRT just now. I've still got my keys in my hand, so I thought I had everything. Who do I call?"
       ],
       [
         "When asked about theft",
-        "I’m pretty sure I left it on the seat."
+        "No, I don't think anyone took it. I put it on the seat next to me. It's a grey backpack. I just walked off without it."
       ],
       [
         "When asked which line",
-        "The North South Line, I think."
+        "North South Line, I think. The red one. Hang on, let me check my journey."
       ],
       [
         "Interrupt during SMRT guidance",
-        "Hang on, I just checked my journey. It was the Downtown Line."
+        "等一下，我记错了。是滨海市区线，不是南北线。"
       ],
       [
         "After the SBS Transit guidance",
-        "What do I need for the form?"
+        "那填表的时候要写什么？"
       ],
       [
         "When asked where you got off",
-        "I got off at Bugis. I only realised the bag was missing after I got off."
+        "武吉士站。出了站，我才发现背包不见了。"
       ],
       [
         "After the form guidance",
-        "Okay, thanks. I’ll do that."
+        "Okay, I'll do that. Thanks for helping me sort out which line it was."
       ]
     ],
     "checkpoint": "Check the interrupted SMRT reply, the corrected SBS Transit guidance and the Bugis alighting station on the map. Open the linked excerpts and the official source."

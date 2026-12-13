@@ -1,3 +1,4 @@
+import { asksMandarinForm, mandarinForm, mandarinReferral, mandarinStation, mrtCorrection } from './spf-mrt-mandarin.js';
 import { createEvidenceLedger } from './spf-evidence.js';
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
@@ -53,7 +54,7 @@ function providerStart(fragment) {
 
 function lostCapture(ledger, current, text, questionRoute) {
   const options = { questionRoute };
-  const isCorrection = correction.test(text);
+  const isCorrection = correction.test(text) || mrtCorrection.test(text);
   const propose = (field, value, evidence = current.evidence()) => applyLostPropertyProposal(ledger, {
     field, value, evidence, correction: isCorrection,
   }, options);
@@ -71,7 +72,7 @@ function lostCapture(ledger, current, text, questionRoute) {
   captureLostTheft(ledger, text, current.evidence, { questionRoute, correction: isCorrection });
   if (questionRoute === 'clarify-operator') propose('mrtRouteUnable', 'unknown');
   captureLostItem(ledger, text, current.evidence);
-  captureLostJourney(ledger, text, current.evidence);
+  captureLostJourney(ledger, text, current.evidence, questionRoute);
 }
 
 function correctedDomain(value) {
@@ -145,6 +146,7 @@ export function createSpfPolicy(call, {
   let neighbourResumptions = 0;
   let neighbourRetry = false;
   let awaitingAlightingStation;
+  let mandarin = false;
   let mentionedRecords = false;
 
   function schedule(callback, wait) {
@@ -169,7 +171,8 @@ export function createSpfPolicy(call, {
     }
     if (!next || currentSpeech) return;
     if (domain === 'lost') {
-      next = lostPlayback.claim(next);
+      const localized = call.liveSpeech && mandarin && next.route === 'sbs-transit' && ledger.get('mrtLine')?.value === 'downtown';
+      next = lostPlayback.claim(next, localized ? 'zh' : undefined);
       if (!next) return;
     } else if (spoken.has(next.id) || next.kind === 'question' && !next.retry && lastQuestions.has(next.text)) return;
     next = { ...next };
@@ -177,7 +180,7 @@ export function createSpfPolicy(call, {
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
-    call.speak({ ...next, deferDuringCallerTurn: true });
+    call.speak({ ...next, ...(next.id.endsWith(':zh') && { text: mandarinReferral }), deferDuringCallerTurn: true });
   }
 
   function project() {
@@ -420,7 +423,9 @@ export function createSpfPolicy(call, {
         : fragments[0].offsetMs >= question.offsetMs);
     if (domain === 'lost') {
       const questionRoute = afterQuestion && lostPlayback.relevantQuestion(question) ? question.route : undefined;
-      lostCapture(ledger, current, assertions, questionRoute);
+      if (asksMandarinForm(text) || /(?:记错|記錯|搞错|搞錯|更正|不是|我坐|我搭|我在|下车|下車|中文|华语|華語)/u.test(text)) mandarin = true;
+      if (/\bin English\b|\b(?:I|we|please|what|how|thanks for)\b/i.test(text) && !/\p{Script=Han}/u.test(text)) mandarin = false;
+      lostCapture(ledger, current, assertions, awaitingAlightingStation?.heard ? 'form-station' : questionRoute);
     } else if (domain === 'neighbour') {
       urgentIntake.capture(current, { urgent: false, ...safety });
     }
@@ -438,21 +443,29 @@ export function createSpfPolicy(call, {
     }
     if (domain) project();
     if (call.liveSpeech) {
-      if (awaitingAlightingStation) {
+      if (awaitingAlightingStation?.heard) {
         const form = awaitingAlightingStation;
         awaitingAlightingStation = undefined;
         if (domain === 'lost' && next?.route === 'sbs-transit') {
           const station = ledger.get('mrtAlightingStation');
           const journey = station?.status === 'confirmed' ? ` The caller got off at ${station.value}. Explain that they can include it as their exit station.` : '';
-          call.speak({ id: 'lost-form-answer:' + utterance, text: form.text + journey, deferDuringCallerTurn: true });
+          call.speak({ id: 'lost-form-answer:' + utterance + (mandarin ? ':zh' : ''),
+            text: mandarin ? mandarinForm(station?.status === 'confirmed' ? station.value : null) : form.text + journey,
+            deferDuringCallerTurn: true });
           return;
         }
       }
       if (domain === 'lost' && answer && next?.route === 'sbs-transit' && ledger.get('mrtAlightingStation')?.status !== 'confirmed') {
-        awaitingAlightingStation = answer;
-        if (!call.speak({ id: 'lost-form-station:' + utterance, text: 'Where did you get off?', deferDuringCallerTurn: true })) {
+        const id = 'lost-form-station:' + utterance + (mandarin ? ':zh' : '');
+        awaitingAlightingStation = { ...answer, id };
+        if (!call.speak({ id, text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true })) {
           awaitingAlightingStation = undefined;
         }
+        return;
+      }
+      if (domain === 'lost' && !currentSpeech && lostPlayback.getOutcome() && !mandarin &&
+          /\b(?:thanks for|thank you for|i(?:'| wi)ll do that)\b/i.test(text) && !text.includes('?')) {
+        call.speak({ id: 'lost-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }
       if (domain === 'scam' && !currentSpeech && !answer && !recovery.hasActivePlayback() && scam.snapshot().bank.status === 'advice-delivered' &&
@@ -461,10 +474,10 @@ export function createSpfPolicy(call, {
         return;
       }
       if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
-      const text = answer?.text ??
+      const reply = answer?.text ??
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
       const id = domain === 'scam' && answer ? (answer.tamil ? 'scam-evidence-answer:ta:' : 'scam-evidence-answer:') : 'caller-answer:';
-      call.speak({ id: id + utterance, text, deferDuringCallerTurn: true });
+      call.speak({ id: id + utterance, text: reply, deferDuringCallerTurn: true });
     }
   }
 
@@ -507,6 +520,11 @@ export function createSpfPolicy(call, {
   }
 
   function onPlayback(event) {
+    if (awaitingAlightingStation?.id === event.id) {
+      if (event.state === 'started') awaitingAlightingStation.started = true;
+      else if (event.state === 'completed' && awaitingAlightingStation.started) awaitingAlightingStation.heard = true;
+      else awaitingAlightingStation = undefined;
+    }
     if (event.id === SPF_RECOVERY_PROMPTS.joke && event.state === 'completed') awaitingJokeAnswer = true;
     if (event.state === 'started' && Object.values(SPF_RECOVERY_PROMPTS).includes(event.id)) lastCompletedQuestion = undefined;
     const next = spoken.get(event.id);

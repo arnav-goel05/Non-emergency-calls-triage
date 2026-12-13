@@ -64,6 +64,8 @@ test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh 
   assert.equal(names().at(-1), 'thanks.mp3');
   runner.observeSnapshot({ ...mapped, transcript: [old, { ...old, eventId: 'new' }] });
   await settle();
+  assert.equal(names().at(-1), 'thanks.mp3');
+  await output('lost-close:3');
   assert.equal(names().at(-1), 'hangup');
   assert.equal(statuses.at(-1).status, 'completed');
 });

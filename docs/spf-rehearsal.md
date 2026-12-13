@@ -23,6 +23,8 @@ Use fictional details throughout. All calls, handoffs and actions in this walkth
 | Silent call | Listen for one spoken check and verify **No response · unresolved**. Pause during a silence wait and confirm the countdown holds until you resume. |
 | Unclear speech | Listen for one completed repeat request between the two cut-off caller lines. Check for an ordinary handoff request or record the actual outcome and waiting checkpoint if recognition takes a different path. |
 
+The MRT caller uses Ash from `gpt-realtime-2.1-mini`. Take 1 supplies the opening and Mandarin turns, take 2 the theft denial, and take 3 the line and farewell. Check the [SBS Transit form](https://www.sbstransit.com.sg/las/lostreport.aspx) for the date, time, place or service and description fields. Bugis is additional journey context. The browser verifies the Mandarin referral, station question, form guidance and English close before playback. The intake rules recognize a limited set of Mandarin line and station expressions. Listen for transcription errors and changes of voice across turns.
+
 The scam caller uses Coral, take 1 from `gpt-realtime-2.1-mini`. The [presenter cues](../public/spf-scenarios.js) contain the recording scripts. Atlas uses [ScamShield’s immediate steps](https://www.scamshield.gov.sg/i-have-been-scammed/), [bank hotlines](https://www.scamshield.gov.sg/bank-s-anti-scam-hotline/) and [report evidence guidance](https://www.scamshield.gov.sg/important-information-for-police-report/), checked 13 December 2026. The critical readout stays in English because a verified Tamil version is unavailable. The browser checks the complete wording before playing it. The operator sees delivery only after playout ends. Tamil intake uses a limited set of caller expressions and can miss unfamiliar wording or transcription errors.
 
 ## Rehearse a manual microphone call
@@ -45,7 +47,7 @@ The scam caller uses Coral, take 1 from `gpt-realtime-2.1-mini`. The [presenter 
 
 | Scenario | Observe in the caller audio and dashboard |
 | --- | --- |
-| Lost item on the MRT | Speak the initial line, wait for Atlas to ask or give guidance, then correct it from North South Line to Downtown Line. Open the active and superseded excerpts and the official source. Check that the current destination is SBS Transit and reflects the correction. |
+| Lost item on the MRT | Wait for audible SMRT Lost and Found guidance, then interrupt with “我记错了，我搭的是滨海市区线，不是南北线。” Ask “表格要填哪些资料？” and answer “我在武吉士站下车。” Thank Atlas in English and listen for the closing reply. Open the active and superseded excerpts and the official source. Check that the current destination is SBS Transit and reflects the correction. |
 | Recent scam transfer | Use the Tamil presenter cues. Try volunteering the transfer early, denying it or retracting it. Only a confirmed exposure warrants bank guidance. Wait for the final words before asking about the records. |
 | Neighbour complaint turns urgent | Start with routine noise, then disclose immediate danger while intake is in progress. Open the supporting excerpt, select **Answer call** and exchange a short spoken confirmation in both directions. Confirm the caller remained in the same window and Atlas stopped speaking after takeover. |
 | Silent call | Leave the mic enabled and stay quiet. Check the usual 8-second wait after the opening audio and 10-second wait after the spoken check finishes. Verify one spoken check and **No response · unresolved**. |

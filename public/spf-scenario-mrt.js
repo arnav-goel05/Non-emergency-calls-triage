@@ -1,3 +1,5 @@
+import { spokenFarewell } from './spf-scenario-scripts.js';
+
 const clips = '/assets/spf-scenarios/mrt-lost-item/';
 const speak = (name, options) => ({ speak }) => speak(clips + name + '.mp3', options);
 
@@ -29,7 +31,8 @@ export const mrtScenario = {
       run: speak('downtown-line'),
     },
     {
-      expect: 'Atlas to finish the corrected Downtown Line guidance',
+      expect: 'Atlas to finish the corrected Downtown Line guidance in Mandarin',
+      timeoutMs: 48_000,
       until: ({ snapshot, output }) => snapshot?.outcome?.route === 'sbs-transit' && finished(output, sbs),
       run: speak('form-question'),
     },
@@ -40,16 +43,18 @@ export const mrtScenario = {
     },
     {
       expect: 'the Bugis map pin and Atlas to finish the form guidance',
+      timeoutMs: 48_000,
       until: ({ snapshot, output }) => finished(output, /^lost-form-answer:/) &&
         snapshot?.details?.some(detail => detail.rows?.some(row =>
           row.label === 'Alighting station' && row.location?.precision === 'point' && /bugis/i.test(row.location.label))),
       run: speak('thanks', { captureReply: true }),
     },
     {
-      expect: 'the caller’s closing line',
-      until: ({ snapshot, closingCallerCaptionIds }) => closingCallerCaptionIds &&
-        /\bdo that\b/i.test(snapshot?.transcript?.filter(item =>
-          item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)).map(item => item.text).join('')),
+      expect: 'Atlas to finish replying in English',
+      until: ({ output, snapshot, closingCallerCaptionIds }) => finished(output, /^lost-close:/) ||
+        Boolean(closingCallerCaptionIds && snapshot?.transcript?.some(item =>
+          item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)) &&
+          output.some(spokenFarewell)),
     },
   ],
 };

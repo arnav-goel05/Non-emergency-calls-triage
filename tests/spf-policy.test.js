@@ -1289,3 +1289,51 @@ test('mic records survive an unpunctuated Tamil question and a coordinated Engli
     assert.equal(run.speech.filter(item => item.id.startsWith('scam-close:')).length, nativeReply ? 0 : 1);
   }
 });
+
+test('Mandarin interrupts SMRT, preserves separate evidence and maps an answer only after the station question', async () => {
+  const run = fixture({ liveSpeech: true });
+  let time = 0;
+  function say(...parts) {
+    time += 100;
+    run.advance(time);
+    parts.forEach(text => run.fragment(text));
+    run.advance(time += 900);
+    return run.speech.at(-1);
+  }
+  function play(item) {
+    run.playback(item.id, 'started');
+    run.playback(item.id, 'completed');
+  }
+  const theft = say("Hi, sorry ah, I think I left my bag on the MRT just now. I've still got my keys in my hand, so I thought I had everything. Who do I call?");
+  assert.equal(theft.route, 'clarify-theft');
+  play(theft);
+  const line = say("No, I don't think anyone took it. I put it on the seat next to me. It's a grey backpack. I just walked off without it.");
+  assert.equal(line.route, 'clarify-operator');
+  play(line);
+  const smrt = say('North South Line, I think. The red one. Hang on, let me check my journey.');
+  assert.equal(smrt.route, 'smrt');
+  run.playback(smrt.id, 'started');
+  const sbs = say('等一下，我记错了。是滨海', '市区线，不是南北线。');
+  assert.equal(sbs.route, 'sbs-transit');
+  assert.match(sbs.text, /新捷运/);
+  assert.equal(run.cancellations.at(-1), 'superseded');
+  run.playback(smrt.id, 'completed');
+  assert.ok(!run.state.outcome);
+  play(sbs);
+  assert.equal(run.state.outcome.route, 'sbs-transit');
+  assert.equal(run.state.nextSteps[0].officialSource.url, 'https://sbstransit.com.sg/lost-found');
+  const route = run.state.details.find(group => group.label === 'MRT line');
+  assert.equal(route.evidence.map(part => part.text).join(''), '滨海市区线');
+  assert.equal(route.superseded[0].evidence[0].text, 'North South Line');
+  const station = say('那填表的时候要写什么？');
+  assert.match(station.text, /哪一站下车/);
+  play(station);
+  const form = say('武吉士站。出了站，我才发现背包不见了。');
+  assert.match(form.text, /武吉士站下车/);
+  await new Promise(resolve => setImmediate(resolve));
+  const rows = scamRows(run.state);
+  assert.equal(rows.find(row => row.label === 'Alighting station').location.label, 'Bugis MRT');
+  assert.equal(rows.filter(row => row.location).length, 1);
+  play(form);
+  assert.match(say("Okay, I'll do that. Thanks for helping me sort out which line it was.").id, /^lost-close:/);
+});

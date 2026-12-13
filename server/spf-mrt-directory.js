@@ -39,12 +39,12 @@ const OPERATORS = [
 ];
 
 const LINES = [
-  ['north-south', 'North-South Line', 'smrt', /\b(?:north[\s\p{Dash}]+south(?:\s+line)?|nsl|red\s+line)\b/giu],
+  ['north-south', 'North-South Line', 'smrt', /\b(?:north[\s\p{Dash}]+south(?:\s+line)?|nsl|red\s+line)\b|南北[线線]/giu],
   ['east-west', 'East-West Line', 'smrt', /\b(?:east[\s\p{Dash}]+west(?:\s+line)?|ewl|green\s+line)\b/giu],
   ['circle', 'Circle Line', 'smrt', /\b(?:circle\s+line|ccl|yellow\s+line|orange\s+line)\b/gi],
   ['thomson-east-coast', 'Thomson-East Coast Line', 'smrt', /\b(?:thom(?:s|p)s?on[\s\p{Dash}]+east[\s\p{Dash}]+coast(?:\s+line)?|tel|brown\s+line)\b/giu],
   ['north-east', 'North East Line', 'sbs-transit', /\b(?:north[\s\p{Dash}]+east(?:\s+line)?|nel|purple\s+line)\b/giu],
-  ['downtown', 'Downtown Line', 'sbs-transit', /\b(?:down\s?town\s+line|dtl|blue\s+line)\b/gi],
+  ['downtown', 'Downtown Line', 'sbs-transit', /\b(?:down\s?town\s+line|dtl|blue\s+line)\b|(?:[滨濱]海市[区區]|蓝|藍)[线線]/giu],
 ];
 
 export function getMrtLine(id) {

@@ -19,14 +19,15 @@ export function substantiveLiveSpeech(text) {
   return withoutListeningCue(text).split(/\s+/).filter(Boolean).length >= 4;
 }
 
+const exactMrt = /^(?:lost-property:\d+:sbs-transit(?::resume-\d+)?:zh|lost-form-(?:station|answer):\d+:zh|lost-close:\d+)$/;
 export function needsVerifiedLiveSpeech(id) {
-  return /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
+  return exactMrt.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
     id === 'demo-disclosure' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
 }
 
 export function verifiesLiveSpeech(id, expected, heard) {
   if (id === 'demo-disclosure') return verifiedDisclosure(heard);
-  if (/^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
+  if (exactMrt.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
     const words = text => text.normalize('NFC').toLowerCase().replace(/[\p{P}\s]/gu, '');
     return Boolean(words(expected)) && words(heard) === words(expected);
   }

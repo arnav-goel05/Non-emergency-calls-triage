@@ -1,3 +1,4 @@
+import { asksMandarinForm } from './spf-mrt-mandarin.js';
 import { asksTamilRecords, mentionsTamilRecords, tamilRecordsAnswer } from './spf-scam-tamil.js';
 import { callerAssertions } from './spf-caller-text.js';
 
@@ -48,6 +49,7 @@ export function voiceGuidanceForQuestion(text, domain, next, previousRecords = f
   if (domain === 'scam' && asksTamilRecords(callerAssertions(text, { omitReportedClaims: true }), previousRecords)) {
     return { source: 'https://www.scamshield.gov.sg/important-information-for-police-report/', text: tamilRecordsAnswer(text), tamil: true };
   }
+  if (domain === 'lost' && asksMandarinForm(callerAssertions(text))) return guidance[0].answer(next);
   if (!asksForVoiceGuidance(text)) return;
   for (const entry of guidance) {
     if (entry.domain && entry.domain !== domain) continue;

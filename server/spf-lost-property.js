@@ -1,3 +1,4 @@
+import { doubtfulMrtClaim, mandarinAlighting, mrtCorrection } from './spf-mrt-mandarin.js';
 import {
   findMrtLines, findMrtOperators, getMrtLine, getMrtOperator,
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
@@ -25,7 +26,7 @@ const TRANSPORT = /\b(?:mrt|train|rail|station|platform|line)\b/i;
 const LOSS = /\b(?:lost|left|misplaced|forgot|missing|stolen|theft|took|taken|pickpocket(?:ed)?)\b/i;
 const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|hang on)\b/i;
 const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|wasn't|am not)\s+sure|(?:don't|do not)\s+(?:know|remember)|can't\s+remember|possibly|probably|either)\b/i;
-const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
+const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|anyone|anybody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
 const THEFT_DENIED = /\b(?:no (?:suspected )?theft|(?:i|we) (?:didn't|did not|don't|do not) (?:have (?:any )?reason to )?(?:think|suspect|believe)|no (?:reason|sign|evidence) (?:of|to (?:think|suspect|believe))|(?:wasn't|was not|not|never|didn't get|did not get) (?:stolen|theft|taken|pickpocketed)|(?:nobody|no one) (?:took|stole|snatched))\b/i;
 const NO_ONE_TOOK_ITEM = /\b(?:nobody|no one) (?:took|stole|snatched) (?:it\b|(?:my|our)\s+\p{L})/iu;
 const HEDGED_DENIAL = /\b(?:assumed?|hoped?|not convinced)\b/i;
@@ -121,7 +122,12 @@ function journeyMentions(text, field) {
   });
 }
 
-export function captureLostJourney(ledger, text, evidence) {
+export function captureLostJourney(ledger, text, evidence, questionRoute) {
+  const station = mandarinAlighting(text, questionRoute === 'form-station');
+  if (station) applyLostPropertyProposal(ledger, {
+    field: LOST_PROPERTY_FIELDS.alighting, value: station.value, evidence: evidence(station.start, station.end),
+    correction: mrtCorrection.test(text),
+  }, { questionRoute });
   for (const [field] of JOURNEY_CAPTURES) {
     const matches = journeyMentions(text, field);
     // One volunteered station can already have a more specific journey role.
@@ -146,6 +152,7 @@ function clauseBefore(text, position) {
 }
 
 function negatedMention(text, mention) {
+  if (/(?:不是|并非|並非|没坐|沒坐|不在|不是坐)\s*$/u.test(text.slice(0, mention.start))) return true;
   const before = clauseBefore(text, mention.start);
   const after = text.slice(mention.end).split(/[,.;!?\n]|\b(?:but|instead)\b/i)[0];
   return /\b(?:not|never|wasn't|isn't|weren't|rather than|instead of)\s+(?:(?:on|at|near|inside|in|from)\s+)?(?:the\s+)?$/i.test(before) ||
@@ -181,6 +188,7 @@ function competingLines(text) {
 function validateDirectoryFact({ text, context, value }, discover) {
   const supplied = discover(text);
   if (!supplied.length) return null;
+  if (/\p{Script=Han}/u.test(context) && doubtfulMrtClaim(context)) return null;
   const candidates = directoryMentions(context, discover);
   const last = candidates.at(-1);
   if (!last || !mentionMatches(normalized(value), last, discover) ||
@@ -279,6 +287,13 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
       if (clean === 'unknown' && questionRoute !== 'clarify-theft') return null;
       const asserted = latestTheftAssertion(conversation);
       return asserted?.value === clean && latestTheftAssertion(exact)?.value === clean ? asserted : null;
+    }
+    case LOST_PROPERTY_FIELDS.alighting: {
+      const match = mandarinAlighting(conversation, questionRoute === 'form-station');
+      if (match && value === match.value && exact === conversation.slice(match.start, match.end)) {
+        return { value, affectsRouting: false };
+      }
+      // English alighting evidence uses the standard journey validator.
     }
     default: {
       const match = journeyMentions(conversation, field).findLast(mention => normalized(mention.value) === clean);
@@ -493,7 +508,7 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
       : relevantQuestion(decision, current);
   }
 
-  function claim(candidate) {
+  function claim(candidate, language) {
     const current = evaluateLostProperty(ledger);
     if (!candidate || !current || candidate.id !== current.id || candidate.revision !== current.revision) {
       if (candidate) {
@@ -511,7 +526,8 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
       return null;
     }
     const attemptId = previous ? `${current.id}:fallback` : current.id;
-    const id = intentResumptions ? `${attemptId}:resume-${intentResumptions}` : attemptId;
+    const resumedId = intentResumptions ? `${attemptId}:resume-${intentResumptions}` : attemptId;
+    const id = language === 'zh' ? resumedId + ':zh' : resumedId;
     if (issued.has(id)) return null;
     const decision = { ...current, id };
     const entry = { decision, status: 'scheduled' };
