@@ -1,4 +1,4 @@
-import { transcriptGroups } from '../public/spf-turns.js';
+import { transcriptGroups, wordEdges } from '../public/spf-turns.js';
 
 // These hints select display work only. Live hears the caller directly and
 // follows language switches independently of caption and translation latency.
@@ -54,9 +54,16 @@ function digitKey(text) {
 // digit runs, longest first, so a partial caption cannot mask part of a sum.
 function maskNumbers(text, numbers) {
   if (!numbers.size) return text;
+  // A single mask may contain multiple codes. Search normalized spans
+  // directly to cover every substring without storing quadratic indexes.
   const keys = [...numbers];
-  return text.replace(numberGroups, group => {
-    if (numbers.has(digitKey(group))) return '•'.repeat(group.length);
+  const hidden = key => keys.some(number => number.includes(key));
+  return text.replace(numberGroups, (group, index) => {
+    if (hidden(digitKey(group))) return '•'.repeat(group.length);
+    // A thousands separator or decimal point does not split an amount
+    // into standalone excerpts (e.g. the 4 in 4,800.50 dollars).
+    const amount = /^(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$/u.test(group) &&
+        (currencySuffix.test(text.slice(index + group.length)) || /(?:\$|SGD|USD|AUD)\s*$/i.test(text.slice(0, index)));
     const runs = [...group.matchAll(/\p{Nd}+/gu)];
     let result = '', offset = 0;
     for (let i = 0; i < runs.length; i++) {
@@ -64,8 +71,8 @@ function maskNumbers(text, numbers) {
       let key = '', last = -1;
       for (let j = i; j < runs.length; j++) {
         key += digitKey(runs[j][0]);
-        if (numbers.has(key)) last = j;
-        if (!keys.some(number => number.startsWith(key))) break;
+        if (!hidden(key)) break;
+        if (!amount || key.length >= 3 || numbers.has(key)) last = j;
       }
       if (last < 0) continue;
       const end = runs[last].index + runs[last][0].length;
@@ -252,15 +259,7 @@ export function createOperatorTranslations(translate, publish) {
           if (secret === match[0]) continue;
           const split = prefix.length - match.index;
           if (numericValue.test(secret)) {
-            // Captions can run into the next number without a label.
-            // A standalone field may stop at an earlier digit-group boundary.
-            let key = '';
-            for (const run of secret.matchAll(/\p{Nd}+/gu)) {
-              key += digitKey(run[0]);
-              if (key.length >= 3) display.numbers.add(key);
-            }
-            display.numbers.add(key);
-            if (split > 0 && split < secret.length) display.numbers.add(digitKey(secret.slice(split)));
+            display.numbers.add(digitKey(secret));
             continue;
           }
           if (split > 0 && split < secret.length) display.secrets.add(secret.slice(split).trim());
@@ -274,7 +273,10 @@ export function createOperatorTranslations(translate, publish) {
         let offset = 0;
         for (const fragment of group.fragments) {
           const replacement = text.slice(offset, offset + fragment.text.length);
-          if (fragment.text !== replacement) display.masked.set(fragment.eventId, replacement);
+          if (fragment.text !== replacement) {
+            display.masked.set(fragment.eventId, replacement);
+            if (fragment.streamId === 'assistant:provider') fragment.wordEdges = wordEdges(fragment.text);
+          }
           fragment.text = replacement;
           offset += fragment.text.length;
         }

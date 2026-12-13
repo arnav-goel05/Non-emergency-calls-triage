@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { createOperatorTranslations } from '../server/spf-translations.js';
 import { matchesLivePrompt } from '../public/spf-live-lines.js';
+import { transcriptGroups } from '../public/spf-turns.js';
 
 function fixture(t, translate) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -441,5 +442,34 @@ test('adjacent labelled codes are indexed separately for dashboard fields and tr
     const sent = f.requests.slice(start).map(request => request.text);
     assert(sent.includes('Saya shared ••••••'));
     assert.doesNotMatch(sent.join(''), /\d/);
+  }
+});
+
+test('any numeric excerpt of one masked span stays hidden in fields and translation requests', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const caption of ['My OTP is 987654. 5678 is my PIN.', 'OTP:987654. 5678 is my PIN']) {
+    const view = f.service.project({
+      transcript: [fragment(caption)],
+      details: [{ value: '5678' }, { value: '７６ ５４' }, { summary: 'Saya shared 5678' }],
+    }, caption);
+    const start = f.requests.length;
+    await f.settle();
+    assert.equal(view.details[0].value, '••••');
+    assert.equal(view.details[1].value, '•••••');
+    const sent = f.requests.slice(start).map(request => request.text);
+    assert(sent.includes('Saya shared ••••'));
+    assert.doesNotMatch(sent.join(''), /\p{Nd}/u);
+  }
+});
+
+test('redaction preserves assistant bubble boundaries across a replay timing change', () => {
+  const timed = new Set(['f0']);
+  const replay = { intervals: [{ eventId: 'f0' }] };
+  for (const right of ['654. PIN:5678', ' 654. PIN:5678']) {
+    const transcript = [fragment('எனக்கு OTP:987', 0, 'assistant'), fragment(right, 1, 'assistant')];
+    const view = createOperatorTranslations().project({ transcript, replay });
+    const bubbles = items => transcriptGroups(items, timed)[0].map(group => group.fragments.map(item => item.eventId));
+    assert.deepEqual(bubbles(view.transcript), bubbles(transcript));
+    assert.doesNotMatch(view.transcript.map(item => item.text).join(''), /\d/);
   }
 });

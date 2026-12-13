@@ -1,3 +1,9 @@
+// A redacted bullet may replace a digit or a separator. Preserve only
+// the two boundary checks needed to replay the original grouping.
+export function wordEdges(text) {
+  return { start: /^[\p{L}\p{M}\p{N}?!.,]/u.test(text), end: /[\p{L}\p{M}\p{N}]$/u.test(text) };
+}
+
 function groupFragments(fragments, timedEvents) {
   const groups = [];
   const previousBySpeaker = new Map();
@@ -16,8 +22,9 @@ function groupFragments(fragments, timedEvents) {
       (next.displayOffsetMs ?? next.offsetMs) - end <= 600;
     // Caption deltas can split a word (even a base letter and its vowel
     // sign). Replay timing belongs to fragments, translation to the word.
-    const joinsWord = previous && /[\p{L}\p{M}\p{N}]$/u.test(previous.fragments.at(-1).text) &&
-      /^[\p{L}\p{M}\p{N}?!.,]/u.test(fragment.text) && start - previous.end <= 600;
+    const prior = previous?.fragments.at(-1);
+    const joinsWord = prior && start - previous.end <= 600 &&
+      (prior.wordEdges ?? wordEdges(prior.text)).end && (fragment.wordEdges ?? wordEdges(fragment.text)).start;
     if (previous && previous.streamId === fragment.streamId &&
         (previous.matched === matched || briefGap || joinsWord) && start - previous.end <= 1550) {
       previous.fragments.push(fragment);
