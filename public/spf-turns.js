@@ -14,9 +14,14 @@ function groupFragments(fragments, timedEvents) {
       next?.streamId === fragment.streamId && timedEvents.has(next.eventId) &&
       end - start <= 500 && start - previous.end <= 600 &&
       (next.displayOffsetMs ?? next.offsetMs) - end <= 600;
+    // Caption deltas can split a word (even a base letter and its vowel
+    // sign). Replay timing belongs to fragments, translation to the word.
+    const joinsWord = previous && /[\p{L}\p{M}\p{N}]$/u.test(previous.fragments.at(-1).text) &&
+      /^[\p{L}\p{M}\p{N}?!.,]/u.test(fragment.text) && start - previous.end <= 600;
     if (previous && previous.streamId === fragment.streamId &&
-        (previous.matched === matched || briefGap) && start - previous.end <= 1550) {
+        (previous.matched === matched || briefGap || joinsWord) && start - previous.end <= 1550) {
       previous.fragments.push(fragment);
+      if (matched) previous.matched = true;
       previous.end = Math.max(previous.end, end);
     } else {
       const group = { speaker: fragment.speaker, streamId: fragment.streamId, start, end, matched, fragments: [fragment] };

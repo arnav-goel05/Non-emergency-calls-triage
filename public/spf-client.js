@@ -275,6 +275,8 @@ function evidenceValue(text, anchors, { prior, corrected, location, source } = {
   if (prior) value.classList.add('spf-detail-prior');
   if (navigable) {
     value.type = 'button';
+    value.dataset.dashboardFocus = JSON.stringify([Boolean(prior), location?.id,
+      anchors?.map(anchor => typeof anchor === 'string' ? anchor : [anchor.eventId, anchor.start, anchor.end])]);
     if (prior) value.setAttribute('aria-label', `Previous value: ${text}`);
     value.addEventListener('click', () => {
       if (anchors?.length) highlightFragments(anchors);
@@ -282,6 +284,7 @@ function evidenceValue(text, anchors, { prior, corrected, location, source } = {
     });
   } else if (source) {
     value.href = source;
+    value.dataset.dashboardFocus = 'instruction:' + value.href;
     value.target = '_blank';
     value.rel = 'noopener noreferrer';
   }
@@ -364,6 +367,7 @@ function stepContent(record, transcriptIds) {
     const link = textNode('a', String(seen.size), 'spf-source');
     link.setAttribute('aria-label', `Reference ${seen.size}, ${name}`);
     link.href = url.href;
+    link.dataset.dashboardFocus = 'reference:' + link.href;
     link.rel = 'noopener noreferrer';
     link.target = '_blank';
     for (const event of ['pointerenter', 'focus']) link.addEventListener(event, () => showReferenceTooltip(link, name));
@@ -378,6 +382,18 @@ function stepContent(record, transcriptIds) {
     content.append(chip);
   }
   return content;
+}
+
+// A translation can change any label or value while a keyboard user is
+// inspecting evidence. Follow the evidence or source, even if rows move.
+function replaceDashboardRows(list, rows) {
+  const active = document.activeElement;
+  const key = active?.dataset?.dashboardFocus;
+  const controls = () => [...list.querySelectorAll('[data-dashboard-focus]')]
+    .filter(node => node.dataset.dashboardFocus === key);
+  const index = key ? controls().indexOf(active) : -1;
+  list.replaceChildren(...rows);
+  if (index >= 0) controls()[index]?.focus({ preventScroll: true });
 }
 
 function renderDetails(data) {
@@ -399,12 +415,12 @@ function renderDetails(data) {
   };
   element('details-empty').hidden = details.length > 0;
   element('details').hidden = details.length === 0;
-  element('details').replaceChildren(...details.map(record => renderRow(
+  replaceDashboardRows(element('details'), details.map(record => renderRow(
     record.displayLabel ?? record.label ?? record.title, detailContent(record, transcriptIds),
   )));
   element('next-steps-section').hidden = steps.length === 0;
   hideReferenceTooltip();
-  element('next-steps').replaceChildren(...steps.map(step => renderRow(
+  replaceDashboardRows(element('next-steps'), steps.map(step => renderRow(
     step.title ?? step.label, stepContent(step, transcriptIds),
   )));
   function collectLocations(rows) {

@@ -14,6 +14,14 @@ function browserFixture(t, { saved = null, media } = {}) {
     attributes = new Map();
     append(...nodes) { this.children.push(...nodes); }
     replaceChildren(...nodes) { this.children = nodes; }
+    closest() { return null; }
+    getBoundingClientRect() { return { top: 0, bottom: 10, width: 10, height: 10 }; }
+    focus(options) { document.activeElement = this; this.focusOptions = options; }
+    querySelectorAll(selector) {
+      assert.equal(selector, '[data-dashboard-focus]');
+      return this.children.flatMap(child => child instanceof Element
+        ? [...(child.dataset.dashboardFocus ? [child] : []), ...child.querySelectorAll(selector)] : []);
+    }
     after() {}
     close() {}
     pause() {}
@@ -92,6 +100,31 @@ test('home offers each scenario and waits for a selection before starting a sess
   assert.equal(get('setup').hidden, false);
   assert.equal(get('scenario-launcher').hidden, true);
   assert.equal(starts.length, 0);
+});
+
+test('late dashboard translations retain keyboard focus on evidence and source links', async t => {
+  const { document, Stream } = browserFixture(t, { saved: credentials });
+  const get = id => document.getElementById(id);
+  const detail = { label: 'Contact', value: 'Translating…', evidence: [{ eventId: 'caller' }] };
+  const step = { title: 'Report', text: 'Translating…', officialSource: { label: 'Guide', url: 'https://example.org/' } };
+  const snapshot = { id, state: 'active', details: [detail], nextSteps: [step],
+    transcript: [{ eventId: 'caller', speaker: 'caller', text: 'பணம்', offsetMs: 100 }] };
+  t.mock.method(globalThis, 'fetch', async url => ({ ok: true, json: async () => url.endsWith('/basemap') ? {} : snapshot }));
+  await import('../public/spf-client.js?late-dashboard');
+  await flush();
+  const evidence = () => get('details').querySelectorAll('[data-dashboard-focus]')[0];
+  evidence().focus();
+  detail.value = 'Money';
+  Stream.current.emit('snapshot', snapshot);
+  assert.equal(document.activeElement, evidence());
+  assert.equal(document.activeElement.textContent, 'Money');
+  assert.deepEqual(document.activeElement.focusOptions, { preventScroll: true });
+  const source = () => get('next-steps').querySelectorAll('[data-dashboard-focus]')[1];
+  source().focus();
+  step.text = 'File a report.';
+  Stream.current.emit('snapshot', snapshot);
+  assert.equal(document.activeElement, source());
+  assert.equal(document.activeElement.href, step.officialSource.url);
 });
 
 test('built-in view controls preserve live handoff audio and allow switching before answer or after disconnect', async t => {

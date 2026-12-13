@@ -153,6 +153,20 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   guidanceBubble.listeners.get('click')({ target: { closest: () => guidanceBubble.children[2] } });
   assert.equal(seeks.pop(), 50500);
 
+  const questionParts = [' நீங்கள்', ' ஏதும்', ' பணத்தை', ' அனுப்ப', 'ிவிட்ட', 'ீர்கள', 'ா', '?'];
+  const captions = questionParts.map((text, i) => ({ ...provider[0], text, eventId: 'ta' + i, offsetMs: 59000 + i * 200 }));
+  const english = 'Have you sent any money?';
+  view.render({ transcript: captions, translations: { ta0: { language: 'ta', english } },
+    replay: { intervals: captions.slice(4).map(({ eventId, offsetMs }) => ({ eventId, startMs: offsetMs })) } });
+  assert.equal(container.children.length, 1);
+  const [questionBubble, , questionMeta] = container.children[0].children;
+  assert.deepEqual(questionBubble.children.map(node => node.textContent), [...questionParts, english]);
+  assert.notEqual(questionMeta.children.at(-1), ' · No matched audio');
+  questionBubble.listeners.get('click')({ target: { closest: () => questionBubble.children[3] } });
+  assert.deepEqual(seeks, [2000]);
+  questionBubble.listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
+  assert.equal(seeks.pop(), 59800);
+
   view.render({
     transcript: [
       { ...fragments[0], sequence: 0 },

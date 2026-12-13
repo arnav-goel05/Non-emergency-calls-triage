@@ -457,3 +457,27 @@ test('a quiet gap after a cue or incomplete question leaves the live step pendin
     assert.deepEqual(turns, [['delivery', 'delivery']]);
   }
 });
+
+test('fragmented Tamil transfer questions associate measured audio with the complete caption range', () => {
+  for (const [id, opening] of [
+    ['scam-check-transfer', [' Mm-h', 'mm.', ' நீங்கள்', ' ஏதும்', ' பணம்']],
+    ['scam-check-transfer:fallback', [' நீங்கள்', ' ஏதும்', ' பணத்தை']],
+  ]) {
+    const turns = [];
+    const states = [];
+    const current = { livePrompt: { id, requested: true, captionIds: [] }, nativeText: '', speechIds: new Set(),
+      context: { currentTime: 0 }, replay: { providerTurn: (first, last) => turns.push([first, last]) } };
+    const tracker = createLivePlaybackTracker(current, (_, event) => {
+      if (event.id === id) states.push(event.state);
+    }, () => {});
+    tracker.sample(true, 0);
+    const deltas = [...opening, ' அனுப்ப', 'ிவிட்ட', 'ீர்கள', 'ா', '?'];
+    for (const [i, delta] of deltas.entries()) {
+      tracker.caption({ event_id: 'c' + i, delta });
+      if (i < deltas.length - 2) assert.deepEqual(states, []);
+    }
+    tracker.sample(false, 2200);
+    assert.deepEqual(states, ['started', 'completed']);
+    assert.deepEqual(turns, [['c0', 'c' + (deltas.length - 1)]]);
+  }
+});
