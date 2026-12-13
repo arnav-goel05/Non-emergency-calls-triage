@@ -336,3 +336,26 @@ test('a separate dashboard code stays masked when another number follows in the 
   });
   assert.deepEqual(view.details, [{ summary: '••••••, S$4800' }, { value: '•••••••' }]);
 });
+
+test('numeric credentials end at punctuation even when the next caption starts without a space', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const label of ['My OTP is ', 'PIN: ', 'verification code ', '验证码是', 'kod rahsia ialah ', 'ரகசிய எண் ']) {
+    for (const digits of ['987 654', '987654', '987-654', '987… 654']) {
+      for (const ending of [',', '.', '?!', '，', '。', '…', '”;', ',\u200b']) {
+        const next = 'then I sent 4800 dollars.';
+        const left = label + digits + ending;
+        const safe = label + '•'.repeat(digits.length) + ending;
+        const view = f.service.project({
+          transcript: [fragment(left), fragment(next, 1)],
+          details: [{ value: '987654' }, { summary: left + next }],
+        }, left);
+        const start = f.requests.length;
+        await f.settle();
+        assert.deepEqual(view.transcript.map(item => item.text), [safe, next], left);
+        assert.equal(view.details[0].value, '••••••', left);
+        assert.equal(f.requests[start].text, safe + next, left);
+        for (const request of f.requests.slice(start)) assert.doesNotMatch(request.text, /987|654/);
+      }
+    }
+  }
+});

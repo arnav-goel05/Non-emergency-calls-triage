@@ -18,19 +18,25 @@ function displayLanguage(text) {
   if (text.toLowerCase().split(/[^a-z]+/).some(word => malay.has(word))) return 'ms';
 }
 
-const credential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|passcode|code|pin)|pin|pass(?:word|code)|(?:verification|authentication|security) code|cvv|(?:account|card) number|kata laluan|kod rahsia)\b|密码|验证码|கடவுச்சொல்|ரகசிய எண்/iu;
+const numericCredential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|passcode|code|pin)|pin|passcode|(?:verification|authentication|security) code|cvv|(?:account|card) number|kod rahsia)\b|验证码|ரகசிய எண்/iu;
+const credential = new RegExp(String.raw`${numericCredential.source}|\b(?:password|kata laluan)\b|密码|கடவுச்சொல்`, 'iu');
 // Share the same label and separators between complete and partial captions.
 // Keep grouped digits together without masking unrelated numbers in the turn.
 const separator = String.raw`[\s.,:=：，;；–—-]*`;
 const numericSeparator = String.raw`[\s\p{P}\p{Cf}−]*`;
-const credentialPrefix = String.raw`(?:${credential.source})(?:${separator}(?:is\b|was\b|code\b|number\b|ialah\b|是)){0,3}`;
+const prefixFor = label => String.raw`(?:${label.source})(?:${separator}(?:is\b|was\b|code\b|number\b|ialah\b|是)){0,3}`;
+const credentialPrefix = prefixFor(credential);
 const digits = String.raw`\p{Nd}(?:${numericSeparator}\p{Nd})*`;
 const numberGroups = new RegExp(digits, 'gu');
 const numericValue = new RegExp(`^${numericSeparator}${digits}${numericSeparator}$`, 'u');
 // Only skip opening quotes for digit groups. A password may itself start
 // with punctuation, or have punctuation between its digits and letters.
 const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Script=Han}))`;
-const secretValue = new RegExp(String.raw`(${credentialPrefix}(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`, 'giu');
+// Joined provider deltas can read "987 654,then". Take the full number
+// before the ordinary password rule can backtrack to just "987".
+const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparator})(${digits})(?=\p{Cf}*\p{P}[\p{P}\p{Cf}]*[\p{L}\p{S}])`;
+const ordinaryValue = String.raw`(${credentialPrefix}(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
+const secretValue = new RegExp(`${joinedNumber}|${ordinaryValue}`, 'giu');
 const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
 const unfinishedCredential = new RegExp(String.raw`${credentialPrefix}${numericSeparator}(?:${digits}${numericSeparator})?$`, 'iu');
 
@@ -81,7 +87,8 @@ function redact(text) {
   return text.replace(beforeCredential, value =>
     /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
       ? value : '•'.repeat(value.length))
-    .replace(secretValue, (match, prefix, value, offset, input) => {
+    .replace(secretValue, (match, numericPrefix, number, prefix, value, offset, input) => {
+      if (number) return numericPrefix + '•'.repeat(number.length);
       if (numericValue.test(value) && currencySuffix.test(input.slice(offset + match.length))) {
         const boundary = value.search(trailingAmount);
         if (boundary > 0) return prefix + '•'.repeat(boundary) + value.slice(boundary);
