@@ -118,3 +118,65 @@ test('the Tamil transfer question requires both money and a completed question',
   assert(!match('பணம் அனுப்பி'));
   assert(!match('தகவல் அனுப்பினீங்களா?'));
 });
+
+test('a password before its label stays out of operator fields and translation requests', async t => {
+  const f = fixture(t);
+  const secret = 'Fictional123abc';
+  const text = `I shared my ${secret} banking password.`;
+  const start = text.indexOf(secret);
+  const source = {
+    transcript: [fragment(text)],
+    details: [{ value: secret, evidence: [{ eventId: 'f0', start, end: start + secret.length, text: secret }] }],
+  };
+  const view = f.service.project(source, 'a');
+  await f.settle();
+  assert(!JSON.stringify(view).includes(secret));
+  assert(f.requests.every(request => !request.text.includes(secret)));
+  assert.equal(view.transcript[0].text, text.replace(secret, '•'.repeat(secret.length)));
+  assert.deepEqual(view.details[0].evidence[0], { ...source.details[0].evidence[0], text: '•'.repeat(secret.length) });
+  assert.equal(source.transcript[0].text, text);
+});
+
+test('a pause between a credential label and value does not reset masking', async t => {
+  const f = fixture(t);
+  const source = {
+    transcript: [fragment('எனக்கு OTP is'), fragment('Okay.', 1, 'assistant'), fragment('987654 thanks', 20)],
+    details: [{ value: '987654', evidence: [{ eventId: 'f20', start: 0, end: 6, text: '987654' }] }],
+  };
+  const view = f.service.project(source, 'a');
+  await f.settle();
+  assert.doesNotMatch(JSON.stringify(view), /987654/);
+  assert(f.requests.every(request => !request.text.includes('987654')));
+  assert.deepEqual(view.transcript.map(item => item.text), ['எனக்கு OTP is', 'Okay.', '•••••• thanks']);
+  assert.equal(view.details[0].evidence[0].text, '••••••');
+});
+
+test('Malay outside language hints uses the confirmed turn translation on the dashboard', async t => {
+  const f = fixture(t, () => ({ language: 'ms', english: 'Run!' }));
+  const source = {
+    transcript: [fragment('Lari!')],
+    details: [{ value: 'Lari!', evidence: [{ eventId: 'f0', start: 0, end: 5, text: 'Lari!' }] }],
+  };
+  const view = () => f.service.project(source, 'a');
+  assert.equal(view().translations, undefined);
+  await f.settle();
+  assert.equal(view().translations.f0.english, 'Run!');
+  assert.equal(view().details[0].value, 'Run!');
+  assert.equal(view().details[0].evidence[0].text, 'Run!');
+  assert.equal(f.requests.length, 1);
+});
+
+test('an excerpt of a provider-confirmed Malay turn gets its own English rendering', async t => {
+  const f = fixture(t, text => ({ language: 'ms', english: text === 'Lari!' ? 'Run!' : 'Run! Run!' }));
+  const source = {
+    transcript: [fragment('Lari! Lari!')],
+    details: [{ value: 'Lari!', evidence: [{ eventId: 'f0', start: 0, end: 5, text: 'Lari!' }] }],
+  };
+  const view = () => f.service.project(source, 'a');
+  view();
+  await f.settle();
+  assert.equal(view().translations.f0.english, 'Run! Run!');
+  await f.settle();
+  assert.equal(view().details[0].value, 'Run!');
+  assert.equal(view().details[0].evidence[0].text, 'Run!');
+});
