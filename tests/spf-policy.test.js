@@ -1425,3 +1425,29 @@ test('an unheard Mandarin station question retries once and only its actual play
     assert.equal(scamRows(run.state).some(row => row.label === 'Alighting station'), mode === 'completed');
   }
 });
+
+test('caption punctuation preserves Mandarin corrections and the caller’s role at Bugis', () => {
+  for (const pause of ['。', '.', ',', '，', '', ' ']) {
+    const correction = ['我记错了', '是滨海市区线', '不是南北线', '那填表的时候要写什么?'].join(pause);
+    for (const [detail, alighted] of [
+      ['出了站' + pause + '我才发现背包不见了', true],
+      ['我在那里下车。', true],
+      ['我在那里上车。', false],
+      ['我在那里转车。', false],
+      ['我在那里下车吗？', false],
+    ]) {
+      const run = correctedMandarinJourney(correction);
+      const prompt = run.speech.at(-1);
+      assert.match(prompt.id, /^lost-form-station:/, correction);
+      run.playback(prompt.id, 'started');
+      run.playback(prompt.id, 'completed');
+      const reply = ' 武吉士站' + pause + detail;
+      run.fragment(reply);
+      run.advance(3500);
+      const station = scamRows(run.state).find(row => row.label === 'Alighting station');
+      assert.equal(Boolean(station), alighted, reply);
+      assert.equal(run.speech.at(-1).text.includes('武吉士'), alighted, reply);
+      if (station) assert.equal(station.evidence[0].text, '武吉士站');
+    }
+  }
+});

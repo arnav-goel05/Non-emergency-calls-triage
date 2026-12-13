@@ -27,11 +27,18 @@ function otherTraveller(clause) {
   return !/^(?:我[们們]?|是|的|就|才|也|都|还|還|刚才|剛才|刚刚|剛剛|当时|當時|今天|昨天|其实|其實|记得|記得|之前|原来|原來|刚|剛|当晚|當晚|那天|确定|確定)*$/u.test(subject);
 }
 
-// A question in a subsequent sentence must not disqualify the correction.
+// A provider may omit the stop before a separate question about the form.
+// Keep the original evidence offsets and any uncertainty about the route.
+export function mrtClaimTail(text, end) {
+  const tail = text.slice(end).match(/^[^。！？.!?;；\n]*[?？]?/u)[0].replace(/\s/g, '');
+  const form = tail.search(/(?:那[，,]?|[，,])填表/u);
+  return form >= 0 && asksMandarinForm(tail.slice(form)) ? tail.slice(0, form) : tail;
+}
+
 // Keep genuine alternatives for the uncertainty field only.
 export function mandarinClaim(text, { start, end }) {
   const before = text.slice(0, start).split(/[。！？.!?;；\n]/u).at(-1).replace(/\s/g, '');
-  const after = text.slice(end).match(/^[^。！？.!?;；\n]*[?？]?/u)[0].replace(/\s/g, '');
+  const after = mrtClaimTail(text, end);
   const sentence = before + text.slice(start, end) + after;
   if (!/\p{Script=Han}/u.test(sentence)) return 'asserted';
   // Pauses and 而是 can change polarity without changing who spoke or travelled.
@@ -49,13 +56,16 @@ export function mandarinAlighting(text, answering) {
   const station = /武吉士(?:站)?/u.exec(text);
   if (!station) return;
   const span = { start: station.index, end: station.index + station[0].length };
-  if (mandarinClaim(text, span) !== 'asserted') return;
+  // Treat a pause before a predicate as part of the same claim, including
+  // any denial or question that follows it. A bare reply must end here.
+  const context = text.slice(0, span.end) + text.slice(span.end).replace(/^[\s，,。.!！;；]+/u, '，');
+  if (mandarinClaim(context, span) !== 'asserted') return;
   const before = text.slice(0, station.index).replace(/\s/g, '');
-  const after = text.slice(station.index + station[0].length).replace(/\s/g, '');
-  const predicate = after.replace(/^[，,]我?(?:在那[里裡儿兒])?/u, '');
-  const explicit = /^(?:下[车車]|下的[车車]|出站)/u.test(predicate) ||
+  const after = context.slice(span.end).replace(/\s/g, '');
+  const predicate = after.replace(/^[，,]?我?(?:在那[里裡儿兒])?/u, '');
+  const explicit = /^(?:下[车車]|下的[车車]|出了?站)/u.test(predicate) ||
     /下[车車]的?(?:[车車]?站)?是$/u.test(before);
-  const reply = answering && /(?:^|[，,。])(?:嗯|是|在|我在)?$/u.test(before) && /^(?:[。.！!]|$)/u.test(after);
+  const reply = answering && /(?:^|[，,。])(?:嗯|是|在|我在)?$/u.test(before) && /^，?$/u.test(after);
   if (explicit || reply) return { value: 'Bugis', ...span };
 }
 

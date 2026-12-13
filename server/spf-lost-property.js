@@ -1,4 +1,4 @@
-import { mandarinAlighting, mandarinClaim, mrtCorrection } from './spf-mrt-mandarin.js';
+import { mandarinAlighting, mandarinClaim, mrtClaimTail, mrtCorrection } from './spf-mrt-mandarin.js';
 import {
   findMrtLines, findMrtOperators, getMrtLine, getMrtOperator,
   LOST_PROPERTY_CHANNELS, MRT_OPERATOR_POLICY,
@@ -205,7 +205,7 @@ function validateDirectoryFact(context, ranges, value, discover) {
     value: last.id,
     uncertain: UNCERTAIN.test(clauseBefore(context, last.start)) ||
       NEITHER_ANSWER.test(context.slice(last.end)) ||
-      /^[^.!?。！？\n]*[?？]/u.test(context.slice(last.end)),
+      /[?？]$/u.test(mrtClaimTail(context, last.end)),
   };
 }
 
