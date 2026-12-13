@@ -78,7 +78,7 @@ const scamAdvice = {
 // Require a question about sending money. A listening cue, the word
 // "money", or an unfinished verb cannot settle the requested question.
 function tamilTransferQuestion(clause) {
-  const subject = /^(?:நீங்க(?:ள்)?\s+)?(?:யாரு?க்காவது\s+)?(?:ஏதாவது\s+|ஏதும்\s+)?(?:பணம்|பணத்தை|காசு|தொகை)\s+/u;
+  const subject = /^(?:நீங்க(?:ள்)?\s+)?(?:உங்க(?:ள்)?\s+கணக்கிலிருந்து\s+)?(?:யாரு?க்காவது\s+)?(?:ஏதாவது\s+|ஏதும்\s+)?(?:பணம்|பணத்தை|காசு|தொகை)\s+/u;
   const ending = /^(?:அனுப்பி(?:னீங்களா|னீர்களா|யிருக்கிறீர்களா|யிருக்கீங்களா|ட்டீங்களா|விட்டீர்களா|விட்டீங்களா)|செலுத்தினீர்களா|மாற்றினீர்களா|பரிமாற்றம் செய்தீர்களா)$/u;
   return subject.test(clause) && ending.test(clause.replace(subject, '').trim());
 }

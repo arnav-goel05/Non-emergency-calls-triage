@@ -12,7 +12,7 @@ const elapsed = /(?<about>ஒரு\s+|சுமார்\s+|கிட்டத�
 const payment = /^(?:பணம்|பணத்தை|காசு|காசை)\s*/u;
 const anyPayment = /^(?:(?:எந்த(?:ப்)?\s*)?பணமும்|எந்த(?:க்)?\s*காசும்|(?:பணம்|காசு)\s+(?:எதுவும்|எதையும்|ஏதும்))\s+/u;
 const negative = /^(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)(?:வே(?:\s*இல்லை|யில்லை)(?:ங்க)?|(?:வே)?(?:வில்லை|ல|லை|வில்லைங்க|லே|லங்க|லையே))$/u;
-const positive = /^(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
+const positive = /^(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|\s*விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
 const yes = /^(?:ஆமா(?:ம்|ங்க)?|ஆம்|yes)(?:[,.!…\s]+|$)/iu;
 const no = /^(?:இல்லை|இல்ல|இல்லங்க|no)(?:[,.!…\s]+|$)/iu;
 const contrast = /^(?:ஆனால்|ஆனா|ஆனாலும்|இருந்தாலும்|but)[,\s]+/iu;
@@ -27,7 +27,7 @@ function transferStatement(statement, answering) {
     .replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '').replace(adverb, '');
   const method = via.exec(body);
   // An unclear provider can precede explicit money, but cannot establish a method or imply money.
-  const object = method ? body.replace(via, '').trim()
+  const object = method ? body.replace(via, '').trim().replace(/,$/u, '').trimEnd()
     : body.replace(/^[\p{L}\p{M}\d-]+\s+(?:மூலம்|மூலமா(?:க)?|வழியா(?:க)?)\s+/u, '');
   const anyMoney = anyPayment.test(object);
   const verb = object.replace(anyMoney ? anyPayment : payment, '').replace(adverb, '');
@@ -129,9 +129,9 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
 
 const records = /whats\s?app|வாட்ஸ்|உரையாட|சாட்|மெசேஜ்|ஸ்கிரீன்|ஸ்க்ரீன்|screenshot|செய்தி|ரசீது/iu;
 const retain = /(?:வச்ச[ுி]|வெச்ச[ுி]|வைத்|வைக்|சேமி|பாதுகா|சேவ்).{0,28}(?:ணுமா|ண்டுமா|னுமா|லாமா|ணும்னு|ணும்\?)/u;
-export const mentionsTamilRecords = text => records.test(text) && /(?:இருக்கு|உள்ளது|வச்சிருக்கேன்|வெச்சிருக்கேன்)$/u.test(text.trim().replace(/[.!]+$/u, ''));
+export const mentionsTamilRecords = text => records.test(text) && /(?:இருக்கு|இருக்கின்றன|உள்ளது|வச்சிருக்கேன்|வெச்சிருக்கேன்)$/u.test(text.trim().replace(/[.!]+$/u, ''));
 export const asksTamilRecords = (text, previous) => (previous || records.test(text)) && retain.test(text);
 
 export function tamilRecordsAnswer(text) {
-  return /(?:இரண்டையும்|ரெண்டையும்)/u.test(text) ? tamilRecords : tamilRecords.replace('ரெண்டையும் ', '');
+  return /(?:இரண்டையும்|ரெண்டையும்|அவற்றை)/u.test(text) ? tamilRecords : tamilRecords.replace('ரெண்டையும் ', '');
 }

@@ -502,6 +502,9 @@ test('Tamil clarification requires the transfer question in Tamil', async () => 
   const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
   const prompt = { id: 'scam-check-transfer:clarify' };
   assert.equal(matchesLivePrompt(prompt, 'Did you send any money?'), false);
+  assert.equal(matchesLivePrompt(prompt, 'உங்க கணக்கிலிருந்து பணம் அனுப்பினீங்களா?'), true);
+  assert.equal(matchesLivePrompt(prompt, 'உங்க கணக்கிலிருந்து பணம் அனுப்பி'), false);
+  assert.equal(matchesLivePrompt(prompt, 'உங்க கணக்கிலிருந்து ஸ்கிரீன்ஷாட் அனுப்பினீங்களா?'), false);
   assert.equal(matchesLivePrompt(prompt, 'நான் கேட்கிறேன். பணம் அனுப்பினீங்களா?'), true);
 });
 

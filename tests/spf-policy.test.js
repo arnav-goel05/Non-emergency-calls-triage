@@ -1149,6 +1149,50 @@ function afterTransferQuestion(statement) {
   return run;
 }
 
+test('live scam introductions record the claimed bank and contact with exact excerpts', () => {
+  for (const statement of [
+    "Hi, sorry, is this the right number? Someone sent me a WhatsApp message saying they were from my bank. I think I've been scammed.",
+    'Um, hello ah. I think this is a scam. A fellow on WhatsApp said he worked for my bank',
+  ]) {
+    const run = fixture();
+    run.fragment(statement);
+    run.advance(850);
+    const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+    for (const [field, quote] of [['Claimed identity', 'my bank'], ['Contact method', 'WhatsApp']]) {
+      assert.equal(rows[field]?.evidence[0].text, quote, statement);
+      assert.equal(rows[field].uncertain, false);
+    }
+  }
+});
+
+test('unrelated employment and account references do not establish a claimed identity', () => {
+  for (const statement of [
+    'My cousin said he worked for my bank.',
+    'Someone sent me a WhatsApp message saying they were from my bank account records.',
+    'A fellow on WhatsApp said he never worked for my bank.',
+  ]) {
+    const run = fixture();
+    run.fragment('I was scammed. ' + statement);
+    run.advance(850);
+    assert.equal(scamRows(run.state).some(row => row.label === 'Claimed identity'), false, statement);
+  }
+});
+
+test('Tamil payment with a split verb and trailing method keeps original evidence', () => {
+  const timing = 'சுமார் பத்து நிமிடங்களுக்கு முன்பு';
+  const statement = 'ஆம், நான் பணம் அனுப்பி விட்டேன், பேநவ் வழியாக ' + timing;
+  const run = afterTransferQuestion(statement);
+  const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+  assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  assert.equal(rows['Money transfer'].evidence[0].text, statement);
+  assert.equal(rows.Method.value, 'PayNow');
+  assert.equal(rows.Method.evidence[0].text, 'பேநவ்');
+  assert.equal(rows['Transfer timing'].evidence[0].text, timing);
+  for (const reply of ['நான் ஸ்கிரீன்ஷாட் அனுப்பி விட்டேன், பேநவ் வழியாக', 'நான் பணம் அனுப்பவில்லை, பேநவ் வழியாக']) {
+    assert.deepEqual(afterTransferQuestion(reply).state.nextSteps, [], reply);
+  }
+});
+
 test('Tamil money sent through an unclear provider retains timing without guessing the method', () => {
   const timing = 'சுமார் பத்து நிமிடங்களுக்கு முன்பு';
   const statement = 'ஆமாம், நான் பேநேங் மூலம் பணம் அனுப்பினேன் ' + timing;
@@ -1240,6 +1284,7 @@ test('Tamil payment before a separate question and English payment with Tamil ti
 test('Tamil evidence prompts support the live spelling and distinguish a single record', () => {
   for (const [statement, question, expected] of [
     ['அந்த WhatsApp உரையாடலும் பணம் அனுப்பின ஸ்கிரீன்ஷாட்டும் இருக்கு', 'ரெண்டையும் வச்சிக்கணுமா', 'Chat and screenshot'],
+    ['என்னிடம் வாட்ஸ்அப் உரையாடலும் ஸ்கிரீன் ஷாட்டும் இருக்கின்றன', 'அவற்றை சேமித்து வைக்க வேண்டுமா', 'Chat and screenshot'],
     ['என்னிடம் ஸ்கிரீன்ஷாட் இருக்கு', 'அதை வச்சுக்கணுமா?', 'Screenshot'],
   ]) {
     const run = afterTransferQuestion('ஆமாம், Pay Now மூலமா. ஒரு பத்து நிமிஷம் ஆச்சு.');

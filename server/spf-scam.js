@@ -185,15 +185,20 @@ const timingCue = /\b(?:earlier today|just now|today|yesterday|this (?:morning|a
 const amountCue = /(?:\b(?:sgd|usd|aud)\s*|(?:s|us|a)?\$\s*)\d(?:[\d,.]*\d)?|\b(?:[\d,.]+|[a-z]+(?:[ -][a-z]+){0,7}) (?:(?:singapore|us|american|australian) )?dollars?\b|\b[\d,.]+ (?:sgd|usd|aud)\b/gi;
 const methodCue = /\b(?:(?:by|using|via|through|with|in)(?: (?:my|a|the))? (paynow|paylah!?|bank transfer|credit card|debit card|paypal|wise|wire transfer|cash)\b|paynowed\b)/gi;
 const currencyCue = /\b(?:sgd|singapore dollars?|usd|(?:us|american) dollars?|aud|australian dollars?)\b|(?:us|s|a)\$(?=\s*\d)/gi;
-const contactCue = /\b(whatsapp|telegram|sms|text message|email|phone call|instagram|facebook|messenger|wechat)\b/gi;
+const contactName = 'whatsapp|telegram|sms|text message|email|phone call|instagram|facebook|messenger|wechat';
+const contactCue = new RegExp(String.raw`\b(${contactName})\b`, 'gi');
 const identityName = String.raw`(?:my bank|the bank|a bank|bank staff|bank officer|dbs|posb|ocbc|uob|the police|police|spf|singapore police force|the government|a government official|a delivery company|singpost|a friend|a family member)\b`;
+const messageClaim = String.raw`sent (?:me|us) a (?:${contactName}) message saying (?:they|he|she) (?:was|were) from`;
+const employerClaim = String.raw`said (?:they|he|she) worked for`;
 const identityCue = new RegExp(
-  String.raw`\b(?:(?:claimed|pretended|said) to be|(?:claimed|said) (?:they|he|she) (?:was|were)) (?:from )?(${identityName})`, 'gi',
+  String.raw`\b(?:(?:(?:claimed|pretended|said) to be|(?:claimed|said) (?:they|he|she) (?:was|were)) (?:from )?|` +
+    String.raw`${messageClaim} |${employerClaim} )(${identityName})`, 'gi',
 );
+const scopedIdentity = new RegExp(String.raw`\b(?:${messageClaim}|${employerClaim}) ${identityName}`, 'i');
 const directContact = String.raw`(?:contacted|messaged|called|reached) (?:me|us)\b(?: (?:on|via|by|through) ${contactCue.source})?`;
 const contactHedge = String.raw`(?:(?:i(?: am|'m)|we(?: are|'re)) (?:not sure|unsure)|(?:i|we) (?:don't know|do not know|can't remember|cannot remember)|not sure|unsure|maybe|possibly)\b`;
 const contactReport = new RegExp(
-  String.raw`^(?:someone|they|he|she|the (?:scammer|person))\s+(?:on ${contactCue.source}\s+)?` +
+  String.raw`^(?:someone|they|he|she|a fellow|the (?:scammer|person))\s+(?:on ${contactCue.source}\s+)?` +
     String.raw`(?:${identityCue.source}|${directContact})(?=\s*$|,?\s+(?:(?:and|then|so|but|however,?)\s+|${contactHedge}))`, 'i',
 );
 const adjacentContactHedge = new RegExp(
@@ -235,7 +240,7 @@ const binaryReply = /^(?:(?<yes>yes|yeah|yep)(?:,? i did)?|no(?:pe|(?:,? i did(?
 const bankContext = /\b(?:bank|card)\b/i;
 const directExposure = /\b(?:my (?:bank )?account|my (?:credit |debit )?card|i (?:have |had )?(?:shared|gave|entered|disclosed|spotted|saw|found|noticed))\b/;
 const reportedExposure = /\b(?:(?:they|he|she|someone) (?:claimed|said|told me)|asked (?:whether|if))\b/;
-const scamContact = /\b(?:(?:they|he|she|someone|the (?:scammer|person)) (?:on |[^.!?]{0,45}\b(?:sent|messaged|called|contacted|reached|claimed|pretended)\b)|i (?:got|received|was contacted|was messaged|was called))\b/;
+const scamContact = /\b(?:(?:they|he|she|someone|a fellow|the (?:scammer|person)) (?:on |[^.!?]{0,45}\b(?:sent|messaged|called|contacted|reached|claimed|pretended)\b)|i (?:got|received|was contacted|was messaged|was called))\b/;
 const disclaimerContext = /\b(?:training|example|pretend|fictional)\b/i;
 
 export function isScamIntake(text) {
@@ -442,8 +447,10 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       if (field === SCAM_FIELDS.contactChannel && !scamContact.test(clause)) return null;
       const value = field === SCAM_FIELDS.transferCurrency ? currencyCode(candidate) : candidate;
       const report = contactField && boundContactReport(scope);
-      const hedged = report && containsEvidence(report) && matches(normalise(report.text)) &&
-        hedgesContactReport(report, utterance, field);
+      const supportedReport = report && containsEvidence(report) && matches(normalise(report.text));
+      // Employment and message references need an explicit contact as their subject.
+      if (field === SCAM_FIELDS.claimedIdentity && scopedIdentity.test(clause) && !supportedReport) return null;
+      const hedged = supportedReport && hedgesContactReport(report, utterance, field);
       return { value, ...flags(clause, hedged), affectsRouting: false };
     }
     default:
