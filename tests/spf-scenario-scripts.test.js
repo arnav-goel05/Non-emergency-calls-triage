@@ -90,7 +90,7 @@ test('every scripted voice action has a packaged recording', async () => {
 test('scam close accepts a completed spontaneous reply only after the final caller turn', () => {
   const close = scenarioScripts['recent-scam-transfer'].steps.at(-1);
   assert.ok(accepted(close, { output: [ended('scam-close:5')] }));
-  const reply = { ...ended('provider-3', ' Goodbye, take care.'), spontaneousReply: true, startedThisTurn: true };
+  const reply = { ...ended('provider-3', ' Goodbye, take care.'), spontaneousReply: true, startedThisTurn: true, durationMs: 1200 };
   const context = { snapshot: { transcript: [{ speaker: 'caller', eventId: 'last' }] },
     closingCallerCaptionIds: new Set(['first']) };
   for (const change of [{ state: 'playing' }, { spontaneousReply: false }, { startedThisTurn: false }]) {
@@ -103,6 +103,10 @@ test('scam close accepts a completed spontaneous reply only after the final call
   for (const text of ['Goodbye.', 'You’re welcome. Take care.', 'Take care, bye!']) {
     assert.equal(close.until({ ...context, output: [{ ...reply, text }] }), true, text);
   }
+  for (const durationMs of [undefined, Infinity, 320, 600]) {
+    assert.equal(close.until({ ...context, output: [{ ...reply, durationMs }] }), false);
+  }
+  assert.equal(close.until({ ...context, output: [{ ...reply, text: 'Goodbye.', durationMs: 600 }] }), true);
   context.closingCallerCaptionIds.add('last');
   assert.equal(close.until({ ...context, output: [reply] }), false);
 });

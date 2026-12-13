@@ -12,6 +12,10 @@ const callerAddress = 'Yes, that’s right.';
 function spokenFarewell(item) {
   if (!item.startedThisTurn || !item.spontaneousReply || item.state !== 'ended') return false;
   const text = item.text?.trim().replace(/[’‘]/g, "'").replace(/[,.!\s]+/g, ' ').trim();
+  // Captions can arrive in full before audio cuts out. Allow up to 250 words
+  // per minute, with a minimum span even for a single word.
+  if (!text || !Number.isFinite(item.durationMs) ||
+      item.durationMs < Math.max(400, text.split(' ').length * 240)) return false;
   return /^(?:(?:okay|alright|you're welcome) )?(?:(?:goodbye|bye)(?: take care)?|take care(?: goodbye| bye)?)$/i.test(text);
 }
 

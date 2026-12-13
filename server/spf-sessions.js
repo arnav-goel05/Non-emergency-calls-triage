@@ -807,7 +807,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       const text = disclosure ? ATLAS_DISCLOSURE : item.text;
       const ordinaryQuestion = text.endsWith('?') && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
       const content = exact
-        ? 'Read each word exactly, including any amounts and currency. Begin immediately, with no introduction, and then stop: <say>' + text + '</say>'
+        ? 'Read each word exactly, including any amounts and currency. Start with the first word of the passage without any cue, acknowledgement or introduction. Stop after the last word: <say>' + text + '</say>'
         : 'Speak now in the caller’s current language using only this approved information. ' +
           (ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ') + text +
           (id === 'handoff-notice' && text.endsWith('?') ? ' Announce the handoff, ask this location question, then listen.' : text.endsWith('?') ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');

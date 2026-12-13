@@ -279,12 +279,13 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     return queued(run, 'media', { kind: 'media', state, reason, browserTimeMs }).catch(() => {});
   }
 
-  function scenarioOutput(current, { id, state, spontaneousReply }, text) {
+  function scenarioOutput(current, { id, state, spontaneousReply, durationMs }, text) {
     if (!current.synthetic) return;
     const channel = id.startsWith('provider-') ? 'native' : 'local';
     onScenarioOutput?.({
       id, text: text ?? (channel === 'native' ? current.nativeText : current.local?.text),
-      channel, ...(spontaneousReply && { spontaneousReply }), state: ({ started: 'playing', completed: 'ended' })[state] ?? state,
+      channel, ...(spontaneousReply && { spontaneousReply, durationMs }),
+      state: ({ started: 'playing', completed: 'ended' })[state] ?? state,
     });
   }
 

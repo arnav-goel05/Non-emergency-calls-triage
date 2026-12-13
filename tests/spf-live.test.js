@@ -488,6 +488,7 @@ test('the entire bank readout and Tamil transition must be verified before playo
   const line = 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன். Call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.';
   assert.equal(needsVerifiedLiveSpeech(id), true);
   assert.equal(verifiesLiveSpeech(id, line, line), true);
+  assert.equal(verifiesLiveSpeech(id, line, 'ம். ' + line), false);
   for (const heard of [line.split(' Ask')[0], line.replace('ஆங்கிலத்தில்', ''), line.replace('official', ''), line + ' You will get the money back.']) {
     assert.equal(verifiesLiveSpeech(id, line, heard), false);
   }
@@ -543,4 +544,20 @@ test('a leading caption needs onset corroboration and keeps the measured replay 
     assert.deepEqual(turns, mode === 'mic' ? [['first', 'last', 1000, 2000]] : [], mode);
     assert.equal(events.filter(event => event.spontaneousReply).length, mode === 'mic' ? 1 : 0);
   }
+});
+
+test('a truncated farewell keeps its actual short duration for replay and scenario evaluation', () => {
+  const turns = [];
+  const events = [];
+  const current = { nativeText: '', context: { currentTime: 1 },
+    replay: { providerTurn: (...args) => turns.push(args) } };
+  const tracker = createLivePlaybackTracker(current, (_, event) => events.push(event), () => {});
+  tracker.sample(true, 1000);
+  tracker.caption({ event_id: 'bye', delta: 'Goodbye, take care.' });
+  current.context.currentTime = 1.280;
+  tracker.sample(true, 1280);
+  tracker.sample(false, 3300);
+  assert.deepEqual(turns, [['bye', 'bye', 1000, 1320]]);
+  assert.equal(events.at(-1).spontaneousReply, true);
+  assert.equal(events.at(-1).durationMs, 320);
 });
