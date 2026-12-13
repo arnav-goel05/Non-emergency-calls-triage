@@ -87,10 +87,19 @@ function matchesScamClause(route, clause) {
 // answer fallback. Require an answer or offer even after a long listening cue.
 const callerAnswers = [
   /\b(?:asks? for|requires?|include|provide|need)\b.*\b(?:date|location|description|station|where)\b/i,
-  /\b(?:can|can't|cannot|need to|must|should|will|helps?)\b.*\b(?:draft|file|submit|lodge)\b/i,
+  /\b(?:can|can't|cannot|need to|must|should|will|(?:atlas|it) helps?)\b.*\b(?:draft|file|submit|lodge)\b/i,
   /\b(?:can't|cannot|couldn't|could not|unable to) (?:verify|confirm|check|answer)\b/i,
   /\b(?:would you|can i|you can|i can)\b.*\boperator\b/i,
 ];
+
+// Keep the introductory words here. Stripping “I understand” first can
+// turn a restatement of the caller's request into apparent advice.
+const callerRecap = /\b(?:i (?:hear you|understand|see|know)|you(?:'re| are| were)? (?:asking|wondering|asked|said|mentioned|want to know))\b/i;
+
+function matchesCallerAnswer(text) {
+  return text.replace(/[’‘]/g, "'").split(/[,.!?…—;:]+|\bbut\b/i).some(clause =>
+    !callerRecap.test(clause) && callerAnswers.some(pattern => pattern.test(clause)));
+}
 
 const promptChecks = [
   [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|take|taken|took|misplaced|left (?:it |the bag )?behind)\b/i],
@@ -112,10 +121,7 @@ export function matchesLivePrompt({ id }, text) {
   }
   // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
-  if (route === 'caller-answer') {
-    const content = withoutListeningCue(text);
-    return content.split(/[.!?…;:]+/).some(sentence => callerAnswers.some(pattern => pattern.test(sentence)));
-  }
+  if (route === 'caller-answer') return matchesCallerAnswer(text);
   const check = promptChecks.find(([pattern]) => pattern.test(id));
   if (!check) return substantiveLiveSpeech(text);
   const content = withoutListeningCue(text);

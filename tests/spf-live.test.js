@@ -372,6 +372,25 @@ test('scam prompts require the requested question or advice even when a cue name
   }
 });
 
+test('caller answers distinguish a recap from the following advice in one caption', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  const prompt = { id: 'caller-answer:1:fallback' };
+  for (const recap of [
+    'Mm-hmm. I hear you asking if I can file the report',
+    'I understand you need help with a draft',
+    'You need help with a draft',
+    'You’re asking whether I can submit the report',
+    'I understand you need the date and location',
+  ]) {
+    assert.equal(matchesLivePrompt(prompt, recap), false, recap);
+    assert.equal(matchesLivePrompt(prompt, recap + ', but I can only prepare a draft.'), true);
+    assert.equal(matchesLivePrompt(prompt, recap + '. You must submit the report yourself.'), true);
+  }
+  assert.equal(matchesLivePrompt(prompt, 'I understand, I can help with a draft.'), true);
+  assert.equal(matchesLivePrompt(prompt, 'You’ll need to submit the report yourself.'), true);
+  assert.equal(matchesLivePrompt(prompt, 'Atlas is a simulation. It can help prepare a draft.'), true);
+});
+
 test('a quiet gap after a cue or incomplete question leaves the live step pending until its own delivery', () => {
   for (const [id, partial, delivery] of [
     ['scam-report-correction-2', 'That must be really stressful.', 'What should I correct in the report draft?'],
@@ -383,6 +402,8 @@ test('a quiet gap after a cue or incomplete question leaves the live step pendin
     ['scam-report-timing', 'About when did you', 'About when did you transfer the money?'],
     ['caller-answer:1', 'That must be really stressful.', 'I couldn’t verify that answer. Would you like to speak to the demo operator?'],
     ['caller-answer:2', 'I hear you want to file the report.', 'I can help prepare a draft, but you need to file the report yourself.'],
+    ['caller-answer:1', 'I hear you asking if I can file the report.', 'I can’t file a report for you.'],
+    ['caller-answer:1', 'I understand you need help with a draft.', 'You need to file the report yourself.'],
     ['caller-answer:3', 'I understand you need more time.', 'The form asks for the date and time and an item description.'],
     ['scam-bank-first', 'The first thing you should do is not call your bank.', 'Your next priority is to contact the bank immediately.'],
     ['scam-bank-first', 'I understand how hard it is to call your bank immediately.', 'The first thing you should do is call your bank immediately on its official fraud hotline. Ask them to secure your account and stop any further loss.'],
