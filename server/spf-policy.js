@@ -21,7 +21,8 @@ const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:
 const intentCorrection = /^\s*(?:actually|correction|sorry|i mean)\b[, ]+/i;
 const scamDisclosure = /\b(?:i(?:'ve| have) been scammed|i was scammed|(?:this|it) is (?:a |about a )?scam)\b/i;
 const unresolvedTopic = /\b(?:maybe|might|could be|heard about|example|training|hypothetical|not (?:a scam|calling))\b/i;
-const incompleteRequest = /^(?:hi[,.!]?\s+)?(?:it(?:'s| is) about what happened at|i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?\p{Dash}]*$/iu;
+const recoveryPreface = /^(?:(?:hi|hello|sorry|ah+|uh+|um+)[\s.…,!?\p{Dash}]+){1,5}/iu;
+const incompleteRequest = /^(?:it(?:'s| is) about what happened at|i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?\p{Dash}]*$/iu;
 const vagueAssistance = /^(?:i (?:need|want) (?:some )?help|can you help (?:me|us)|(?:i think )?there (?:is|might be|may be|could be) (?:a problem|something wrong))[\s.!?]*$/i;
 const clarification = { id: 'clarify-request', kind: 'question', text: 'What do you need help with?' };
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
@@ -396,7 +397,7 @@ export function createSpfPolicy(call, {
     }
     const noise = providerNoiseCue.test(current.text.trim());
     if (noise && (!speechActivity || !fragments.every(fragment => fragment.speechActivity === speechActivity))) return;
-    if (noise || unclearCue.test(text) || incompleteRequest.test(text)) {
+    if (noise || unclearCue.test(text) || incompleteRequest.test(text.replace(recoveryPreface, ''))) {
       const assessment = { ...analysis, intent: 'unclear_speech' };
       if (recovery.assess(assessment)) return;
       if (recovery.hasActivePlayback()) {

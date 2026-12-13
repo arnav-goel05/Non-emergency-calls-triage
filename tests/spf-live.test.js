@@ -598,3 +598,13 @@ test('a matched interrupted question records only its audible prefix without con
   tracker.interrupt('local_interruption');
   assert.deepEqual(turns, [['first', 'last', 1000, 1560, undefined, true]]);
 });
+
+test('a live repeat needs the request itself, including a hesitant rephrasing', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  const prompt = { id: 'recovery-repeat-request' };
+  for (const prefix of ['Mm-hmm.', 'I didn’t catch that.', 'I couldn’t hear you.', 'I didn’t quite hear that.']) {
+    assert.equal(matchesLivePrompt(prompt, prefix), false);
+    assert.equal(matchesLivePrompt(prompt, prefix + ' Could you say it a bit more, once more?'), true);
+    assert.equal(matchesLivePrompt(prompt, prefix + ' Could you say that again?'), true);
+  }
+});

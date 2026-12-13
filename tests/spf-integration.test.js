@@ -1272,9 +1272,9 @@ test('SPF simulated takeover records both speakers past cutoff and keeps replay 
 
 test('SPF keeps the completed unclear scenario at ordinary assistance with its recording available', async t => {
   const call = await scenario(t, { scenarioId: 'unclear-call' });
-  call.say('I’m calling about…');
+  call.say('Hi, sorry ah, I’m calling about—');
   await call.play('recovery-repeat-request');
-  call.say('Ahem, ahem.');
+  call.say('It’s about what happened at—');
   await call.play('handoff-notice');
   const clip = replayBody({
     durationMs: 1000, offerOffsetMs: 0, waveform: Array(140).fill(20),
@@ -1288,6 +1288,8 @@ test('SPF keeps the completed unclear scenario at ordinary assistance with its r
   assert.equal(state.state, 'active');
   assert.equal(state.handoff.priority, 'ordinary');
   assert.equal(state.handoff.status, 'waiting');
+  assert.equal(state.conversationStatus, 'unclear-after-repeat');
+  assert.equal(state.transcript.filter(({ eventId }) => eventId === 'recovery-repeat-request').length, 1);
   assert.equal(state.replay.durationMs, 1000);
 });
 
@@ -1932,6 +1934,9 @@ test('SPF scenario controls preserve both silence deadlines and let the playing 
 
   const ended = await operatorEvents.until(snapshot => snapshot.state === 'review');
   assert.equal(ended.reason, 'no_response');
+  assert.equal(ended.outcome.status, 'unresolved');
+  assert.equal(ended.handoff, null);
+  assert.deepEqual(Object.keys(ended.observations ?? {}), []);
   assert.deepEqual(ended.transcript.map(fragment => fragment.eventId), ['demo-disclosure', check.id]);
   assert.equal((await call.operator(route, { paused: false, status: 'completed' })).status, 200);
   assert.equal((await callerEvents.until(snapshot => snapshot.scenario.status === 'completed')).state, 'review');
@@ -2173,9 +2178,18 @@ test('SPF uses an observed burst for a truncated noise caption and preserves sub
   }
 });
 
+test('SPF accepts a complete request after a hesitant Singlish greeting without asking for a repeat', async t => {
+  const call = await scenario(t);
+  call.say('Hi, sorry ah, I’m calling about a backpack I left on the MRT.');
+  const intake = await call.state();
+  assert.equal(intake.intent, 'MRT lost property');
+  assert.equal(intake.handoff, null);
+  assert.match((await call.speech()).id, /:clarify-theft$/);
+});
+
 test('SPF resumes intake on an intelligible repeat or starts an urgent transfer immediately on danger', async t => {
   const understood = await scenario(t);
-  understood.say('I am calling about…');
+  understood.say('Hi. Sorry, uh, I am calling about…');
   await understood.play('recovery-repeat-request');
   understood.say('Ahem, I left a backpack on the MRT.');
   const intake = await understood.state();

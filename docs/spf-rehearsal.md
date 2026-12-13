@@ -29,6 +29,8 @@ The scam caller uses Coral, take 1 from `gpt-realtime-2.1-mini`. The [presenter 
 
 The neighbour caller uses Cedar from `gpt-realtime-2.1-mini`. Take 2 supplies the opening and confirmation. The interruption comes from take 7, cut at the pause before “Blok”. The address comes from take 5. In listening checks, the voice drops in pitch after “Wait, wait” and the threat is clearer than in take 5. An unprompted `gpt-4o-transcribe` check on the two selected clips captured the kicking, threat, block 183 and locked door. Live captions may differ. The simulated operator uses Sage, take 1. See the [caller cues](../public/spf-scenarios.js) and [operator line](../public/spf-scenario-scripts.js). Check the spoken digits against the caption. The caller's area remains available if the block lookup fails. Only the scripted answer waits for a matching building. A manual answer can proceed as soon as the transfer is requested. Malay intake recognizes a limited set of direct reports and can miss paraphrases or transcription errors.
 
+The unclear caller uses Marin, take 1 from `gpt-realtime-2.1-mini`, for both [unfinished lines](../public/spf-scenarios.js). In the listening check, the second attempt sounded quicker and stopped abruptly. Listen for the ordinary transfer notice and check that the operator can still answer. On microphone, try completing the second attempt with “I left my backpack on the MRT.” Atlas should resume lost property intake.
+
 ## Rehearse a manual microphone call
 
 1. On the local home page, open Chrome DevTools and run the following in the Console to create a rehearsal session. If an automatic run is open, use **Reset** first.

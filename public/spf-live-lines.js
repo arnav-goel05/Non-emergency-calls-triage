@@ -124,7 +124,7 @@ const promptChecks = [
   [/^lost-property:.*:smrt/, /\bs\s*m\s*r\s*t\b/i],
   [/^lost-form-station/, /\b(?:get off|got off|alight|station|exit)\b/i],
   [/^lost-form-answer/, /\b(?:form|description|describe|bugis)\b/i],
-  [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that) (?:again|once more)|didn't catch|couldn't (?:hear|understand))\b/i],
+  [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that|this)(?: a (?:bit|little) (?:more|slower|louder|more clearly),?)? (?:again|once (?:more|again)|one more time|more clearly|more slowly))\b/i],
   [/^recovery-silence/, /\b(?:still (?:there|on the line|with me|need help)|tell me|can you hear)\b/i],
   [/^handoff-notice/, /\b(?:operator|stay on the line)\b/i],
   [/^neighbour-intake/, /\b(?:happening|going on|happened|now)\b/i],

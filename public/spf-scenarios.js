@@ -101,7 +101,7 @@ export const SPF_SCENARIOS = [
     "cues": [
       [
         "After the greeting",
-        "Hi, I’m calling about—"
+        "Hi, sorry ah, I’m calling about—"
       ],
       [
         "After Atlas asks you to repeat",
