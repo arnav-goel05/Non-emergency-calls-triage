@@ -45,7 +45,7 @@ const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparat
 const nextDisclosure = String.raw`${separator}${credentialPrefix}${numericSeparator}\p{Nd}`;
 const ordinaryValue = String.raw`(${credentialPrefix}(?!${nextDisclosure})(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
 const secretValue = new RegExp(`${joinedNumber}|${ordinaryValue}`, 'giu');
-const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
+const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=(\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?)(?:${credential.source}))`, 'giu');
 const standaloneNumericLabel = new RegExp(String.raw`^(?:${numericCredential.source})[.!?,;]*$`, 'iu');
 const partialPassword = /(?:\b(?:password|kata laluan)\b|密码|கடவுச்சொல்)[\s:=：]*(?:(?:is|was|ialah|是)\s*)?\S+$/iu;
 const endsLabel = new RegExp(`${credentialPrefix}$`, 'iu');
@@ -96,7 +96,9 @@ function sameUtterance(source, english) {
 // A comma can divide code groups, introduce a payment, or mark thousands.
 // Prefer an explicit caption or sentence break. Without one, keep only
 // the last possible amount so "987,654,800 dollars" cannot reveal 654.
-const amountBreak = /(?<=\p{Nd})[^\p{Nd}]+(?=(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$)/gu;
+const amount = String.raw`(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?`;
+const amountBreak = new RegExp(String.raw`(?<=\p{Nd})[^\p{Nd}]+(?=${amount}$)`, 'gu');
+const payment = new RegExp(String.raw`^(?:(?:S?\$|SGD)\s*\p{Nd}|${amount}\s*(?:${currencyUnit.source}))`, 'iu');
 
 function paymentBoundary(value, start, breaks) {
   let last = -1, caption = -1, sentence = -1;
@@ -111,6 +113,12 @@ function paymentBoundary(value, start, breaks) {
 
 function redact(text, breaks) {
   if (!credential.test(text)) return text;
+  // A label attached to an earlier value can end a sentence. Resolve its
+  // position before the prefix pass, independent of caption boundaries.
+  const postfix = new Set();
+  for (const { 0: value, 1: gap, index } of text.matchAll(beforeCredential)) {
+    if (/\p{Nd}/u.test(value)) postfix.add(index + value.length + gap.length);
+  }
   // Preserve UTF-16 offsets, including when a value spans caption deltas.
   // Resolve explicit labels first so "OTP:1234. PIN:5678" cannot be
   // indexed as a single password token preceding the PIN label.
@@ -120,7 +128,8 @@ function redact(text, breaks) {
         prefix = numericPrefix;
         value = number;
       }
-      // A separate payment after a postfix label is not another code.
+      if (postfix.has(offset) && /[.!?。！？]\s*$/u.test(prefix) &&
+          payment.test(input.slice(offset + prefix.length))) return match;
       if (breaks?.has(offset + prefix.length) && numericCredential.test(prefix) &&
           /^(?:S\$|SGD)\d[\d,.]*$/i.test(value)) return match;
       if (numericValue.test(value) && currencySuffix.test(input.slice(offset + match.length))) {
@@ -130,7 +139,7 @@ function redact(text, breaks) {
       return /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
         ? match : prefix + '•'.repeat(value.length);
     })
-    .replace(beforeCredential, (value, offset) =>
+    .replace(beforeCredential, (value, gap, offset) =>
       value !== text.slice(offset, offset + value.length) ||
       standaloneNumericLabel.test(value) ||
       /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)

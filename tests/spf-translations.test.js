@@ -547,6 +547,30 @@ test('a split inside a payment never overrides a sentence break after a credenti
   }
 });
 
+test('a postfix credential label never masks the following payment across caption splits', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  const ambiguous = f.service.project({ transcript: [fragment('987654 is my OTP. 5678')] });
+  assert.equal(ambiguous.transcript[0].text, '•••••• is my OTP. ••••');
+  for (const payment of ['4,800.50 Singapore dollars', '4800 SGD', 'S$4800']) {
+    const caption = '987654 is my OTP. ' + payment;
+    const safe = caption.replace('987654', '••••••');
+    for (const gap of [100, 2000]) {
+      for (let split = 0; split < caption.length; split++) {
+        const transcript = split ? [fragment(caption.slice(0, split)), fragment(caption.slice(split), gap / 100)]
+          : [fragment(caption)];
+        const start = f.requests.length;
+        const view = f.service.project({ transcript, details: [{ summary: 'Caller said ' + caption }, { value: payment }] },
+          [payment, gap, split]);
+        await f.settle();
+        assert.equal(view.transcript.map(item => item.text).join(''), safe, caption + '/' + gap + '/' + split);
+        assert.deepEqual(view.details, [{ summary: 'Caller said ' + safe }, { value: payment }]);
+        assert.equal(f.requests.slice(start).map(request => request.text).join(''), view.transcript
+          .filter(item => gap === 100 || /[a-z]/i.test(item.text)).map(item => item.text).join(''));
+      }
+    }
+  }
+});
+
 test('a later label masks earlier evidence across pauses without changing another speaker’s payment', async t => {
   const f = fixture(t, () => ({ language: 'en' }));
   const transcript = [fragment('987'), fragment('S$4800 sent.', 10, 'assistant'), fragment('654', 20)];
