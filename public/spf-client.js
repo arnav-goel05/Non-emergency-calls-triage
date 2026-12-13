@@ -1,3 +1,4 @@
+import { handoffContext, renderHandoffContext } from './spf-handoff-context.js';
 import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
@@ -36,6 +37,7 @@ let localStatus = '';
 let sessionChanging = false;
 let operatorAnswering = false;
 let renderedDetails;
+let renderedContext;
 const transcript = sharedCaller ? null : createSpfTranscript({
   container: element('messages'), empty: element('empty'), player: element('replay-player'),
   seek: time => replay?.seek(time), inspect: () => replay?.inspectEvidence(),
@@ -405,6 +407,13 @@ function replaceDashboardRows(list, rows) {
 
 function renderDetails(data) {
   const details = data.details ?? [];
+  const context = handoffContext(data);
+  const contextKey = JSON.stringify(context);
+  if (contextKey !== renderedContext) {
+    renderHandoffContext(context, evidenceValue);
+    renderedContext = contextKey;
+  }
+  element('details-empty').hidden = details.length > 0 || context.length > 0;
   const steps = data.nextSteps ?? [];
   const transcriptIds = new Set(data.transcript?.map(fragment => fragment.eventId));
   const linkedDetails = record => [transcriptAnchors(record, transcriptIds),
@@ -420,7 +429,6 @@ function renderDetails(data) {
     row.append(textNode('span', label, 'spf-row-label'), content);
     return row;
   };
-  element('details-empty').hidden = details.length > 0;
   element('details').hidden = details.length === 0;
   replaceDashboardRows(element('details'), details.map(record => renderRow(
     record.displayLabel ?? record.label ?? record.title, detailContent(record, transcriptIds),
@@ -531,6 +539,8 @@ function clearSession() {
   transcript?.reset();
   map?.reset();
   renderedDetails = undefined;
+  renderedContext = undefined;
+  renderHandoffContext([], evidenceValue);
   for (const id of ['overview', 'details', 'next-steps']) element(id).replaceChildren();
   element('caller-link').value = '';
   localStatus = '';

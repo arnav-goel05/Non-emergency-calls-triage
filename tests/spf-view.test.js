@@ -353,3 +353,57 @@ for (const view of ['caller', 'operator']) {
     }
   });
 }
+
+test('operator can answer once with factual details while late handoff context changes independently', async t => {
+  const { document, Stream } = browserFixture(t, { saved: credentials });
+  const get = id => document.getElementById(id);
+  const snapshot = {
+    id, state: 'active', urgency: 'urgent',
+    handoff: { transferId: 'urgent-transfer', priority: 'urgent', status: 'waiting', requestedAfterSequence: 1 },
+    details: [{ label: 'Location', value: 'Toa Payoh', evidence: [{ eventId: 'first' }] }],
+    transcript: [
+      { speaker: 'caller', sequence: 1, eventId: 'first', text: 'I am in Toa Payoh.', offsetMs: 100 },
+      { speaker: 'caller', sequence: 2, eventId: 'second', text: 'Saya di dalam.', offsetMs: 3400 },
+    ],
+    translations: { second: { language: 'ms', status: 'pending' } },
+  };
+  let answers = 0;
+  const pending = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/handoff/answer')) {
+      answers++;
+      return pending.promise;
+    }
+    return { ok: true, json: async () => url.endsWith('/basemap') ? {} : snapshot };
+  });
+  await import('../public/spf-client.js?handoff-context');
+  await flush();
+  const send = () => Stream.current.emit('snapshot', snapshot);
+  const context = () => get('context').querySelectorAll('[data-dashboard-focus]');
+  const answer = get('handoff-actions').children[0];
+  const location = get('details').children[0];
+  answer.focus();
+  snapshot.translations.second = { language: 'ms', status: 'ready', english: 'I am inside.' };
+  snapshot.observations = { second: 'Long pause' };
+  send();
+  assert.equal(document.activeElement, answer);
+  assert.equal(get('handoff-actions').children[0], answer);
+  assert.deepEqual(context().map(node => node.textContent), ['Malay · switched from English', 'Caller took a long pause mid-turn.']);
+  context()[0].focus();
+  snapshot.translations.second = { language: 'ms', status: 'unavailable' };
+  delete snapshot.observations;
+  send();
+  assert.deepEqual(context().map(node => node.textContent), ['English · observed']);
+  assert.equal(document.activeElement, context()[0]);
+  assert.deepEqual(document.activeElement.focusOptions, { preventScroll: true });
+  assert.equal(get('details').children[0], location);
+  assert.equal(get('overview').children[1].children[1].textContent, 'urgent');
+  answer.click();
+  send();
+  assert.equal(answers, 1);
+  pending.reject(new Error('Transfer unavailable'));
+  await flush();
+  Stream.current.emit('reset', {});
+  assert.equal(get('context').hidden, true);
+  assert.deepEqual(context(), []);
+});

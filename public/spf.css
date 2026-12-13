@@ -161,6 +161,10 @@ body.spf {
   font-size: var(--dashboard-copy-size);
   line-height: 1.2;
 }
+#context { margin-top: 1.25em; gap: .65em; }
+#context .spf-detail-value { font: inherit; letter-spacing: inherit; text-decoration: none; }
+#context [data-context-label="Language"] { font-weight: 650; }
+#context .spf-detail-value:is(:hover, :focus-visible) { text-decoration: underline dotted; }
 .spf-results > li,
 .spf-detail-subrow {
   display: grid;

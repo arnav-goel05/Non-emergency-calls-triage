@@ -12,6 +12,15 @@ The browser keeps up to 24 seconds of frame flags, 512 recent caller caption mar
 
 Like other browser playback reports, timing is client-supplied and cannot prove what a person heard. The server validates the caller token and active attempt, exact ordered caption range, duration within 550 ms of the caption span and Atlas playback completion. Only operator snapshots receive the fixed label keyed by the first event ID. Regrouped turns and unmatched replay endpoints lose it. No free-form labels, scores or diagnostic text enter the policy or persistent logs.
 
+## Context during handoff
+
+After an operator request, **Captured details** can show two additional rows. Select either value to highlight the original caller words. The rows remain available during connection, failure and review. They use the current operator transcript, translations and validated observations. They add no requests or recording time. Only simulated takeovers can contribute new caller turns after connection. Reset clears the rows.
+
+- **Language** prioritizes the most recent direct preference, such as “Can we speak Tamil?” Otherwise it shows the latest supported observation and links the previous language when a switch is visible. The browser uses conservative English sentence cues on original or translated captions. It skips pending and unavailable translations and tries to ignore brief acknowledgements, numbers and names. An earlier language may remain visible while a translation is pending. Mixed speech, indirect requests and transcription errors can mislead these heuristics. Check the highlighted words.
+- **Speech** points to a caller turn with a validated long pause. An Atlas pause stays on the Atlas turn. No speed, emotion or reason for the pause is inferred.
+
+Neither row affects the transfer, the operator’s ability to answer or the urgency assessment. Run `node --test tests/spf-{handoff-context,view}.test.js` for language changes, links, focus, unavailable analysis, transfer states and reset.
+
 ## Evaluation on 13 December 2026
 
 Six isolated English turns from a listened synthetic scam replay were compared with OpenAI GPT-Audio-1.5. The offline reference used 20 ms frames above −42 dBFS. Approximate words per minute include internal pauses. The production worklet uses the existing thresholds for each branch.
