@@ -96,6 +96,10 @@ function clearDangerCue(text) {
   return impact && bodyImpact.test(text.slice(0, impact.index)) ? impact : null;
 }
 
+// Match direct reports in the caller's original caption. An anchored subject
+// keeps a denial, earlier event or indirect quote from becoming a new report.
+const malayDanger = /^(?:(?:wait|tunggu|tolong|sekarang)[, ]+)*(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) )?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
+
 function dangerAssertion(value) {
   // Keep corrections local and prefer the most recent grounded assertion.
   const visible = omitQuotedSpeech(value, { preserveSentenceBoundary: true, speechIntroduction: fictionalQuoteIntroduction });
@@ -171,6 +175,14 @@ function dangerAssertion(value) {
     }
     if (fictional || nonLiteral.test(text) || reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text) || text.endsWith('?')) continue;
     const bounded = /(?:[!;]|(?<!\.)\.)$/.test(text);
+    if (malayDanger.test(text)) {
+      remember('malay-report', {
+        level: 'urgent', explicit: true, bounded,
+        start: clause.start + original.length - original.trimStart().length,
+        end: clause.start + original.trimEnd().length,
+      });
+      continue;
+    }
     if (previousImpact && !clause.transition && adjacentDoorDamage.test(text)) {
       remember('door-impact', { ...previousImpact, end: clause.end, bounded });
       continue;
@@ -415,7 +427,9 @@ export function createSpfHandoff(call, {
     });
     if (priority === 'urgent') onUrgent?.();
     // The same notification survives an ordinary-to-urgent update.
-    const notice = priority === 'urgent' && urgentNotice?.() || HANDOFF_NOTICE;
+    const report = supportedEvidence.map(({ eventId, start, end }) =>
+      fragments.find(fragment => fragment.eventId === eventId)?.text.slice(start, end)).join('');
+    const notice = priority === 'urgent' && urgentNotice?.({ malay: malayDanger.test(normalise(report)) }) || HANDOFF_NOTICE;
     if (!upgrading && call.speak({ id: noticeId, text: notice, priority: 'urgent', deferDuringCallerTurn: notice !== HANDOFF_NOTICE }) === false) {
       setNoticePlayback('unavailable');
     }

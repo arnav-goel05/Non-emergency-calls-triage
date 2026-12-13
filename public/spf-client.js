@@ -432,8 +432,14 @@ function renderDetails(data) {
       ...collectLocations(row.rows ?? []),
     ]);
   }
-  map?.setLocations(collectLocations(details), {
-    initialFocus: data.scenario?.id === 'neighbour-turns-urgent' ? 'incidentLocation'
+  const pins = collectLocations(details);
+  // Keep the caller's area as a fallback until the reported building resolves.
+  const neighbour = data.scenario?.id === 'neighbour-turns-urgent';
+  const exact = pins.some(pin => pin.id === 'incidentLocation' && pin.precision === 'point');
+  const visiblePins = neighbour && exact
+    ? pins.filter(pin => pin.id !== 'callerLocation' || pin.precision !== 'area') : pins;
+  map?.setLocations(visiblePins, {
+    initialFocus: neighbour ? visiblePins[0]?.id
       : data.scenario?.id === 'mrt-lost-item' ? 'mrtAlightingStation' : undefined,
   });
 }

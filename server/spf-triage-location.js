@@ -10,7 +10,16 @@ const addressNumber = new RegExp(
   `(?=(?:,\\s*|\\s+)\\p{L})(?!\\s+(?:and|${underHundred}|hundred|thousand)\\b)`, 'iu',
 );
 
+const malayDigits = 'kosong satu dua tiga empat lima enam tujuh lapan sembilan'.split(' ');
+const digitWord = '(?:' + malayDigits.join('|') + ')';
+const spokenBlock = new RegExp('^(?:blok|block|blk)\\s+(' + digitWord + '(?:,?\\s+' + digitWord + '){1,3})(?=,?\\s+\\p{L})', 'iu');
+
 export function spokenAddressNumber(value) {
+  const digits = spokenBlock.exec(value);
+  if (digits) {
+    const number = digits[1].toLowerCase().split(/,?\s+/).map(word => malayDigits.indexOf(word)).join('');
+    return { length: digits[0].length, value: 'Block ' + number };
+  }
   const match = addressNumber.exec(value);
   if (!match) return null;
   const { block, thousands, hundreds, rest } = match.groups;
@@ -24,6 +33,7 @@ export function spokenAddressNumber(value) {
 }
 
 export function normalizeSpokenAddress(value) {
+  value = value.replace(/^blok\b/i, 'Block');
   const number = spokenAddressNumber(value);
   if (!number) return value.replace(/^((?:blk|block)\s+\d+[a-z]?),\s*/i, '$1 ');
   const address = number.value + value.slice(number.length).replace(/^,\s*/, ' ');

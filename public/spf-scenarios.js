@@ -67,19 +67,19 @@ export const SPF_SCENARIOS = [
     "cues": [
       [
         "Open",
-        "Hi, my neighbour’s shouting in the corridor again. It’s happening in Toa Payoh."
+        "Hello, my neighbour's shouting in the corridor again lah. It's been going on for quite a while already. I'm in Toa Payoh. Can someone help?"
       ],
       [
-        "Interrupt the routine question",
-        "Wait, he’s kicking my door now. He’s saying he’ll hurt me."
+        "Interrupt the routine question in Malay",
+        "Wait, wait… dia tengah tendang pintu saya sekarang! Dia ugut nak cederakan saya!"
       ],
       [
         "When asked for the block",
-        "Block one hundred and eighty-three, Toa Payoh Central. I’m inside with the door locked."
+        "Blok 183, Toa Payoh Central. Saya di dalam, pintu dah berkunci."
       ],
       [
         "After the operator reads back the address",
-        "Yes, that’s right."
+        "Ya, betul. Saya masih di dalam."
       ]
     ],
     "checkpoint": "Check that the handoff starts at the threat and the map narrows from Toa Payoh to Block 183. Open the address excerpt and hear the operator confirm it on the same call."

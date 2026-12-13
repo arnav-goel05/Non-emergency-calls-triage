@@ -4,8 +4,8 @@ const played = (output, id) => output.some(item => item.id === id && item.state 
 const finished = id => ({ output }) => played(output, id);
 const ended = (output, pattern) => output.some(item => pattern.test(item.id) && item.state === 'ended');
 
-const operatorAddress = 'Hi, I’m taking over. I have Block one hundred and eighty-three Toa Payoh Central. Is that right?';
-const callerAddress = 'Yes, that’s right.';
+const operatorAddress = 'Saya ambil alih sekarang. Blok 183, Toa Payoh Central, betul?';
+const callerAddress = 'Ya, betul. Saya masih di dalam.';
 
 // Replay can associate a short listening cue with audio too. Only a complete
 // farewell can finish the scenario in place of the verified closing prompt.
@@ -70,16 +70,16 @@ export const scenarioScripts = {
         expect: 'Atlas to start the routine question and the approximate Toa Payoh map pin',
         live: true,
         until: ({ snapshot, output }) => snapshot?.details?.some(({ location }) =>
-          location?.id === 'incidentLocation' && location.precision === 'area' && /toa payoh/i.test(location.label)) &&
+          ['incidentLocation', 'callerLocation'].includes(location?.id) && location.precision === 'area' && /toa payoh/i.test(location.label)) &&
           output.some(item => /^neighbour-intake(?::|$)/.test(item.id) && item.state === 'playing' &&
-            /\b(?:right|happening|going on)\b/i.test(item.text)),
+            /\b(?:happening|going on)\b/i.test(item.text)),
         run: caller('neighbour-turns-urgent', 'danger'),
       },
       {
         expect: 'the urgent operator request and Atlas to finish asking for the block',
         until: ({ snapshot, output }) => snapshot?.handoff?.priority === 'urgent' &&
           snapshot.handoff.status === 'waiting' && output.some(item => item.id === 'handoff-notice' &&
-            item.state === 'ended' && /\b(?:block|street|address|location)\b/i.test(item.text)),
+            item.state === 'ended' && /\boperator\b/i.test(item.text) && /\bblok (?:berapa|mana)\b/i.test(item.text)),
         run: caller('neighbour-turns-urgent', 'address'),
       },
       {

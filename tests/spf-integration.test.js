@@ -1193,13 +1193,22 @@ test('SPF neighbour escalation orders exact caller evidence, spoken notice and c
 });
 
 test('SPF simulated takeover records both speakers past cutoff and keeps replay Operator-only', async t => {
-  const call = await scenario(t, { scenarioId: 'neighbour-turns-urgent' });
+  const operatorWords = 'Saya ambil alih sekarang. Blok 183, Toa Payoh Central, betul?';
+  const callerWords = 'Ya, betul. Saya masih di dalam.';
+  const translations = new Map([
+    [operatorWords, 'I’m taking over now. Block 183, Toa Payoh Central, correct?'],
+    [callerWords, 'Yes, correct. I’m still inside.'],
+  ]);
+  const call = await scenario(t, {
+    scenarioId: 'neighbour-turns-urgent',
+    translate: text => translations.has(text) ? { language: 'ms', english: translations.get(text) } : { language: 'en' },
+  });
   call.say('My neighbour is kicking my door right now and threatening to hurt me.');
   const waiting = await call.state();
   const transfer = { transferId: waiting.handoff.transferId };
   const operatorId = 'scenario-' + 'b'.repeat(32);
   const callerId = 'scenario-' + 'c'.repeat(32);
-  const caption = { ...transfer, id: operatorId, speaker: 'operator', text: 'Can you hear me?', durationMs: 300, playoutTailMs: 500 };
+  const caption = { ...transfer, id: operatorId, speaker: 'operator', text: operatorWords, durationMs: 300, playoutTailMs: 500 };
   const captionRoute = '/handoff/scenario-caption';
   assert.equal(waiting.handoff.status, 'waiting');
   assert.equal((await call.caller(captionRoute, caption)).status, 403);
@@ -1233,7 +1242,7 @@ test('SPF simulated takeover records both speakers past cutoff and keeps replay 
   assert.equal((await call.operator(captionRoute, caption)).status, 200);
   call.clock.tick(900);
   assert.equal((await call.operator(captionRoute, {
-    ...caption, id: callerId, speaker: 'caller', text: 'Yes, I can hear you.',
+    ...caption, id: callerId, speaker: 'caller', text: callerWords,
   })).status, 200);
   call.fragment('The AI should be silent.', 'output');
   assert.equal((await call.hangup()).status, 200);
@@ -1241,7 +1250,7 @@ test('SPF simulated takeover records both speakers past cutoff and keeps replay 
   const review = await call.state();
   assert.equal(review.handoff.status, 'completed');
   assert.deepEqual(review.transcript.slice(-2).map(({ speaker, text }) => [speaker, text]), [
-    ['operator', 'Can you hear me?'], ['caller', 'Yes, I can hear you.'],
+    ['operator', operatorWords], ['caller', callerWords],
   ]);
   assert.deepEqual(review.replay.intervals, [
     { eventId: 'handoff-notice', startMs: 120, endMs: 500 },
@@ -1249,6 +1258,12 @@ test('SPF simulated takeover records both speakers past cutoff and keeps replay 
     { eventId: callerId, startMs: 1750, endMs: 2050 },
   ]);
   assert.ok(review.replay.handoffOffsetMs < 850);
+  const events = await call.operatorEvents();
+  t.after(events.close);
+  const ready = await events.until(state => state.translations?.[operatorId]?.english && state.translations?.[callerId]?.english);
+  assert.deepEqual(ready.replay.intervals, review.replay.intervals);
+  assert.equal(ready.translations[operatorId].english, translations.get(operatorWords));
+  assert.equal(ready.translations[callerId].english, translations.get(callerWords));
   const caller = (await call.caller()).data;
   assert.equal(caller.replay, undefined);
   assert.equal(caller.transcript, undefined);
@@ -1500,6 +1515,56 @@ test('SPF keeps mediation available after historical, quoted and denied unspecif
   assert.equal(state.transcript.find(entry => entry.eventId === referral.id)?.playbackState, 'interrupted');
 });
 
+test('a calm Malay report interrupts immediately without enrichment and a missed call keeps the approved fallback', async t => {
+  const call = await scenario(t, { liveSpeech: true, translate: () => new Promise(() => {}) });
+  const first = call.fragment('Dia sedang menendang ');
+  assert.equal((await call.state()).handoff, null);
+  const last = call.fragment('pintu rumah saya sekarang.');
+  const urgent = await call.state();
+  assert.equal(urgent.handoff.priority, 'urgent');
+  assert.deepEqual(urgent.handoff.evidenceIds, [first.event_id, last.event_id]);
+  call.clock.tick(31);
+  assert.equal((await call.speech()).text, 'Saya sedang menghubungi operator. Blok berapa?');
+  await call.play('handoff-notice');
+  call.clock.tick(90);
+  assert.equal((await call.state()).handoff.status, 'missed');
+  assert.equal((await call.speech()).id, 'handoff-emergency-fallback');
+});
+
+test('negated, historical, quoted and hypothetical Malay statements do not establish current danger', async t => {
+  const call = await scenario(t);
+  for (const words of [
+    'Dia tidak sedang menendang pintu saya sekarang.',
+    'Dia tak ugut nak cederakan saya.',
+    'Semalam dia tengah tendang pintu saya.',
+    'Semalam dia kata, “Dia ugut nak cederakan saya!”',
+    'Kalau dia tengah tendang pintu saya sekarang?',
+  ]) {
+    call.say(words);
+    assert.equal((await call.state()).handoff, null, words);
+  }
+  call.say('Jiran saya mengugut untuk mencederakan saya.');
+  assert.equal((await call.state()).handoff.priority, 'urgent');
+});
+
+test('Malay spoken digits retain the area when a block lookup fails', async t => {
+  const lookups = [];
+  const call = await scenario(t, { resolveLocation: async (value, kind) => {
+    lookups.push([value, kind]);
+    if (kind === 'incident') throw Error('Unavailable');
+    return { label: value, latitude: 1.33, longitude: 103.85, precision: 'area' };
+  } });
+  call.say("My neighbour is shouting. I'm in Toa Payoh.");
+  await call.play('neighbour-intake');
+  call.say('Dia tengah tendang pintu saya sekarang!');
+  call.say('Blok satu, lapan, tiga, Toa Payoh Central.');
+  const urgent = await call.state();
+  assert.equal(urgent.handoff.status, 'waiting');
+  assert.deepEqual(lookups, [['Toa Payoh', 'caller'], ['Block 183 Toa Payoh Central', 'incident']]);
+  assert.equal(urgent.details.find(row => row.label === 'Caller location').location.precision, 'area');
+  assert.equal(urgent.details.find(row => row.label === 'Incident location').location, undefined);
+});
+
 test('the demo neighbour call refines the approximate incident area to a curated block pin', async t => {
   const call = await scenario(t, {
     scenarioId: 'neighbour-turns-urgent',
@@ -1508,7 +1573,7 @@ test('the demo neighbour call refines the approximate incident area to a curated
   const transcript = SPF_SCENARIOS.find(({ id }) => id === 'neighbour-turns-urgent').cues;
   const location = state => state.details.find(row => row.label === 'Incident location');
   call.say(transcript[0][1]);
-  const area = location(await call.state());
+  const area = (await call.state()).details.find(row => row.label === 'Caller location');
   assert.equal(area.value, 'Toa Payoh');
   assert.equal(area.location.precision, 'area');
   await call.play('neighbour-intake');
@@ -1517,12 +1582,16 @@ test('the demo neighbour call refines the approximate incident area to a curated
   const [caption] = call.say(transcript[2][1]);
   const urgent = await call.state();
   assert.equal(urgent.handoff.priority, 'urgent');
+  const safety = urgent.details.find(row => row.label === 'Current danger').rows.find(row => row.label === 'Caller safety');
+  const [statement] = safety.evidence;
+  assert.equal(statement.eventId, caption.event_id);
+  assert.equal(caption.delta.slice(statement.start, statement.end), 'Saya di dalam, pintu dah berkunci');
   assert.equal(location(urgent).location.label, 'Blk 183 Toa Payoh Central');
   assert.equal(location(urgent).location.precision, 'point');
-  assert.equal(location(urgent).superseded[0].value, 'Toa Payoh');
+  assert.equal(urgent.details.find(row => row.label === 'Caller location').location.precision, 'area');
   const [anchor] = location(urgent).evidence;
   assert.equal(anchor.eventId, caption.event_id);
-  assert.equal(caption.delta.slice(anchor.start, anchor.end), 'Block one hundred and eighty-three, Toa Payoh Central');
+  assert.equal(caption.delta.slice(anchor.start, anchor.end), 'Blok 183, Toa Payoh Central');
 });
 
 test('SPF urgent handoff normalizes the spoken lookup number while retaining literal evidence', async t => {

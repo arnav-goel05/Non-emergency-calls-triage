@@ -38,13 +38,13 @@ After a call, the operator can play the recording, seek with the waveform, and j
 
 ### Map updates and urgent handoff
 
-When a routine complaint becomes urgent, the operator can take over on the same call. In the neighbour scenario, the map narrows from an approximate Toa Payoh area to Block 183. Select the pin to highlight the caller’s address in the transcript. The simulated operator then reads back the address.
+When a routine complaint becomes urgent, the operator can take over on the same call. In the neighbour scenario, the map narrows from an approximate Toa Payoh area to Block 183. Select the pin to highlight the caller’s address in the transcript. After both audio receivers connect, the simulated operator reads back the address in Malay.
 
 ![Atlas desktop urgent call showing the confirmed Block 183 map pin, linked caller evidence, and the handoff outcome](docs/screenshots/desktop-handoff.png)
 
 ## Demo scenarios
 
-Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with Ash for the MRT call, Coral for the scam call and Marin for the other callers. Atlas generates its replies live. The replays run without a microphone.
+Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with Ash for the MRT call, Coral for the scam call, Cedar for the neighbour and Marin for the unclear call. Sage voices the simulated operator. Atlas generates its replies live. The replays run without a microphone.
 
 ![Atlas desktop scenario picker showing all five built-in calls](docs/screenshots/desktop-scenarios.png)
 
@@ -52,7 +52,7 @@ Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The 
 | --- | --- |
 | **Lost item on the MRT** | The caller interrupts SMRT guidance in Mandarin. Atlas switches to Mandarin, refers the caller to SBS Transit and asks where he got off. Bugis appears as an alighting station. |
 | **Recent scam transfer** | Atlas clarifies in Tamil, records the PayNow timing, introduces the verified English bank instructions and answers the records question in Tamil. |
-| **Neighbour complaint turns urgent** | The caller interrupts to disclose danger. The map narrows to a building and a simulated operator takes over. |
+| **Neighbour complaint turns urgent** | The caller switches to Malay to report danger. Atlas requests a handoff and asks for the block. The simulated operator confirms it in Malay. |
 | **Silent call** | Atlas checks whether the caller is still there, then records the call as unresolved if silence continues. |
 | **Unclear speech** | Atlas asks the caller to repeat and can request ordinary operator assistance if speech remains unclear. |
 

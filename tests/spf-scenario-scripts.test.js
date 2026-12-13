@@ -48,7 +48,7 @@ test('unclear speech waits for the spoken repeat and ordinary handoff notice', (
 test('neighbour interrupts the live intake, asks for the block while waiting, and answers with the exact point', async () => {
   const [, interrupt, address, answer, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
   const location = precision => ({
-    id: 'incidentLocation', precision, label: precision === 'area' ? 'Toa Payoh' : 'Blk 183 Toa Payoh Central',
+    id: precision === 'area' ? 'callerLocation' : 'incidentLocation', precision, label: precision === 'area' ? 'Toa Payoh' : 'Blk 183 Toa Payoh Central',
   });
   const area = { details: [{ location: location('area') }] };
   const live = [playing('neighbour-intake', 'What’s happening right now?')];
@@ -56,8 +56,11 @@ test('neighbour interrupts the live intake, asks for the block while waiting, an
   assert.equal(accepted(interrupt, { snapshot: area, output: live }), true);
   assert.equal(accepted(interrupt, { snapshot: area, output: [ended('neighbour-intake', live[0].text)] }), false);
   const handoff = waiting('urgent');
-  const notice = 'I’m getting an operator. Which block are you at?';
+  const notice = 'Saya sedang menghubungi operator. Blok berapa?';
   assert.equal(accepted(address, { snapshot: { handoff }, output: [playing('handoff-notice', notice)] }), false);
+  for (const incomplete of ['Saya sedang menghubungi operator.', 'Blok berapa?', 'Which block are you at?']) {
+    assert.equal(accepted(address, { snapshot: { handoff }, output: [ended('handoff-notice', incomplete)] }), false);
+  }
   assert.equal(accepted(address, { snapshot: { handoff }, output: [ended('handoff-notice', notice)] }), true);
   assert.equal(accepted(answer, { snapshot: { ...area, handoff } }), false);
   assert.equal(accepted(answer, { snapshot: { details: [{ location: location('point') }], handoff } }), true);
@@ -69,8 +72,8 @@ test('neighbour interrupts the live intake, asks for the block while waiting, an
   const speak = async (_url, { text }) => lines.push(text);
   await operator.run({ speak });
   await caller.run({ speak });
-  assert.match(lines[0], /Toa Payoh Central/);
-  assert.equal(lines[1], 'Yes, that’s right.');
+  assert.equal(lines[0], 'Saya ambil alih sekarang. Blok 183, Toa Payoh Central, betul?');
+  assert.equal(lines[1], 'Ya, betul. Saya masih di dalam.');
 });
 
 test('every scripted voice action has a packaged recording', async () => {

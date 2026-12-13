@@ -105,10 +105,12 @@ export function createSpfPolicy(call, {
     ...(call.snapshot().scenario?.id === 'neighbour-turns-urgent' && { urgentNoAnswerMs: 22_000 }),
     ...handoffSettings,
     urgentIntent: safetyIntent,
-    urgentNotice: () => call.liveSpeech && domain === 'neighbour' &&
-      call.snapshot().details?.find(detail => detail.label === 'Incident location')?.location?.precision !== 'point'
-      ? 'I’m getting an operator on the line. Which block or street is this happening at?'
-      : undefined,
+    urgentNotice: ({ malay }) => {
+      if (!call.liveSpeech) return;
+      const missing = call.snapshot().details?.find(detail => detail.label === 'Incident location')?.location?.precision !== 'point';
+      if (malay) return 'Saya sedang menghubungi operator.' + (missing ? ' Blok berapa?' : '');
+      if (domain === 'neighbour' && missing) return 'I’m getting an operator on the line. Which block or street is this happening at?';
+    },
     onUrgent() {
       recovery.stopSilence('handoff');
       projectNeighbour();
