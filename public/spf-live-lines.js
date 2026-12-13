@@ -76,9 +76,21 @@ function matchesScamClause(route, clause) {
       ? clause.replace(/^(?:can|could) you (?:please )?(?:tell me|confirm|remember|recall)\s+/i, '') : clause;
     return clause.split(/\s+/).length >= 3 && question.every(pattern => pattern.test(request));
   }
-  const action = clause.replace(/^(?:(?:first(?: of all)?|the first (?:thing to do|step) is(?: to)?|yes|now|please|do|immediately|you (?:still )?(?:should|need to|must|can)|i recommend(?: you)?)\s+)+/i, '');
+  // An explicit recommendation can introduce an imperative. Match the
+  // subject and predicate so intervening words need no phrase-by-phrase list.
+  const recommendation = clause.replace(/^(?:the|your) (?:first|next|most important) (?:thing|step|action|priority)\b.*?\bis (?:to )?/i, '');
+  const action = recommendation.replace(/^(?:(?:first(?: of all)?|yes|now|please|do|immediately|you (?:still )?(?:should|need to|must|can)|i recommend(?: you)?)\s+)+/i, '');
   return scamAdvice[route].test(action);
 }
+
+// Caller answers cover the lost form, report filing and the unverified
+// answer fallback. Require an answer or offer even after a long listening cue.
+const callerAnswers = [
+  /\b(?:asks? for|requires?|include|provide|need)\b.*\b(?:date|location|description|station|where)\b/i,
+  /\b(?:can|can't|cannot|need to|must|should|will|helps?)\b.*\b(?:draft|file|submit|lodge)\b/i,
+  /\b(?:can't|cannot|couldn't|could not|unable to) (?:verify|confirm|check|answer)\b/i,
+  /\b(?:would you|can i|you can|i can)\b.*\boperator\b/i,
+];
 
 const promptChecks = [
   [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|take|taken|took|misplaced|left (?:it |the bag )?behind)\b/i],
@@ -100,6 +112,10 @@ export function matchesLivePrompt({ id }, text) {
   }
   // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
+  if (route === 'caller-answer') {
+    const content = withoutListeningCue(text);
+    return content.split(/[.!?…;:]+/).some(sentence => callerAnswers.some(pattern => pattern.test(sentence)));
+  }
   const check = promptChecks.find(([pattern]) => pattern.test(id));
   if (!check) return substantiveLiveSpeech(text);
   const content = withoutListeningCue(text);

@@ -372,7 +372,7 @@ test('scam prompts require the requested question or advice even when a cue name
   }
 });
 
-test('a quiet gap after a cue or incomplete question leaves the scam step pending until its own delivery', () => {
+test('a quiet gap after a cue or incomplete question leaves the live step pending until its own delivery', () => {
   for (const [id, partial, delivery] of [
     ['scam-report-correction-2', 'That must be really stressful.', 'What should I correct in the report draft?'],
     ['scam-report-correction-3:fallback', 'I hear you about correcting the report.', 'Could you tell me what needs to be changed?'],
@@ -381,6 +381,11 @@ test('a quiet gap after a cue or incomplete question leaves the scam step pendin
     ['scam-check-account', 'Was your bank account access', 'Was any bank account or card access compromised?'],
     ['scam-report-amount', 'How much did you', 'How much did you transfer?'],
     ['scam-report-timing', 'About when did you', 'About when did you transfer the money?'],
+    ['caller-answer:1', 'That must be really stressful.', 'I couldn’t verify that answer. Would you like to speak to the demo operator?'],
+    ['caller-answer:2', 'I hear you want to file the report.', 'I can help prepare a draft, but you need to file the report yourself.'],
+    ['caller-answer:3', 'I understand you need more time.', 'The form asks for the date and time and an item description.'],
+    ['scam-bank-first', 'The first thing you should do is not call your bank.', 'Your next priority is to contact the bank immediately.'],
+    ['scam-bank-first', 'I understand how hard it is to call your bank immediately.', 'The first thing you should do is call your bank immediately on its official fraud hotline. Ask them to secure your account and stop any further loss.'],
     ['scam-bank-first', 'I hear you about calling your bank.', 'The first thing to do is call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.'],
     ['scam-bank-first:attempt-2', 'I understand how hard it is to call the bank.', 'Call your bank immediately, on their official fraud hotline, and ask them to secure your account and stop any further loss.'],
     ['scam-evidence-answer:2', 'I understand about the messages.', 'Keep the messages and any screenshots. If the transaction is still showing in your banking app, keep that record too, so you have it when you speak to your bank.'],
