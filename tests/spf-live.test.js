@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createAtlasServer } from '../server/index.js';
-import { createSpfPlaybackTracker } from '../public/spf-voice.js';
+import { createLivePlaybackTracker, createSpfPlaybackTracker } from '../public/spf-voice.js';
 
 const attempt = 'a'.repeat(32);
 const initialOffer = { sdp: 'v=0\r\nfictional offer', attempt };
@@ -352,6 +352,7 @@ test('listening cues cannot establish substantive speech, a transfer question or
 
 test('scam prompts require the requested question or advice even when a cue names the topic', async () => {
   const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  assert.equal(matchesLivePrompt({ id: 'scam-unrecognised' }, 'That must be really stressful.'), false);
   for (const [id, cue, delivery] of [
     ['scam-check-transfer:fallback', 'I hear you about the transfer.', 'Did you send any money?'],
     ['scam-check-transfer', 'I understand you transferred money.', 'Was any money transferred?'],
@@ -368,5 +369,43 @@ test('scam prompts require the requested question or advice even when a cue name
     assert.equal(matchesLivePrompt({ id }, cue), false, cue);
     assert.equal(matchesLivePrompt({ id }, delivery), true, delivery);
     assert.equal(matchesLivePrompt({ id }, cue + ' ' + delivery), true, id);
+  }
+});
+
+test('a quiet gap after a cue or incomplete question leaves the scam step pending until its own delivery', () => {
+  for (const [id, partial, delivery] of [
+    ['scam-report-correction-2', 'That must be really stressful.', 'What should I correct in the report draft?'],
+    ['scam-report-correction-3:fallback', 'I hear you about correcting the report.', 'Could you tell me what needs to be changed?'],
+    ['scam-check-transfer', 'Mm-hmm. Did you send', 'Mm-hmm. Did you transfer any money?'],
+    ['scam-check-transfer:fallback', 'Have you already transferred any', 'Was any money sent?'],
+    ['scam-check-account', 'Was your bank account access', 'Was any bank account or card access compromised?'],
+    ['scam-report-amount', 'How much did you', 'How much did you transfer?'],
+    ['scam-report-timing', 'About when did you', 'About when did you transfer the money?'],
+    ['scam-bank-first', 'I hear you about calling your bank.', 'The first thing to do is call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.'],
+    ['scam-bank-first:attempt-2', 'I understand how hard it is to call the bank.', 'Call your bank immediately, on their official fraud hotline, and ask them to secure your account and stop any further loss.'],
+    ['scam-evidence-answer:2', 'I understand about the messages.', 'Keep the messages and any screenshots. If the transaction is still showing in your banking app, keep that record too, so you have it when you speak to your bank.'],
+  ]) {
+    const prompt = { id, requested: true, captionIds: [] };
+    const turns = [];
+    const states = [];
+    const current = { livePrompt: prompt, nativeText: '', context: { currentTime: 0 }, speechIds: new Set(),
+      replay: { providerTurn: (first, last) => turns.push([first, last]) } };
+    const tracker = createLivePlaybackTracker(current, (_, event) => {
+      if (event.id === id) states.push(event.state);
+    }, () => {});
+    function segment(time, event_id, delta) {
+      current.context.currentTime = time / 1000;
+      tracker.sample(true, time);
+      tracker.caption({ event_id, delta });
+      tracker.sample(false, time + 2000);
+    }
+    segment(0, 'partial', partial);
+    assert.deepEqual(states, [], partial);
+    assert.equal(current.livePrompt, prompt);
+    assert.deepEqual(turns, []);
+    segment(2200, 'delivery', delivery);
+    assert.deepEqual(states, ['started', 'completed'], delivery);
+    assert.equal(current.livePrompt, undefined);
+    assert.deepEqual(turns, [['delivery', 'delivery']]);
   }
 });
