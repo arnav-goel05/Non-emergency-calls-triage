@@ -33,17 +33,46 @@ export function verifiesLiveSpeech(id, expected, heard) {
   return normalise(readout) === normalise(expected);
 }
 
+// A topic can occur in an acknowledgement too. Require the question or
+// recommendation in one clause, even before Live emits final punctuation.
+const statusQuestion = /^(?:(?:and|so|just to (?:check|confirm|clarify))\s+)?(?:did|have|has|was|were|is|are|do|can|could)\b/i;
+const scamQuestions = {
+  'scam-check-transfer': [statusQuestion, /\b(?:send|sent|transfer|transferred|pay|paid|payment)\b/i],
+  'scam-check-account': [
+    statusQuestion,
+    /\b(?:account|card|banking|bank)\b/i,
+    /\b(?:access(?:ed)?|compromised|shared?|exposed|taken over|used|details|credentials)\b/i,
+  ],
+  'scam-offer-report-draft': [/^(?:would|do|shall|can|could|may) (?:you|i|we)\b/i, /\b(?:draft|report)\b/i],
+  'scam-report-amount': [/^(?:about |roughly |approximately )?(?:how much|what (?:was the )?(?:amount|sum))\b/i],
+  'scam-report-timing': [/^(?:about |roughly |approximately )?(?:when|what time|how long ago)\b/i],
+};
+
+const scamAdvice = {
+  'scamshield-check': /^(?:call|contact|phone|ring|reach)\b.*\b(?:scam\s?shield|1799|one seven nine nine)\b/i,
+  'scam-report-ready': /^(?:file|submit|lodge|make)\b.*\breport\b/i,
+  'scam-bank-first': /^(?:call|contact|phone|ring|reach(?: out to)?|get in touch with)\b.*\b(?:bank|fraud hotline)\b/i,
+  'scam-evidence-answer': /^(?:keep|save|preserve|hold on to)\b.*\b(?:chats?|messages?|records?|screenshots?|evidence|receipts?|conversations?|proof|details|them|both|it)\b/i,
+};
+
+function matchesScamClause(route, clause) {
+  const question = scamQuestions[route];
+  if (question) {
+    const request = route.startsWith('scam-report-')
+      ? clause.replace(/^(?:can|could) you (?:please )?(?:tell me|confirm|remember|recall)\s+/i, '') : clause;
+    return clause.split(/\s+/).length >= 3 && question.every(pattern => pattern.test(request));
+  }
+  const action = clause.replace(/^(?:(?:first(?: of all)?|yes|now|please|do|immediately|you (?:still )?(?:should|need to|must|can)|i recommend(?: you)?)\s+)+/i, '');
+  return scamAdvice[route].test(action);
+}
+
 const promptChecks = [
   [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|take|taken|took|misplaced|left (?:it |the bag )?behind)\b/i],
   [/^lost-property:.*:clarify-operator/, /\b(?:train|line|operator|route|station)\b/i],
   [/^lost-property:.*:sbs-transit/, /\bs\s*b\s*s\s+transit\b/i],
   [/^lost-property:.*:smrt/, /\bs\s*m\s*r\s*t\b/i],
-  [/^scam-check-transfer/, /\b(?:send|sent|transfer|transferred|pay|paid)\b/i],
   [/^lost-form-station/, /\b(?:get off|got off|alight|station|exit)\b/i],
   [/^lost-form-answer/, /\b(?:form|description|describe|bugis)\b/i],
-  [/^scam-evidence-answer/, /\b(?:keep|save|preserve)\b/i],
-  [/^scam-bank-first/, /\b(?:call|contact|phone|ring|reach(?: out to)?|get in touch with)\b.*\b(?:bank|fraud hotline)\b/is],
-  [/^scam-offer-report/, /\b(?:draft|report)\b/i],
   [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that) (?:again|once more)|didn't catch|couldn't (?:hear|understand))\b/i],
   [/^recovery-silence/, /\b(?:still (?:there|on the line|with me|need help)|tell me|can you hear)\b/i],
   [/^handoff-notice/, /\b(?:operator|stay on the line)\b/i],
@@ -51,6 +80,10 @@ const promptChecks = [
 ];
 
 export function matchesLivePrompt({ id }, text) {
+  const route = id.split(':')[0].replace(/^scam-report-ready-\d+$/, 'scam-report-ready');
+  if (Object.hasOwn(scamQuestions, route) || Object.hasOwn(scamAdvice, route)) {
+    return withoutListeningCue(text).split(/[,.!?…—;:]+/).some(part => matchesScamClause(route, part.trim()));
+  }
   const check = promptChecks.find(([pattern]) => pattern.test(id));
   if (!check) return substantiveLiveSpeech(text);
   const content = withoutListeningCue(text);

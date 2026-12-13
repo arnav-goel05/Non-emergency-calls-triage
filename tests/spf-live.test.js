@@ -349,3 +349,24 @@ test('listening cues cannot establish substantive speech, a transfer question or
     assert.equal(verifiesLiveSpeech('demo-disclosure', ATLAS_DISCLOSURE, cue + ' ' + ATLAS_DISCLOSURE), false);
   }
 });
+
+test('scam prompts require the requested question or advice even when a cue names the topic', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  for (const [id, cue, delivery] of [
+    ['scam-check-transfer:fallback', 'I hear you about the transfer.', 'Did you send any money?'],
+    ['scam-check-transfer', 'I understand you transferred money.', 'Was any money transferred?'],
+    ['scam-check-account', 'That must be really stressful.', 'Was any bank account or card access compromised?'],
+    ['scam-check-account', 'I hear you about your account.', 'Did anyone get access to your bank account?'],
+    ['scam-bank-first', 'I understand how hard it is to call the bank.', 'Please contact your bank immediately.'],
+    ['scam-evidence-answer:2', 'I hear you want to keep the chat.', 'You should save the messages and screenshots.'],
+    ['scam-offer-report-draft', 'I understand your concerns about the report.', 'Would you like help preparing a police report draft?'],
+    ['scamshield-check', 'I understand how hard it is to call ScamShield.', 'You can call the ScamShield Helpline on 1799 for advice.'],
+    ['scam-report-ready-1', 'I hear you want to file the report.', 'You still need to file the report through the Singapore Police Force website.'],
+    ['scam-report-amount', 'That must be really stressful.', 'How much did you transfer?'],
+    ['scam-report-timing', 'I hear you about the transfer.', 'About when did you transfer the money?'],
+  ]) {
+    assert.equal(matchesLivePrompt({ id }, cue), false, cue);
+    assert.equal(matchesLivePrompt({ id }, delivery), true, delivery);
+    assert.equal(matchesLivePrompt({ id }, cue + ' ' + delivery), true, id);
+  }
+});

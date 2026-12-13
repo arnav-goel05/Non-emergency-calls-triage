@@ -3190,7 +3190,7 @@ for (const interrupted of [false, true]) {
     };
     call.say('I think I was scammed on WhatsApp.');
     const question = await requestSpeech(/^scam-check-transfer$/);
-    await hear('Mm-hmm. I hear you.', interrupted);
+    await hear('Mm-hmm. I hear you about the transfer.', interrupted);
     assert.deepEqual(turns, []);
     assert.equal((await call.state()).nextSteps.length, 0);
     if (interrupted) {
@@ -3203,7 +3203,7 @@ for (const interrupted of [false, true]) {
     assert.deepEqual(turns.map(turn => turn.slice(0, 2)), [[heard, heard]]);
     call.say('Yes, I sent it by PayNow about ten minutes ago.');
     const bank = await requestSpeech(/^scam-bank-first$/);
-    await hear('I understand about your bank.');
+    await hear('I understand how hard it is to call the bank.');
     assert.equal((await call.state()).nextSteps[0].playbackStatus, 'pending');
     assert.equal((await call.speech()).id, bank);
     const action = await hear('Call your bank immediately on its official fraud hotline.');
@@ -3212,7 +3212,10 @@ for (const interrupted of [false, true]) {
     assert.deepEqual(snapshot.nextSteps[0].spokenEvidence, [{ eventId: action }]);
     assert.equal(snapshot.outcome.status, 'guidance-given');
     call.say('Should I keep the WhatsApp chat and the transfer screenshot?');
-    await requestSpeech(/^scam-evidence-answer:/);
+    const evidence = await requestSpeech(/^scam-evidence-answer:/);
+    await hear('I hear you want to keep the chat.');
+    assert.equal((await call.speech()).id, evidence);
+    assert.equal(turns.length, 2);
     await hear('Keep the chat and your transfer screenshot.');
     assert.equal(await call.speech(), undefined);
     assert.equal(turns.length, 3);
