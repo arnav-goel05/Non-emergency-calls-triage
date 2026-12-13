@@ -1,4 +1,4 @@
-import { asksTamilRecords, mentionsTamilRecords, tamilRecords } from './spf-scam-tamil.js';
+import { asksTamilRecords, mentionsTamilRecords, tamilRecordsAnswer } from './spf-scam-tamil.js';
 import { callerAssertions } from './spf-caller-text.js';
 
 const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|should i (?:keep|save)|who (?:do|should|can))\b/i;
@@ -46,7 +46,7 @@ export function asksForVoiceGuidance(text) {
 
 export function voiceGuidanceForQuestion(text, domain, next, previousRecords = false) {
   if (domain === 'scam' && asksTamilRecords(callerAssertions(text, { omitReportedClaims: true }), previousRecords)) {
-    return { source: 'https://www.scamshield.gov.sg/important-information-for-police-report/', text: tamilRecords, tamil: true };
+    return { source: 'https://www.scamshield.gov.sg/important-information-for-police-report/', text: tamilRecordsAnswer(text), tamil: true };
   }
   if (!asksForVoiceGuidance(text)) return;
   for (const entry of guidance) {

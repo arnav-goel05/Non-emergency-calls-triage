@@ -493,3 +493,10 @@ test('the entire bank readout and Tamil transition must be verified before playo
   }
   assert.equal(verifiesLiveSpeech('scam-evidence-answer:ta:4', 'ஆமாம், ரெண்டையும் வச்சுக்கோங்க.', 'ஆமாம்.'), false);
 });
+
+test('Tamil clarification requires the transfer question in Tamil', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  const prompt = { id: 'scam-check-transfer:clarify' };
+  assert.equal(matchesLivePrompt(prompt, 'Did you send any money?'), false);
+  assert.equal(matchesLivePrompt(prompt, 'நான் கேட்கிறேன். பணம் அனுப்பினீங்களா?'), true);
+});

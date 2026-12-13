@@ -130,6 +130,7 @@ const promptChecks = [
 ];
 
 export function matchesLivePrompt({ id }, text) {
+  if (id === 'scam-check-transfer:clarify') return hasDelivery(text, tamilTransferQuestion);
   const route = id.split(':')[0].replace(/^(scam-report-(?:ready|correction))-\d+$/, '$1');
   if (Object.hasOwn(scamQuestions, route) || Object.hasOwn(scamAdvice, route)) {
     return hasDelivery(text, clause => matchesScamClause(route, clause));

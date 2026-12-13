@@ -1,4 +1,4 @@
-import { tamilBankIntro, tamilFear, tamilTransfer } from './spf-scam-tamil.js';
+import { tamilBankIntro, tamilFear, tamilScamFacts } from './spf-scam-tamil.js';
 import { latestCallerStream } from './spf-evidence.js';
 import { callerAssertionEvidence, callerAssertions, callerClauses } from './spf-caller-text.js';
 import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
@@ -503,10 +503,14 @@ function captureFacts(ledger, current, answerField) {
     return { ...clause, exposure: denial ?? compromise(clause.text), denied: Boolean(denial) };
   });
   const transferExcerpts = transferClauses(text.replace(/[’‘]/g, "'"), current.text).reverse();
+  let transferStart;
   for (const excerpt of transferExcerpts) {
     const start = excerpt.start + excerpt.text.length - excerpt.text.trimStart().length;
     if (excerpt.text.trim() && binaryValues[SCAM_FIELDS.transferStatus].some(value =>
-      propose(SCAM_FIELDS.transferStatus, value, start, start + excerpt.text.trim().length))) break;
+      propose(SCAM_FIELDS.transferStatus, value, start, start + excerpt.text.trim().length))) {
+      transferStart = start;
+      break;
+    }
   }
 
   for (const { start: offset, exposure, denied } of clauses) {
@@ -551,6 +555,7 @@ function captureFacts(ledger, current, answerField) {
   }
   scanTransfer(SCAM_FIELDS.transferMethod, methodCue);
   if (amount) scan(SCAM_FIELDS.transferCurrency, currencyCue, false, amount.candidate, amount.start);
+  return transferStart;
 }
 
 function captureReply(ledger, field, value, evidence) {
@@ -782,15 +787,17 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
     if (/\bin English\b/i.test(consentText) || !/\p{Script=Tamil}/u.test(consentText) &&
         /\b(?:I|we|my|our|please|can you|should|did|what|how)\b/i.test(consentText)) tamil = false;
     if (answerField === SCAM_FIELDS.transferStatus && tamilFear.test(consentText)) clarifyTransfer = true;
-    const facts = tamilTransfer(consentText, answerField === SCAM_FIELDS.transferStatus,
-      answerField === SCAM_FIELDS.transferTiming);
-    if (facts) {
+    const priorRevision = ledger.snapshot().revision;
+    const englishTransferStart = !reply ? captureFacts(ledger, current, answerField) : undefined;
+    const facts = tamilScamFacts(consentText, answerField === SCAM_FIELDS.transferStatus,
+      answerField === SCAM_FIELDS.transferTiming, englishTransferStart);
+    if (facts.length) {
       // Bind each proposition to the original, unmodified caller span.
       for (const { field, value, start, end } of facts) {
         ledger.propose({ field, value, evidence: current.evidence(start, end) }, ({ text, hasGap }) =>
           !hasGap && text === consentText.slice(start, end) && { value, affectsRouting: field === SCAM_FIELDS.transferStatus });
       }
-      if (facts.some(fact => fact.value === 'transferred')) offerSuperseded = true;
+      if (confirmed(ledger, SCAM_FIELDS.transferStatus)?.value === 'transferred') offerSuperseded = true;
     }
     if (answerField && reply && (binaryValues[field] || reply === 'unknown')) {
       const value = reply === 'unknown' ? 'unknown' : binaryValues[field][reply.groups.yes ? 1 : 0];
@@ -798,14 +805,12 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
       return true;
     }
 
-    const priorRevision = ledger.snapshot().revision;
-    if (!reply) captureFacts(ledger, current, answerField);
     const draftAtReply = draftRevision;
     if (canConfirmDraft && questionId === `scam-report-review-${draftAtReply}` &&
         confirmDraft({ revision: draftAtReply, evidence, speechStartMs })) return true;
     if (bankRepeatRequest.test(text) || bankInterruption?.byCaller &&
         correctionPhrase.test(text) && ledger.snapshot().revision !== priorRevision) repeatBankGuidance();
-    return Boolean(facts || currentOffer && optedIn);
+    return Boolean(facts.length || currentOffer && optedIn);
   }
 
   function snapshot() {

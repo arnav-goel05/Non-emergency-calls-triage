@@ -1103,3 +1103,70 @@ test('questions, uncertainty, quotations and negation do not trigger bank guidan
     assert.equal(run.state.nextSteps.length, 0, statement);
   }
 });
+
+function afterTransferQuestion(statement) {
+  const run = fixture({ liveSpeech: true });
+  run.fragment('I was scammed.');
+  run.advance(850);
+  run.playback('scam-check-transfer', 'started');
+  run.playback('scam-check-transfer', 'completed');
+  run.fragment(statement);
+  run.advance(1700);
+  return run;
+}
+
+test('Tamil screenshot delivery cannot confirm or override a money transfer', () => {
+  for (const denial of ['', 'நான் பணம் அனுப்பவில்லை. ']) {
+    const run = afterTransferQuestion(denial + 'நான் ஸ்கிரீன்ஷாட் அனுப்பினேன்.');
+    assert.equal(run.state.nextSteps.length, 0);
+    const status = scamRows(run.state).find(row => row.label === 'Money transfer');
+    assert.equal(status?.value, denial ? 'No transfer' : undefined);
+    if (denial) assert.equal(status.evidence[0].text, 'நான் பணம் அனுப்பவில்லை');
+  }
+});
+
+test('Tamil payment before a separate question and English payment with Tamil timing both route to the bank', () => {
+  for (const statement of ['நான் பணம் அனுப்பினேன். என்ன செய்ய வேண்டும்?', 'I sent it by PayNow. ஒரு பத்து நிமிஷம் ஆச்சு.']) {
+    const run = afterTransferQuestion(statement);
+    const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+    assert.equal(rows['Money transfer'].value, 'Transferred');
+    assert.equal(rows['Money transfer'].evidence[0].text, statement.split('.')[0]);
+    if (statement.includes('PayNow')) {
+      assert.equal(rows.Method.value, 'PayNow');
+      assert.equal(rows['Transfer timing'].value, 'about ten minutes ago');
+      assert.equal(rows['Transfer timing'].evidence[0].text, 'ஒரு பத்து நிமிஷம் ஆச்சு');
+    }
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+    run.playback('scam-bank-first', 'started');
+    run.playback('scam-bank-first', 'completed');
+    run.advance(2550);
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  }
+});
+
+test('Tamil evidence prompts support the live spelling and distinguish a single record', () => {
+  for (const [statement, question, expected] of [
+    ['அந்த WhatsApp உரையாடலும் பணம் அனுப்பின ஸ்கிரீன்ஷாட்டும் இருக்கு', 'ரெண்டையும் வச்சிக்கணுமா', 'Chat and screenshot'],
+    ['என்னிடம் ஸ்கிரீன்ஷாட் இருக்கு', 'அதை வச்சுக்கணுமா?', 'Screenshot'],
+  ]) {
+    const run = afterTransferQuestion('ஆமாம், Pay Now மூலமா. ஒரு பத்து நிமிஷம் ஆச்சு.');
+    run.playback('scam-bank-first', 'started');
+    run.playback('scam-bank-first', 'completed');
+    run.fragment(' ' + statement + '. ' + question);
+    run.advance(2550);
+    const row = scamRows(run.state).find(row => row.label === 'Supporting records');
+    assert.equal(row.value, expected);
+    assert.equal(row.evidence[0].text, statement);
+    assert.match(run.speech.at(-1).id, /^scam-evidence-answer:ta:/);
+    assert.equal(run.speech.at(-1).text.includes('ரெண்டையும்'), expected === 'Chat and screenshot');
+  }
+});
+
+test('Tamil transfer details must belong to the payment or immediately follow it', () => {
+  const split = afterTransferQuestion('ஆமாம். PayNow மூலமா. ஒரு பத்து நிமிஷம் ஆச்சு.');
+  const rows = Object.fromEntries(scamRows(split.state).map(row => [row.label, row]));
+  assert.equal(rows.Method.value, 'PayNow');
+  assert.equal(rows['Transfer timing'].value, 'about ten minutes ago');
+  const other = afterTransferQuestion('I sent it by PayNow. They called me. ஒரு பத்து நிமிஷம் ஆச்சு.');
+  assert.ok(!scamRows(other.state).some(row => row.label === 'Transfer timing'));
+});

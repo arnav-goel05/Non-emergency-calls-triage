@@ -1,57 +1,98 @@
+import { callerClauses } from './spf-caller-text.js';
+
 // Interpret only caller assertions. Keep original offsets for the evidence ledger.
 export const tamilBankIntro = 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன்.';
-export const tamilRecords = 'ஆமாம், ரெண்டையும் வச்சுக்கோங்க. வங்கி செயலியில் பணம் அனுப்பின விவரம் இருந்தா அதையும் சேமிச்சுக்கோங்க.';
+const tamilRecords = 'ஆமாம், ரெண்டையும் வச்சுக்கோங்க. வங்கி செயலியில் பணம் அனுப்பின விவரம் இருந்தா அதையும் சேமிச்சுக்கோங்க.';
 export const tamilFear = /பயமா|பயமாக|பயப்படு|பயந்த|பதட்டமா/u;
 const paynow = /pay[ -]?now|பே[ -]?(?:நவ்|னாவ்|நாவ்|னவ்|நௌ|னௌ)/iu;
-const via = new RegExp('(?:' + paynow.source + ')(?:\\s*(?:மூலமா(?:க)?|வழியா(?:க)?|ல|வில்|லே))?', 'iu');
+const via = new RegExp('(?:' + paynow.source + ')(?:\\s*(?:மூலம்|மூலமா(?:க)?|வழியா(?:க)?|ல|வில்|லே))?', 'iu');
 const numbers = { ஐந்து: 'five', அஞ்சு: 'five', பத்து: 'ten', பதினைந்து: 'fifteen', இருபது: 'twenty' };
 const elapsed = /(?<about>ஒரு\s+|சுமார்\s+|கிட்டத்தட்ட\s+)?(?<number>ஐந்து|அஞ்சு|பத்து|பதினைந்து|இருபது|\d{1,3})\s*நிமி(?:ஷ|ட)(?:ம்|ங்கள்|ங்களுக்கு|த்துக்கு|த்திற்குப்?)?\s*(?:ஆச்சு|ஆகிறது|ஆகுது|ஆகிவிட்டது|முன்னாடி|முன்பு|முன்)/u;
-const payment = /(?:பணம்|பணத்தை|காசு|காசை)\s*(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)/u;
-const negative = /(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)(?:வே)?(?:வில்லை|ல|லை|வில்லைங்க|லே|லங்க|லையே)$/u;
-const positive = /(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
+const payment = /^(?:பணம்|பணத்தை|காசு|காசை)\s*/u;
+const negative = /^(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)(?:வே)?(?:வில்லை|ல|லை|வில்லைங்க|லே|லங்க|லையே)$/u;
+const positive = /^(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
 const yes = /^(?:ஆமா(?:ம்|ங்க)?|ஆம்|yes)(?:[,.!…\s]+|$)/iu;
 const no = /^(?:இல்லை|இல்ல|இல்லங்க|no)(?:[,.!…\s]+|$)/iu;
 const correction = /^(?:தவறு|மன்னிக்கவும்|சாரி|உண்மையில்|actually|sorry|correction)[,.!…\s]+/iu;
 const unsafe = /[?]|தெரிய|இருக்கலாம்|ஒருவேளை|நினைக்கி|சொன்ன|சொல்லி|என்று|ன்னு|\b(?:if|maybe|think|said|claimed|whether|unsure)\b/iu;
 
-export function tamilTransfer(text, answering, timingReply = false) {
-  if (!/\p{Script=Tamil}/u.test(text)) return;
-  // A volunteered payment can follow a separate opening sentence.
-  const source = text.trim().replace(/[.!…]+$/u, '').replace(/^.*[.!…]\s*(?=(?:நான்|நாங்க|நாங்கள்)\s)/u, '');
-  if (unsafe.test(source)) return;
-  const words = source.replace(correction, '');
-  const time = elapsed.exec(words);
-  const statement = (time ? words.replace(time[0], '') : words).trim().replace(/[,.!…\s]+$/u, '');
-  const method = via.exec(statement);
-  const body = statement.replace(yes, '').replace(no, '').replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '');
-  let status;
-  if (payment.test(body) || method || answering) {
-    if (negative.test(body)) status = 'not_transferred';
-    else if (positive.test(body)) status = 'transferred';
+function transferStatement(statement, answering) {
+  const words = statement.replace(correction, '');
+  const body = words.replace(yes, '').replace(no, '').replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '');
+  const method = via.exec(body);
+  const object = body.replace(via, '').trim();
+  const verb = object.replace(payment, '');
+  // A bare verb can answer the transfer question, but an explicit object
+  // such as a screenshot must never inherit "money" from the question.
+  if (payment.test(object) || method || answering) {
+    if (negative.test(verb)) return { status: 'not_transferred' };
+    if (positive.test(verb)) return { status: 'transferred', method };
   }
-  if (!status && answering) {
-    if (no.test(statement) && !body) status = 'not_transferred';
-    if (yes.test(statement) && (!body || method?.[0] === body)) status = 'transferred';
-  }
-  if (!status && !(timingReply && time && !statement)) return;
+  if (!answering) return;
+  if (no.test(words) && !body) return { status: 'not_transferred' };
+  if (yes.test(words) && !object) return { status: 'transferred', method };
+}
+
+export function tamilScamFacts(text, answering, timingReply, englishTransferStart) {
+  if (!/\p{Script=Tamil}/u.test(text)) return [];
   const facts = [];
-  function fact(field, value, quote) {
-    const start = text.lastIndexOf(quote);
-    facts.push({ field, value, start, end: start + quote.length });
-  }
-  if (status) fact('transferStatus', status, source);
-  if (status !== 'not_transferred') {
-    if (method) fact('transferMethod', 'paynow', method[0].match(paynow)[0]);
-    if (time) {
+  let transfer;
+  let timing;
+  let detailEnd;
+  let recordsFact;
+  for (const clause of callerClauses(text)) {
+    const source = clause.text.trim();
+    if (!source) continue;
+    const start = clause.start + clause.text.indexOf(source);
+    const span = quote => ({ start: start + source.indexOf(quote), end: start + source.indexOf(quote) + quote.length });
+    if (clause.question || unsafe.test(source)) continue;
+    if (mentionsTamilRecords(source)) {
+      const screenshot = /ஸ்கிரீன்|ஸ்க்ரீன்|screenshot/iu.test(source);
+      const chat = /உரையாட|சாட்|மெசேஜ்|செய்தி|chat|messages?/iu.test(source);
+      const value = chat && screenshot ? 'Chat and screenshot' : screenshot ? 'Screenshot' : chat ? 'Messages' : 'Records';
+      recordsFact = { field: 'records', value, ...span(source) };
+    }
+    const time = elapsed.exec(source);
+    const statement = (time ? source.replace(time[0], '') : source).trim().replace(/[,\s]+$/u, '');
+    // Only an independently validated English payment can anchor a mixed reply.
+    const english = englishTransferStart >= start && englishTransferStart < clause.end;
+    const assertion = english ? {} : /\p{Script=Tamil}/u.test(statement) && transferStatement(statement, answering);
+    const adjacent = detailEnd !== undefined && /^[.!…;\s]*$/u.test(text.slice(detailEnd, start));
+    if (assertion) {
+      transfer = { ...assertion, ...span(source) };
+      detailEnd = transfer.end;
+      timing = undefined;
+    } else if (adjacent && transfer.status === 'transferred' && via.exec(statement)?.[0] === statement) {
+      transfer.method = via.exec(statement);
+      detailEnd = clause.end;
+    } else if (statement || !(adjacent || timingReply)) continue;
+
+    if (time && transfer?.status !== 'not_transferred') {
       const { about, number } = time.groups;
       const minutes = numbers[number] ?? number;
-      fact('transferTiming', (about ? 'about ' : '') + minutes + (minutes === '1' ? ' minute ago' : ' minutes ago'), time[0]);
+      const value = (about ? 'about ' : '') + minutes + (minutes === '1' ? ' minute ago' : ' minutes ago');
+      timing = { field: 'transferTiming', value, ...span(time[0]) };
     }
   }
+  if (recordsFact) facts.push(recordsFact);
+  if (transfer?.status) {
+    const { status, method, start, end } = transfer;
+    facts.push({ field: 'transferStatus', value: status, start, end });
+    if (method) {
+      const match = method[0].match(paynow)[0];
+      const at = text.indexOf(match, start);
+      facts.push({ field: 'transferMethod', value: 'paynow', start: at, end: at + match.length });
+    }
+  }
+  if (timing) facts.push(timing);
   return facts;
 }
 
 const records = /whats\s?app|வாட்ஸ்|உரையாட|சாட்|மெசேஜ்|ஸ்கிரீன்|ஸ்க்ரீன்|screenshot|செய்தி|ரசீது/iu;
-const retain = /(?:வச்சு|வெச்சு|வைத்|வைக்|சேமி|பாதுகா|சேவ்).{0,28}(?:ணுமா|ண்டுமா|னுமா|லாமா|ணும்னு|ணும்\?)/u;
-export const mentionsTamilRecords = text => records.test(text) && /இருக்கு|உள்ளது|வச்சிருக்க|வெச்சிருக்க/u.test(text);
+const retain = /(?:வச்ச[ுி]|வெச்ச[ுி]|வைத்|வைக்|சேமி|பாதுகா|சேவ்).{0,28}(?:ணுமா|ண்டுமா|னுமா|லாமா|ணும்னு|ணும்\?)/u;
+export const mentionsTamilRecords = text => records.test(text) && /(?:இருக்கு|உள்ளது|வச்சிருக்கேன்|வெச்சிருக்கேன்)$/u.test(text.trim().replace(/[.!]+$/u, ''));
 export const asksTamilRecords = (text, previous) => (previous || records.test(text)) && retain.test(text);
+
+export function tamilRecordsAnswer(text) {
+  return /(?:இரண்டையும்|ரெண்டையும்)/u.test(text) ? tamilRecords : tamilRecords.replace('ரெண்டையும் ', '');
+}
