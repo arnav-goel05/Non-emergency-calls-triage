@@ -59,3 +59,22 @@ test('a clean sideband disconnect alone cannot confirm live shutdown', async t =
   socket.close();
   assert.equal(await closed, false);
 });
+
+test('translation keeps the source separate from speaker and journey tense guidance', async () => {
+  let request;
+  const provider = createGptLiveProvider({
+    apiKey: 'fixture',
+    fetcher: async (_, { body }) => {
+      request = JSON.parse(body);
+      return Response.json({ status: 'completed', output: [
+        { type: 'message', content: [{ type: 'output_text', text: '{"language":"und","english":""}' }] },
+      ] });
+    },
+  });
+  const question = '您在哪一站下车？';
+  await provider.translate(question);
+  assert.equal(request.input, question);
+  assert.match(request.instructions, /speaker.*questions.*statements/i);
+  assert.match(request.instructions, /past tense.*journey.*future/i);
+  assert.doesNotMatch(request.instructions, /Bugis|Downtown Line|您在哪一站下车/);
+});
