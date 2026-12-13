@@ -109,7 +109,7 @@ test('Atlas waits for successful prompt acknowledgement without holding up provi
     tracker.sample(true, 5700);
     replay.caption('answer', false);
     tracker.caption({ event_id: 'answer', delta: 'Did you transfer any money?' });
-    prompt.lastAudible = 8860;
+    context.currentTime = 8.86;
     tracker.sample(true, 8860);
     tracker.sample(false, 10800);
     assert.deepEqual(events.slice(-2), [[id, 'completed'], ['provider-1', 'completed']]);

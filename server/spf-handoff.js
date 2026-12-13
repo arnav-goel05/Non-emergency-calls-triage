@@ -171,7 +171,7 @@ function dangerAssertion(value, attributed = false) {
     const followsAttribution = attributed;
     // Preserve the speaker's framing through a hesitation or ASR ellipsis.
     const closedQuote = /[”’"']$/.test(value.slice(clause.start, clause.end));
-    attributed = !closedQuote && malayAttribution.test(text.replace(/\.+$/, '')) ||
+    attributed = !closedQuote && malayAttribution.test(text.replace(/(?:…+|\.{2,})$/, '')) ||
       followsAttribution && !/[!?;]$|(?<!\.)\.$/.test(text);
     const previousImpact = priorImpact;
     priorImpact = undefined;

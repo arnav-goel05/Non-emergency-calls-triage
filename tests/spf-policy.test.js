@@ -1008,6 +1008,17 @@ test('reported and hypothetical loss claims leave the scam question open until a
   }
 });
 
+test('a complete Malay denial ends before a new report while a hesitation carries over', () => {
+  const report = 'Dia ugut nak cederakan saya!';
+  for (const prefix of ['Tidak. ', 'Tidak! ']) {
+    const text = prefix + report;
+    assert.deepEqual(findImmediateDangerClause(text), { start: prefix.length, end: text.length }, text);
+  }
+  for (const prefix of ['Tidak.. ', 'Tidak... ', 'Tidak… ']) {
+    assert.equal(findImmediateDangerClause(prefix + report), null, prefix);
+  }
+});
+
 test('Malay escalation keeps the first complete report while the caller continues', () => {
   const prefix = 'Wait, wait… ';
   const first = 'dia tengah tendang pintu saya sekarang';
