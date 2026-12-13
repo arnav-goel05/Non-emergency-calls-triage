@@ -7,6 +7,14 @@ const ended = (output, pattern) => output.some(item => pattern.test(item.id) && 
 const operatorAddress = 'Hi, I’m taking over. I have Block one hundred and eighty-three Toa Payoh Central. Is that right?';
 const callerAddress = 'Yes, that’s right.';
 
+// Replay can associate a short listening cue with audio too. Only a complete
+// farewell can finish the scenario in place of the verified closing prompt.
+function spokenFarewell(item) {
+  if (!item.startedThisTurn || !item.spontaneousReply || item.state !== 'ended') return false;
+  const text = item.text?.trim().replace(/[’‘]/g, "'").replace(/[,.!\s]+/g, ' ').trim();
+  return /^(?:(?:okay|alright|you're welcome) )?(?:(?:goodbye|bye)(?: take care)?|take care(?: goodbye| bye)?)$/i.test(text);
+}
+
 function hasMappedAddress(snapshot) {
   return snapshot?.details?.some(({ location }) => location?.id === 'incidentLocation' &&
     location.precision === 'point' && location.label === 'Blk 183 Toa Payoh Central');
@@ -46,7 +54,7 @@ export const scenarioScripts = {
         until: ({ output, snapshot, closingCallerCaptionIds }) => ended(output, /^scam-close:/) ||
           Boolean(closingCallerCaptionIds && snapshot?.transcript?.some(item =>
             item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)) &&
-            output.some(item => item.startedThisTurn && item.spontaneousReply && item.state === 'ended')),
+            output.some(spokenFarewell)),
       },
     ],
   },

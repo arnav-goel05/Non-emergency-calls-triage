@@ -520,3 +520,27 @@ test('a spontaneous reply anchors caption IDs only to completed audible playback
     assert.deepEqual(turns, mode === 'completed' ? [['first', 'last', start, start + 1000]] : [], mode);
   }
 });
+
+test('a leading caption needs onset corroboration and keeps the measured replay boundaries', () => {
+  for (const mode of ['mic', 'uncorroborated', 'too early']) {
+    const turns = [];
+    const events = [];
+    const current = { nativeText: '', context: { currentTime: mode === 'too early' ? 0.2 : 0.499 },
+      replay: { providerTurn: (...args) => turns.push(args) } };
+    const tracker = createLivePlaybackTracker(current, (_, event) => events.push(event), () => {});
+    tracker.caption({ event_id: 'first', delta: ' Goodbye' });
+    if (mode !== 'uncorroborated') {
+      current.context.currentTime = 0.920;
+      tracker.caption({ event_id: 'second', delta: ', take' });
+    }
+    current.context.currentTime = 1;
+    tracker.sample(true, 1000);
+    current.context.currentTime = mode === 'uncorroborated' ? 1.400 : 1.115;
+    tracker.caption({ event_id: 'last', delta: ' care.' });
+    current.context.currentTime = 1.960;
+    tracker.sample(true, 1960);
+    tracker.sample(false, 4000);
+    assert.deepEqual(turns, mode === 'mic' ? [['first', 'last', 1000, 2000]] : [], mode);
+    assert.equal(events.filter(event => event.spontaneousReply).length, mode === 'mic' ? 1 : 0);
+  }
+});

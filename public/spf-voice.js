@@ -8,6 +8,7 @@ const sampleMs = 40;
 const outputQuietMs = 1900;
 const outputDrainMs = 240;
 const spontaneousCaptionToleranceMs = 240;
+const spontaneousCaptionLeadMs = 600;
 const outputDelayMs = 200;
 const outputProofGraceMs = 120;
 const outputProofMs = 900;
@@ -62,13 +63,21 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
   // A spontaneous reply can start before policy settles the caller's captions.
   // Only anchor a contiguous, ungated caption range near the measured onset.
   let spontaneous;
+  // A first delta can lead audio by half a second. Require another delta
+  // near onset in that case. Replay still uses only measured audio times.
+  function checkOnset() {
+    if (Math.abs(spontaneous.lastReceipt - spontaneous.start) <= spontaneousCaptionToleranceMs) {
+      spontaneous.nearOnset = true;
+    }
+  }
   const tracker = createSpfPlaybackTracker((event) => {
     if (event.state === 'started' && !current.livePrompt) {
       spontaneous ??= {};
       spontaneous.start = current.context.currentTime * 1000;
+      checkOnset();
     } else if (event.state !== 'started') {
       if (event.state === 'completed' && !current.livePrompt && spontaneous?.first &&
-          Math.abs(spontaneous.receipt - spontaneous.start) <= spontaneousCaptionToleranceMs &&
+          spontaneous.nearOnset && spontaneous.start - spontaneous.receipt <= spontaneousCaptionLeadMs &&
           spontaneous.lastReceipt <= spontaneous.end + spontaneousCaptionToleranceMs && !spontaneous.gated) {
         event.spontaneousReply = true;
         current.replay?.providerTurn(spontaneous.first, spontaneous.last, spontaneous.start, spontaneous.end);
@@ -123,6 +132,7 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         spontaneous.first ??= event.event_id;
         spontaneous.lastReceipt = current.context.currentTime * 1000;
         spontaneous.receipt ??= spontaneous.lastReceipt;
+        checkOnset();
         spontaneous.last = event.event_id;
         if (current.providerMuted || current.providerNeedsDrain) spontaneous.gated = true;
       }
