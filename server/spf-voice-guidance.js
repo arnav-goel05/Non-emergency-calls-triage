@@ -1,10 +1,13 @@
+import { asksTamilRecords, mentionsTamilRecords, tamilRecords } from './spf-scam-tamil.js';
+import { callerAssertions } from './spf-caller-text.js';
+
 const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|should i (?:keep|save)|who (?:do|should|can))\b/i;
 
 const recordsStatement = /\bi(?: (?:still have|have|saved|kept|took)|'ve got) (?:the |a |my |some )?(?:(?:whatsapp|transfer|transaction|payment) )?(?:chats?|screenshots?|messages?|records?)\b/i;
 const recordsFollowUp = /^\s*(?:and |so )?should i (?:keep|save) (?:both|it|them|those)[?.!\s]*$/i;
 
 export function mentionsScamRecords(assertions) {
-  return recordsStatement.test(assertions);
+  return recordsStatement.test(assertions) || mentionsTamilRecords(assertions);
 }
 
 const guidance = [
@@ -42,6 +45,9 @@ export function asksForVoiceGuidance(text) {
 }
 
 export function voiceGuidanceForQuestion(text, domain, next, previousRecords = false) {
+  if (domain === 'scam' && asksTamilRecords(callerAssertions(text, { omitReportedClaims: true }), previousRecords)) {
+    return { source: 'https://www.scamshield.gov.sg/important-information-for-police-report/', text: tamilRecords, tamil: true };
+  }
   if (!asksForVoiceGuidance(text)) return;
   for (const entry of guidance) {
     if (entry.domain && entry.domain !== domain) continue;

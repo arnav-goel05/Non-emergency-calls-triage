@@ -3133,15 +3133,21 @@ test('SPF asks one brief clarification for intelligible ambiguity and gives GPT-
 
 test('the scam replay confirms the transfer, delivers bank guidance and never offers a draft', async t => {
   const call = await scenario(t, { scenarioId: 'recent-scam-transfer' });
-  const [, transfer, bank] = scenarioScripts['recent-scam-transfer'].steps;
+  const [, fear, transfer, bank] = scenarioScripts['recent-scam-transfer'].steps;
   const { cues } = SPF_SCENARIOS.find(({ id }) => id === 'recent-scam-transfer');
   call.say(cues[0][1]);
   const question = await call.speech();
   assert.match(question.id, /^scam-check-transfer/);
-  assert.equal(transfer.until({ output: [{ id: question.id, state: 'playing' }] }), false);
+  assert.equal(fear.until({ output: [{ id: question.id, state: 'playing' }] }), false);
   await call.play(question.id);
-  assert.equal(transfer.until({ output: [{ id: question.id, state: 'ended' }] }), true);
+  assert.equal(fear.until({ output: [{ id: question.id, state: 'ended' }] }), true);
   call.say(cues[1][1]);
+  const clarification = await call.speech();
+  assert.equal(clarification.id, 'scam-check-transfer:clarify');
+  assert.equal((await call.state()).nextSteps.length, 0);
+  await call.play(clarification.id);
+  assert.equal(transfer.until({ output: [{ id: clarification.id, state: 'ended' }] }), true);
+  call.say(cues[2][1]);
   const guidance = await call.speech();
   assert.match(guidance.id, /^scam-bank-first/);
   await call.play(guidance.id);
@@ -3149,7 +3155,7 @@ test('the scam replay confirms the transfer, delivers bank guidance and never of
   assert.equal(bank.until({ snapshot, output: [{ id: guidance.id, state: 'ended' }] }), true);
   assert.equal(snapshot.outcome.status, 'guidance-given');
   assert.equal(await call.speech(), undefined);
-  call.say(cues[2][1]);
+  call.say(cues[3][1]);
   const next = await call.state();
   assert.equal(next.nextSteps.length, 1);
   assert.equal(next.outcome.status, 'guidance-given');
@@ -3204,22 +3210,25 @@ for (const interrupted of [false, true]) {
     assert.deepEqual(turns.map(turn => turn.slice(0, 2)), [[heard, heard]]);
     call.say('Yes, I sent it by PayNow about ten minutes ago.');
     const bank = await requestSpeech(/^scam-bank-first$/);
-    await hear('I understand how hard it is to call the bank.');
+    // Verified lines are buffered locally and played as one application turn.
+    call.fragment('I understand how hard it is to call the bank.', 'output');
     assert.equal((await call.state()).nextSteps[0].playbackStatus, 'pending');
-    assert.equal((await call.speech()).id, bank);
-    const action = await hear('Call your bank immediately on its official fraud hotline.');
+    const line = (await call.speech()).text;
+    await call.playback(bank, 'started');
+    assert.equal((await call.state()).nextSteps[0].playbackStatus, 'playing');
+    await call.playback(bank, 'completed');
     const snapshot = await call.state();
     assert.equal(snapshot.nextSteps[0].playbackStatus, 'played');
-    assert.deepEqual(snapshot.nextSteps[0].spokenEvidence, [{ eventId: action }]);
+    assert.equal(snapshot.transcript.find(item => item.eventId === bank).text, line);
     assert.equal(snapshot.outcome.status, 'guidance-given');
     call.say('Should I keep the WhatsApp chat and the transfer screenshot?');
     const evidence = await requestSpeech(/^scam-evidence-answer:/);
     await hear('I hear you want to keep the chat.');
     assert.equal((await call.speech()).id, evidence);
-    assert.equal(turns.length, 2);
+    assert.equal(turns.length, 1);
     await hear('Keep the chat and your transfer screenshot.');
     assert.equal(await call.speech(), undefined);
-    assert.equal(turns.length, 3);
+    assert.equal(turns.length, 2);
   });
 }
 

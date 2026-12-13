@@ -481,3 +481,15 @@ test('fragmented Tamil transfer questions associate measured audio with the comp
     assert.deepEqual(turns, [['c0', 'c' + (deltas.length - 1)]]);
   }
 });
+
+test('the entire bank readout and Tamil transition must be verified before playout', async () => {
+  const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
+  const id = 'scam-bank-first:attempt-2';
+  const line = 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன். Call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.';
+  assert.equal(needsVerifiedLiveSpeech(id), true);
+  assert.equal(verifiesLiveSpeech(id, line, line), true);
+  for (const heard of [line.split(' Ask')[0], line.replace('ஆங்கிலத்தில்', ''), line.replace('official', ''), line + ' You will get the money back.']) {
+    assert.equal(verifiesLiveSpeech(id, line, heard), false);
+  }
+  assert.equal(verifiesLiveSpeech('scam-evidence-answer:ta:4', 'ஆமாம், ரெண்டையும் வச்சுக்கோங்க.', 'ஆமாம்.'), false);
+});

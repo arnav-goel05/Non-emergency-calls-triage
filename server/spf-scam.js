@@ -1,3 +1,4 @@
+import { tamilBankIntro, tamilFear, tamilTransfer } from './spf-scam-tamil.js';
 import { latestCallerStream } from './spf-evidence.js';
 import { callerAssertionEvidence, callerAssertions, callerClauses } from './spf-caller-text.js';
 import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
@@ -238,7 +239,7 @@ const scamContact = /\b(?:(?:they|he|she|someone|the (?:scammer|person)) (?:on |
 const disclaimerContext = /\b(?:training|example|pretend|fictional)\b/i;
 
 export function isScamIntake(text) {
-  return /\b(?:scam(?:med|mer|mers)?|fraud|phishing)\b/i.test(text) ||
+  return /மோசடி|ஏமாந்து|ஏமாற்றப்பட்ட/u.test(text) || /\b(?:scam(?:med|mer|mers)?|fraud|phishing)\b/i.test(text) ||
     !disclaimerContext.test(text) && (
       /\b(?:someone|they|he|she) (?:[^.!?]{0,65} )?(?:claimed|pretended) to be\b/i.test(text) ||
       /\b(?:suspicious (?:payment request|bank message)|unauthori[sz]ed (?:transaction|payment|transfer))\b/i.test(text) ||
@@ -566,6 +567,8 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
   let bankInterruption;
   let bankEvidence = [];
   let offerSuperseded = false;
+  let tamil = false;
+  let clarifyTransfer = false;
   let consent;
   let consentEvidence = [];
   let draft = null;
@@ -646,7 +649,7 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
     const { fields, routingRevision: revision } = ledger.snapshot();
     if (shouldContactBank && bankStatus !== 'completed') {
       if (bankInterruption) return null;
-      return { kind: 'guidance', id: bankSpeechId(), revision, text: bankText, evidence: bankEvidence, sources: bankSources, ruleVersion };
+      return { kind: 'guidance', id: bankSpeechId(), revision, text: tamil ? tamilBankIntro + ' ' + bankText : bankText, evidence: bankEvidence, sources: bankSources, ruleVersion };
     }
 
     if (draft && readyEvidence) {
@@ -678,6 +681,10 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
     // for each independent kind of financial exposure.
     const next = checklistQuestion(statusChecks, fields);
     const evidence = evidenceFrom(transferFact ?? fields[SCAM_FIELDS.transferStatus], account ?? fields[SCAM_FIELDS.accountCompromised]);
+    if (next?.route === 'scam-check-transfer' && clarifyTransfer) {
+      return { ...question(next.route, 'பணம் அனுப்பினீங்களா?', evidence, revision),
+        id: 'scam-check-transfer:clarify', retry: true };
+    }
     if (next) return question(next.route, next.text, evidence, revision);
     return {
       kind: 'guidance', id: scamShieldId, revision,
@@ -771,6 +778,20 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
       consentEvidence = ledger.resolveEvidence(evidence)?.evidence ?? [];
     }
     const answerField = field && before?.id === delivered.id ? field : undefined;
+    if (/\p{Script=Tamil}{2,}|\bin Tamil\b/iu.test(consentText)) tamil = true;
+    if (/\bin English\b/i.test(consentText) || !/\p{Script=Tamil}/u.test(consentText) &&
+        /\b(?:I|we|my|our|please|can you|should|did|what|how)\b/i.test(consentText)) tamil = false;
+    if (answerField === SCAM_FIELDS.transferStatus && tamilFear.test(consentText)) clarifyTransfer = true;
+    const facts = tamilTransfer(consentText, answerField === SCAM_FIELDS.transferStatus,
+      answerField === SCAM_FIELDS.transferTiming);
+    if (facts) {
+      // Bind each proposition to the original, unmodified caller span.
+      for (const { field, value, start, end } of facts) {
+        ledger.propose({ field, value, evidence: current.evidence(start, end) }, ({ text, hasGap }) =>
+          !hasGap && text === consentText.slice(start, end) && { value, affectsRouting: field === SCAM_FIELDS.transferStatus });
+      }
+      if (facts.some(fact => fact.value === 'transferred')) offerSuperseded = true;
+    }
     if (answerField && reply && (binaryValues[field] || reply === 'unknown')) {
       const value = reply === 'unknown' ? 'unknown' : binaryValues[field][reply.groups.yes ? 1 : 0];
       captureReply(ledger, field, value, evidence);
@@ -784,7 +805,7 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
         confirmDraft({ revision: draftAtReply, evidence, speechStartMs })) return true;
     if (bankRepeatRequest.test(text) || bankInterruption?.byCaller &&
         correctionPhrase.test(text) && ledger.snapshot().revision !== priorRevision) repeatBankGuidance();
-    return Boolean(currentOffer && optedIn);
+    return Boolean(facts || currentOffer && optedIn);
   }
 
   function snapshot() {

@@ -10,11 +10,13 @@ const waiting = priority => ({ transferId: 'transfer-1', priority, status: 'wait
 const accepted = (step, { output = [], snapshot, events = [] } = {}) => Boolean(step.until({ output, snapshot, events }));
 
 test('scam waits for complete bank guidance and answers the evidence question', () => {
-  const [, transfer, bank, evidence] = scenarioScripts['recent-scam-transfer'].steps;
+  const [, fear, transfer, bank, evidence] = scenarioScripts['recent-scam-transfer'].steps;
   const bankId = 'scam-bank-first';
   const snapshot = { nextSteps: [{ speechId: bankId, playbackStatus: 'played' }] };
-  assert.equal(accepted(transfer, { output: [playing('scam-check-transfer')] }), false);
-  assert.equal(accepted(transfer, { output: [ended('scam-check-transfer')] }), true);
+  assert.equal(accepted(fear, { output: [playing('scam-check-transfer')] }), false);
+  assert.equal(accepted(fear, { output: [ended('scam-check-transfer')] }), true);
+  assert.equal(accepted(transfer, { output: [ended('scam-check-transfer')] }), false);
+  assert.equal(accepted(transfer, { output: [ended('scam-check-transfer:clarify')] }), true);
   assert.equal(accepted(bank, { snapshot, output: [playing(bankId)] }), false);
   assert.equal(accepted(bank, { snapshot, output: [ended(bankId)] }), true);
   assert.equal(accepted(evidence, { output: [playing('scam-evidence-answer:2')] }), false);

@@ -44,14 +44,14 @@ When a routine complaint becomes urgent, the operator can take over on the same 
 
 ## Demo scenarios
 
-Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with the Marin voice. Atlas generates its replies live. The replays run without a microphone.
+Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The prerecorded caller uses OpenAI’s `gpt-realtime-2.1-mini` with Coral for the scam call and Marin for the other callers. Atlas generates its replies live. The replays run without a microphone.
 
 ![Atlas desktop scenario picker showing all five built-in calls](docs/screenshots/desktop-scenarios.png)
 
 | Scenario | What to watch for |
 | --- | --- |
 | **Lost item on the MRT** | The caller interrupts the initial referral. Atlas updates the transit referral and asks where the caller got off. Bugis appears as an alighting station. |
-| **Recent scam transfer** | Atlas confirms that money was sent, gives bank-first guidance, and answers what evidence to keep. |
+| **Recent scam transfer** | Atlas clarifies in Tamil, records the PayNow timing, introduces the verified English bank instructions and answers the records question in Tamil. |
 | **Neighbour complaint turns urgent** | The caller interrupts to disclose danger. The map narrows to a building and a simulated operator takes over. |
 | **Silent call** | Atlas checks whether the caller is still there, then records the call as unresolved if silence continues. |
 | **Unclear speech** | Atlas asks the caller to repeat and can request ordinary operator assistance if speech remains unclear. |

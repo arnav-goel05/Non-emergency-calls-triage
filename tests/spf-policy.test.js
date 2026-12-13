@@ -1042,3 +1042,64 @@ test('MRT line matching preserves Unicode dash captions as evidence', async () =
     ['east-west', 'East‑West Line'],
   ]);
 });
+
+test('a Tamil hesitation earns one clarification and the original PayNow answer supports English details', () => {
+  const run = fixture({ liveSpeech: true });
+  const play = id => {
+    assert.equal(run.speech.at(-1).id, id);
+    run.playback(id, 'started');
+    run.playback(id, 'completed');
+  };
+  run.fragment('A fake bank contacted me. I think I was scammed.');
+  run.advance(850);
+  play('scam-check-transfer');
+  run.fragment('எனக்கு ரொம்ப பயமா இருக்கு');
+  run.advance(1700);
+  play('scam-check-transfer:clarify');
+  run.fragment('எனக்கு பயமாக இருக்கு.');
+  run.advance(2550);
+  assert.equal(run.speech.length, 2);
+  assert.deepEqual(run.state.nextSteps, []);
+  run.fragment('ஆமாம், பேனாவ் மூலமா ஒரு பத்து ');
+  run.fragment('நிமிஷம் ஆச்சு');
+  run.advance(3400);
+  const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+  assert.equal(rows.Method.value, 'PayNow');
+  assert.equal(rows['Transfer timing'].value, 'about ten minutes ago');
+  assert.equal(rows['Transfer timing'].evidence.map(item => item.text).join(''), 'ஒரு பத்து நிமிஷம் ஆச்சு');
+  assert.equal(run.state.nextSteps[0].playbackStatus, 'pending');
+  assert.match(run.speech.at(-1).text, /^வங்கி .*Call your bank immediately/);
+  play('scam-bank-first');
+  assert.equal(run.state.nextSteps[0].playbackStatus, 'played');
+  run.fragment('என்னிடம் WhatsApp சாட் மற்றும் ஸ்கிரீன்ஷாட் இருக்கு.');
+  run.advance(4250);
+  run.fragment('இரண்டையும் வைத்துக்கொள்ள வேண்டுமா?');
+  run.advance(5100);
+  assert.match(run.speech.at(-1).text, /சேமிச்சுக்கோங்க/);
+  play('scam-evidence-answer:ta:6');
+  run.fragment("Okay, I'll contact my bank now. Thank you.");
+  run.advance(5950);
+  assert.match(run.speech.at(-1).text, /Take care/);
+});
+
+test('an early Tamil payment skips the question and a retraction supersedes the bank step', () => {
+  const run = fixture({ liveSpeech: true });
+  run.fragment('It was a scam. நான் PayNow மூலம் பணம் அனுப்பினேன்.');
+  run.advance(850);
+  assert.equal(run.speech[0].id, 'scam-bank-first');
+  run.fragment('மன்னிக்கவும், நான் பணம் அனுப்பவில்லை.');
+  run.advance(1700);
+  run.playback('scam-bank-first', 'completed');
+  assert.equal(scamRows(run.state).find(row => row.label === 'Money transfer').value, 'No transfer');
+  assert.equal(run.state.nextSteps.length, 0);
+  assert.equal(run.state.outcome, null);
+});
+
+test('questions, uncertainty, quotations and negation do not trigger bank guidance in Tamil', () => {
+  for (const statement of ['நான் பணம் அனுப்பவில்லை.', '“நான் பணம் அனுப்பினேன்.”', 'நான் பணம் அனுப்பினேன்?', 'நான் பணம் அனுப்பினேனா என்று தெரியவில்லை.', 'ஆமாம், PayNow மூலமா.']) {
+    const run = fixture({ liveSpeech: true });
+    run.fragment('I was scammed. ' + statement);
+    run.advance(850);
+    assert.equal(run.state.nextSteps.length, 0, statement);
+  }
+});

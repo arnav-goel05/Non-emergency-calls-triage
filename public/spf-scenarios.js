@@ -40,19 +40,23 @@ export const SPF_SCENARIOS = [
     "cues": [
       [
         "Open",
-        "Hi, I think I’ve been scammed. Someone messaged me on WhatsApp saying they were from my bank."
+        "Hi, sorry, is this the right number? Someone sent me a WhatsApp message saying they were from my bank. I think I've been scammed. It looked exactly like the real thing."
       ],
       [
         "When asked whether you sent money",
-        "Yeah, I sent it by PayNow about ten minutes ago."
+        "I… எனக்கு ரொம்ப பயமா இருக்கு."
+      ],
+      [
+        "After the Tamil clarification",
+        "ஆமாம், PayNow மூலமா. ஒரு பத்து நிமிஷம் ஆச்சு."
       ],
       [
         "After bank guidance",
-        "Okay. I’ve still got the WhatsApp chat and the transfer screenshot. Should I keep both?"
+        "அந்த WhatsApp உரையாடலும் பணம் அனுப்பின ஸ்கிரீன்ஷாட்டும் இருக்கு. ரெண்டையும் வச்சுக்கணுமா?"
       ],
       [
         "After the evidence advice",
-        "Got it. I’ll call them now."
+        "Okay. I've got both of them here. I'll call them now. Thank you."
       ]
     ],
     "checkpoint": "Check that Atlas asks whether money was sent, gives bank guidance and answers what records to keep. Open the supporting excerpts and the official source."

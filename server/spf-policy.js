@@ -455,10 +455,15 @@ export function createSpfPolicy(call, {
         }
         return;
       }
+      if (domain === 'scam' && !currentSpeech && !answer && scam.snapshot().bank.status === 'advice-delivered' &&
+          /\b(?:i(?:’|'| wi)ll|i am going to|i['’]m going to) (?:call|contact|ring) (?:them|(?:my |the )?bank)\b/i.test(assertions)) {
+        call.speak({ id: 'scam-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
+        return;
+      }
       if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
       const text = answer?.text ??
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
-      const id = domain === 'scam' && answer ? 'scam-evidence-answer:' : 'caller-answer:';
+      const id = domain === 'scam' && answer ? (answer.tamil ? 'scam-evidence-answer:ta:' : 'scam-evidence-answer:') : 'caller-answer:';
       call.speak({ id: id + utterance, text, deferDuringCallerTurn: true });
     }
   }

@@ -19,10 +19,16 @@ export const scenarioScripts = {
       {
         expect: 'Atlas to finish asking whether any money was sent',
         until: ({ output }) => ended(output, /^scam-check-transfer(?::|$)/),
+        run: caller('recent-scam-transfer', 'fear'),
+      },
+      {
+        expect: 'Atlas to clarify the unanswered transfer question in Tamil',
+        until: ({ output }) => played(output, 'scam-check-transfer:clarify'),
         run: caller('recent-scam-transfer', 'transfer'),
       },
       {
         expect: 'Atlas to finish the bank-first guidance',
+        timeoutMs: 48_000,
         until: ({ snapshot, output }) => {
           const bank = snapshot?.nextSteps?.find(step => /^scam-bank-first(?::|$)/.test(step.speechId));
           return bank?.playbackStatus === 'played' && played(output, bank.speechId);
@@ -31,14 +37,13 @@ export const scenarioScripts = {
       },
       {
         expect: 'Atlas to finish answering what evidence to keep',
+        timeoutMs: 40_000,
         until: ({ output }) => ended(output, /^scam-evidence-answer:/),
         run: caller('recent-scam-transfer', 'thanks', { captureReply: true }),
       },
       {
-        expect: 'the caller to confirm they’ll call the bank',
-        until: ({ snapshot, closingCallerCaptionIds }) => closingCallerCaptionIds &&
-          /\bcall them now\b/i.test(snapshot?.transcript?.filter(item =>
-            item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)).map(item => item.text).join('')),
+        expect: 'Atlas to finish the English closing reply',
+        until: ({ output }) => ended(output, /^scam-close:/),
       },
     ],
   },
