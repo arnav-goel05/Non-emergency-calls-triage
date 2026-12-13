@@ -52,7 +52,7 @@ const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?(?:(?:at|near|in)\s+)?|.*\b
 const qualifiedSafety = /\b(?:as far as i (?:can tell|know)|i (?:think|guess|believe|assume)|seems?|sounds like|apparently|might|maybe|possibly|probably|not sure|can't tell|cannot tell)\b/i;
 const outside = /\b(?:the door|my door|outside my flat|inside my flat)\b/i;
 const injury = /\b(?:(?:someone|(?:no|every) ?one|nobody|everybody|he|she|they|i|we|my \w+) (?:is|are|am|was|were|got|has been|have been) (?:not )?(?:hurt|injured|bleeding|at risk)|there (?:are|were) no injuries)\b/i;
-const lockedInside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?[, ]+pintu(?: rumah)? (?:dah |sudah )?(?:berkunci|dikunci)\s*$/i;
+const lockedInside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?(?:[, ]+|[.!;]\s*)pintu(?: rumah)? (?:dah |sudah )?(?:berkunci|dikunci)\s*$/i;
 const safety = /\b(?:(?:i|we) (?:am|are)|i'm|we're)\s+(?:not safe|unsafe|safe|inside(?: with (?:the|my) door locked)?|behind a locked door|locked inside(?: my flat)?)\b/i;
 const noise = /\b(?:noise|noisy|(?:making|made) a racket|shouting|loud music|banging|quarrelling|disturbance)\b/i;
 const currentTime = /\b(?:right now|at (?:the|this) moment|currently)\b/i;
@@ -119,8 +119,17 @@ export function createSpfUrgentIntake(ledger, locations) {
 
   function capture(current, { urgent, safetyPending, safetyConcern, safetyAnswer }) {
     const text = callerAssertions(current.text, { omitReportedClaims: true });
-    for (const clause of callerClauses(text)) {
+    const clauses = callerClauses(text);
+    for (const [index, clause] of clauses.entries()) {
       if (clause.question) continue;
+      const previous = clauses[index - 1];
+      if (urgent && previous && !previous.question) {
+        const pair = text.slice(previous.start, clause.end);
+        if (lockedInside.test(pair)) {
+          const start = previous.start + pair.search(/\S/);
+          propose('callerSafety', current, current.text.slice(start, start + pair.trim().length), start);
+        }
+      }
       captureLocations(current, clause, urgent);
       const fields = urgent ? [['injury', injury], ['callerSafety', safety], ['callerSafety', lockedInside]]
         : [['complaint', noise], ['complaintTiming', timing]];

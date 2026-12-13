@@ -1539,12 +1539,28 @@ test('negated, historical, quoted and hypothetical Malay statements do not estab
     'Semalam dia tengah tendang pintu saya.',
     'Semalam dia kata, “Dia ugut nak cederakan saya!”',
     'Kalau dia tengah tendang pintu saya sekarang?',
+    'Semalam dia kata… dia ugut nak cederakan saya!',
+    'Dia kata... dia ugut nak cederakan saya!',
+    'Dia ugut nak cederakan saya. Itu semalam.',
+    'Mungkin… dia ugut nak cederakan saya!',
+    'Semalam dia tengah tendang pintu saya, dia ugut nak cederakan saya!',
+    'Wait, wait. Dia tenangkan pintu saya sekarang. Dia ubud nak cederakan saya.',
   ]) {
     call.say(words);
     assert.equal((await call.state()).handoff, null, words);
   }
   call.say('Jiran saya mengugut untuk mencederakan saya.');
   assert.equal((await call.state()).handoff.priority, 'urgent');
+});
+
+test('Malay locked-door evidence retains the original sentence break', async t => {
+  const call = await scenario(t);
+  call.say('Dia tengah tendang pintu saya sekarang!');
+  const [caption] = call.say('Blok 183, Toa Payoh Central. Saya di dalam. Pintu dah berkunci.');
+  const danger = (await call.state()).details.find(row => row.label === 'Current danger');
+  const [statement] = danger.rows.find(row => row.label === 'Caller safety').evidence;
+  assert.equal(statement.eventId, caption.event_id);
+  assert.equal(caption.delta.slice(statement.start, statement.end), 'Saya di dalam. Pintu dah berkunci');
 });
 
 test('Malay spoken digits retain the area when a block lookup fails', async t => {

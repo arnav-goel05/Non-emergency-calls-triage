@@ -98,7 +98,22 @@ function clearDangerCue(text) {
 
 // Match direct reports in the caller's original caption. An anchored subject
 // keeps a denial, earlier event or indirect quote from becoming a new report.
-const malayDanger = /^(?:(?:wait|tunggu|tolong|sekarang)[, ]+)*(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) )?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
+const malayLeadIn = /^(?:(?:wait|tunggu|tolong|sekarang)[, ]+)*/i;
+const malayDanger = /^(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) )?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan)|(?<intent>nak|mahu|akan)) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
+
+const malayAttribution = /\b(?:kata|berkata|cakap|beritahu|katanya|semalam|dulu|tadi|mungkin|kalau|jika|tak pasti|tidak pasti|bukan|tak|tidak|said|says|yesterday|maybe)[:, ]*$/i;
+const malayHistoricalQualifier = /^(?:itu|tu) (?:berlaku )?(?:semalam|tadi|dulu|malam tadi)\b/i;
+
+function directMalayReport(text) {
+  // A comma alone cannot complete a live report. Validate every coordinated
+  // claim together so a leading qualifier still applies to the whole sentence.
+  if (!/\b(?:tendang|menendang|cederakan|mencederakan)\b/i.test(text)) return false;
+  const claims = text.replace(malayLeadIn, '').split(/, *(?:dan +)?| dan /i);
+  return claims.every(claim => {
+    const report = malayDanger.exec(claim);
+    return report && (!report.groups.intent || /\bsekarang\b/i.test(claim) || /^sekarang\b/i.test(text));
+  });
+}
 
 function dangerAssertion(value) {
   // Keep corrections local and prefer the most recent grounded assertion.
@@ -145,9 +160,15 @@ function dangerAssertion(value) {
     assertions.push({ ...assertion, kind });
   };
   let priorImpact;
+  let attributed = false;
   for (const clause of clauses) {
     const original = visible.slice(clause.start, clause.end);
     const text = normalise(original);
+    const followsAttribution = attributed;
+    // Preserve the speaker's framing through a hesitation or ASR ellipsis.
+    const closedQuote = /[”’"']$/.test(value.slice(clause.start, clause.end));
+    attributed = !closedQuote && malayAttribution.test(text.replace(/\.+$/, '')) ||
+      followsAttribution && !/[!?;]$|(?<!\.)\.$/.test(text);
     const previousImpact = priorImpact;
     priorImpact = undefined;
     if (clause.transition || returnToPresent.test(text)) fictional = false;
@@ -175,7 +196,13 @@ function dangerAssertion(value) {
     }
     if (fictional || nonLiteral.test(text) || reportedSpeech.test(text) || conditional.test(text) && !uncertainty.test(text) || text.endsWith('?')) continue;
     const bounded = /(?:[!;]|(?<!\.)\.)$/.test(text);
-    if (malayDanger.test(text)) {
+    if (malayHistoricalQualifier.test(text) && assertions.at(-1)?.kind === 'malay-report') {
+      assertions.pop();
+      continue;
+    }
+    if (!followsAttribution && directMalayReport(text)) {
+      // A continuation must not replace evidence ready for immediate handoff.
+      if (assertions.at(-1)?.kind === 'malay-report' && assertions.at(-1).bounded) continue;
       remember('malay-report', {
         level: 'urgent', explicit: true, bounded,
         start: clause.start + original.length - original.trimStart().length,

@@ -1008,6 +1008,24 @@ test('reported and hypothetical loss claims leave the scam question open until a
   }
 });
 
+test('Malay escalation keeps the first complete report while the caller continues', () => {
+  const prefix = 'Wait, wait… ';
+  const first = 'dia tengah tendang pintu saya sekarang';
+  const second = 'Dia ugut nak cederakan saya';
+  for (const suffix of [second, second + '!']) {
+    const text = prefix + first + '! ' + suffix;
+    assert.deepEqual(findImmediateDangerClause(text), { start: prefix.length, end: prefix.length + first.length + 1 });
+  }
+  const past = 'Semalam dia kata, “Dia ugut nak cederakan saya.” ';
+  const current = 'Dia nak cederakan saya sekarang!';
+  assert.deepEqual(findImmediateDangerClause(past + current), { start: past.length, end: past.length + current.length });
+  for (const join of [', ', ' dan ', ', dan ']) {
+    const text = prefix + first + join + second;
+    assert.equal(findImmediateDangerClause(text), null);
+    assert.deepEqual(findImmediateDangerClause(text + '!'), { start: prefix.length, end: text.length + 1 });
+  }
+});
+
 test('a gun pointed at the caller triggers urgent handoff while a same-caption script correction clears danger', () => {
   const threat = 'My neighbour is pointing a gun at me.';
   for (const prefix of [
