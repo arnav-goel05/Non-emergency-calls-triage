@@ -34,13 +34,12 @@ export function mandarinClaim(text, { start, end }) {
   const after = text.slice(end).match(/^[^。！？.!?;；\n]*[?？]?/u)[0].replace(/\s/g, '');
   const sentence = before + text.slice(start, end) + after;
   if (!/\p{Script=Han}/u.test(sentence)) return 'asserted';
-  // 而是 changes the polarity of the route, but keeps the traveller.
-  const contrast = before.split(/[，,]?而是/u);
-  const prefix = contrast.at(-1).split(/[，,]/u).at(-1);
-  const prior = contrast.at(-2)?.split(/[，,]/u).at(-1);
+  // Pauses and 而是 can change polarity without changing who spoke or travelled.
+  const clauses = before.split(/[，,]|而是/u);
+  const prefix = clauses.at(-1);
   const suffix = after.replace(/^[，,]/u, '').split(/[，,]|而是/u)[0];
   if (nonAssertion.test(sentence) || denied.test(prefix) || deniedAfter(suffix) || retracted.test(after) ||
-      (prior && otherTraveller(prior)) || otherTraveller(prefix) || otherTraveller(suffix)) return 'excluded';
+      clauses.some(otherTraveller) || otherTraveller(suffix)) return 'excluded';
   return tentative.test(sentence) ? 'tentative' : 'asserted';
 }
 
@@ -53,8 +52,10 @@ export function mandarinAlighting(text, answering) {
   if (mandarinClaim(text, span) !== 'asserted') return;
   const before = text.slice(0, station.index).replace(/\s/g, '');
   const after = text.slice(station.index + station[0].length).replace(/\s/g, '');
-  const explicit = /^(?:下车|下車|下的车|下的車|出站)/u.test(after) || /下[车車](?:的)?(?:站|车站|車站)?是$/u.test(before);
-  const reply = answering && /(?:^|[，,。])(?:嗯|是|在|我在)?$/u.test(before) && /^(?:[。,.，！!]|$)/u.test(after);
+  const predicate = after.replace(/^[，,]我?(?:在那[里裡儿兒])?/u, '');
+  const explicit = /^(?:下[车車]|下的[车車]|出站)/u.test(predicate) ||
+    /下[车車]的?(?:[车車]?站)?是$/u.test(before);
+  const reply = answering && /(?:^|[，,。])(?:嗯|是|在|我在)?$/u.test(before) && /^(?:[。.！!]|$)/u.test(after);
   if (explicit || reply) return { value: 'Bugis', ...span };
 }
 

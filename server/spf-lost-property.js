@@ -205,7 +205,7 @@ function validateDirectoryFact(context, ranges, value, discover) {
     value: last.id,
     uncertain: UNCERTAIN.test(clauseBefore(context, last.start)) ||
       NEITHER_ANSWER.test(context.slice(last.end)) ||
-      /^[^.!?\n]*\?/.test(context.slice(last.end)),
+      /^[^.!?。！？\n]*[?？]/u.test(context.slice(last.end)),
   };
 }
 
