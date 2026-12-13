@@ -46,21 +46,18 @@ function maskQuotes(text, closing) {
 }
 
 // Inspect the whole sentence for attribution before accepting any directive.
-// Follow adjacent corrections in order, stopping at unrelated speech so a
-// reporting clause cannot introduce a new request.
+// A direct request can come before or after ordinary caller speech.
 const attribution = /\b(?:said|says?|asked|asks|told|tells|replied|replies|requested|wrote|shouted|whispered)\b/;
 function languageRequests(outside) {
   const requests = [];
-  for (const raw of outside.split(/[.!?]+/)) {
+  for (const raw of outside.split(/[.!?;]+/)) {
     const sentence = raw.trim().toLowerCase().replace(/\s+/g, ' ')
-      .replace(/\b(actually|i mean), */g, '$1 ').replace(/^please, */, 'please ').replace(/, *please\b/g, ' please');
-    const clauses = sentence.split(/ *, */);
-    if (clauses.slice(1).some(clause => attribution.test(clause))) continue;
-    for (const clause of clauses) {
-      if (clause === 'no') continue;
+      .replace(/, *please(?=,|$)/g, ' please')
+      .replace(/\b(actually|i mean), */g, '$1 ').replace(/^please, */, 'please ');
+    if (attribution.test(sentence)) continue;
+    for (const clause of sentence.split(/ *, */)) {
       const request = languageRequest(clause.replace(/^(?:actually|i mean) /, '').trim());
-      if (!request) break;
-      requests.push(request);
+      if (request) requests.push(request);
     }
   }
   return requests;
@@ -70,6 +67,7 @@ function languageRequests(outside) {
 // into a sentence. Accept noun subjects with a finite verb too.
 const sentenceCue = /\b(?:i|my|we|he|she|they|it|there|someone|this|what|where|who|when|how|why|need|help|lost|threatened)\b/;
 const finiteVerb = /\b(?:is|are|was|were|has|have|had|can|could|will|would|should|did|does)\b/;
+const pastAction = /^(?:a|an|the|both|two|some|our|his|her|their) \p{L}+ .*\b(?:ran|went|came|took|stole|broke|drove|left|fled|fell|hit|got|saw|made|sent|[a-z]{3,}ed)\b/u;
 const filler = /^(?:yes|no|okay|ok|thanks|thank|please|sure|correct|right|lah|oh|ah|uh+|um+|well|yeah|fine)$/;
 const functionWord = /^(?:i|we|you|he|she|they|that|it|is|am|are|was|were|do|does|did|can|could|will|would|should|have|has|had|not|cannot|s|m|t|d|ll|ve|re)$/;
 const assent = /^(?:see|know|understand|got|agree|hear|acknowledge)$/;
@@ -80,8 +78,9 @@ function meaningfulClause(clause) {
     .replace(/n['’]t\b/g, ' not').match(/\p{L}+/gu)?.filter(word => !filler.test(word)) ?? [];
   const sentence = words.join(' ');
   if (words.length < 3) return /\b(?:help|lost|stop)\b/.test(sentence);
-  if (!sentenceCue.test(sentence) && !finiteVerb.test(sentence)) return false;
+  if (!sentenceCue.test(sentence) && !finiteVerb.test(sentence) && !pastAction.test(sentence)) return false;
   const content = words.filter(word => !functionWord.test(word) && !modifier.test(word));
+  if (/^(?:(?:think|suppose|guess|believe|hope) so|agree with)$/.test(content.join(' '))) return false;
   return content.some(word => !assent.test(word));
 }
 

@@ -216,3 +216,30 @@ test('trailing attribution and corrections qualify the preceding directive befor
     ], text);
   }
 });
+
+test('short opinions and agreement alone preserve the last observation, while incident details update it', () => {
+  for (const text of ['I think so.', 'I agree with you.', 'I don’t think so.', 'Yes, I completely agree with that.']) {
+    assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay, turn(3, text)] }), [
+      { label: 'Language', value: 'Malay · observed', anchors: ['e2'] },
+    ], text);
+  }
+  for (const text of ['The man ran away.', 'A woman called me.', 'I think someone left.', 'I agree with you, the door opened.']) {
+    assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay, turn(3, text)] }), [
+      { label: 'Language', value: 'English · switched from Malay', anchors: ['e3', 'e2'] },
+    ], text);
+  }
+});
+
+test('a caller can change language after an ordinary clause, but reported requests remain excluded', () => {
+  for (const text of ['My bag is gone, Mandarin please.', 'My bag is gone, please speak Mandarin.',
+    'My bag is gone, please, speak Mandarin.', 'I’m outside, Mandarin, please.']) {
+    assert.deepEqual(handoffContext({ handoff, transcript: [turn(1, 'Tamil please.'), turn(2, text)] }), [
+      { label: 'Language', value: 'Mandarin · caller preference', anchors: ['e2'] },
+    ], text);
+  }
+  for (const text of ['My bag is gone, she said, Mandarin please.', 'My bag is gone, Mandarin please, he said.']) {
+    assert.deepEqual(handoffContext({ handoff, transcript: [turn(1, 'Tamil please.'), turn(2, text)] }), [
+      { label: 'Language', value: 'Tamil · caller preference', anchors: ['e1'] },
+    ], text);
+  }
+});
