@@ -11,9 +11,12 @@ const retracted = /^(?:[^，,。！？]*[，,]\s*)?(?:我)?(?:不对|不對|说�
 // In topic-first replies the predicate may follow a pause. A denied
 // alternative ("Downtown, not North South") refers to the next mention.
 function deniedAfter(predicate) {
-  const negative = denied.exec(predicate);
+  // In unpunctuated captions 包没了 describes the bag. Keep checking the
+  // rest of the clause for a separate denial of the journey.
+  const journey = predicate.replace(/包[没沒]有?了/gu, '包');
+  const negative = denied.exec(journey);
   if (!negative) return false;
-  const object = predicate.slice(negative.index + negative[0].length);
+  const object = journey.slice(negative.index + negative[0].length);
   return ![...findMrtLines(object), ...findMrtOperators(object)].some(({ start }) => start === 0);
 }
 
@@ -44,8 +47,9 @@ export function mandarinClaim(text, { start, end }) {
   // Pauses and 而是 can change polarity without changing who spoke or travelled.
   const clauses = before.split(/[，,]|而是/u);
   const prefix = clauses.at(-1);
-  const suffix = after.replace(/^[，,]/u, '').split(/[，,]|而是/u)[0];
-  if (nonAssertion.test(sentence) || denied.test(prefix) || deniedAfter(suffix) || retracted.test(after) ||
+  const predicate = after.replace(/^[，,]/u, '');
+  const suffix = predicate.split(/[，,]|而是/u)[0];
+  if (nonAssertion.test(sentence) || denied.test(prefix) || deniedAfter(suffix) || retracted.test(predicate) ||
       clauses.some(otherTraveller) || otherTraveller(suffix)) return 'excluded';
   return tentative.test(sentence) ? 'tentative' : 'asserted';
 }
