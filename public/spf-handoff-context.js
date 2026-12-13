@@ -25,18 +25,33 @@ function languageRequest(text) {
   if (language) return { language, withdraw };
 }
 
-// A caller can correct themselves before the bubble closes. Only split
-// sequences of direct requests, never extract one from reported speech.
+// Mask reported words before splitting so an interior sentence cannot
+// become a request. Preserve the boundary after a completed quotation.
+const quoteEnd = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['«', '»'], ['"', '"'], ["'", "'"]]);
+
 function languageRequests(text) {
-  if (!text || startsQuote.test(text.trim())) return [];
-  const requests = text.split(/[.!?]+\s*/).filter(Boolean).map(languageRequest);
-  return requests.every(Boolean) ? requests : [];
+  if (!text) return [];
+  let outside = '', closing;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const apostrophe = /['’]/.test(char) && /\p{L}/u.test(text[i - 1] ?? '') && /\p{L}/u.test(text[i + 1] ?? '');
+    if (closing) {
+      if (char === closing && !apostrophe) {
+        if (/[.!?]/.test(text[i - 1])) outside += '.';
+        closing = undefined;
+      }
+    } else if (!apostrophe && quoteEnd.has(char)) {
+      closing = quoteEnd.get(char);
+      outside += '…';
+    } else outside += char;
+  }
+  return outside.split(/[.!?]+/).map(languageRequest).filter(Boolean);
 }
 
 // Missing translation metadata alone does not mean English. Require
 // sentence cues to avoid switching on a name, a number or a brief reply.
 const sentenceCue = /\b(?:i|my|we|he|she|they|it|there|someone|this|what|where|who|when|how|why|need|help|lost|threatened)\b/i;
-const shortReply = /^(?:yes|no|okay|ok|thanks|thank|you|please|sure|correct|right|lah|ah|um|yeah|that|it|is|s|i|see|understand|got|am|fine|m)$/i;
+const shortReply = /^(?:yes|no|okay|ok|thanks|thank|you|please|sure|correct|right|lah|ah|um|yeah|that|it|is|s|i|see|understand|got|am|fine|m|do)$/i;
 
 function observedLanguage(text, translation) {
   if (translation && translation.status !== 'ready') return;

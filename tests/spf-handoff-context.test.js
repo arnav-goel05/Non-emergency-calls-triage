@@ -91,7 +91,7 @@ test('only the caller withdrawing the active preference clears it and restores o
 });
 
 test('quoted speech and repeated acknowledgements alone cannot establish a switch', () => {
-  for (const text of ['“I need help now.”', "'I need help now.'", 'Please, please, please.']) {
+  for (const text of ['“I need help now.”', "'I need help now.'", 'Please, please, please.', 'Yes I do.']) {
     assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay, turn(3, text)] }), [
       { label: 'Language', value: 'Malay · observed', anchors: ['e2'] },
     ], text);
@@ -109,4 +109,31 @@ test('adjacent requests in one bubble and late translated withdrawals use the ca
   assert.deepEqual(handoffContext(snapshot), [
     { label: 'Language', value: 'Malay · observed', anchors: ['e5'] },
   ]);
+});
+
+test('standalone corrections and withdrawals count alongside ordinary caller speech', () => {
+  for (const [text, value] of [
+    ['I don’t want Tamil anymore. My bag is gone.', 'English · observed'],
+    ['Actually, English please. I’m scared.', 'English · caller preference'],
+    ['My bag is gone. Mandarin please.', 'Mandarin · caller preference'],
+    ['“He ran away.” English please.', 'English · caller preference'],
+    ['Malay please. My bag is gone. English please.', 'English · caller preference'],
+  ]) {
+    assert.deepEqual(handoffContext({ handoff, transcript: [turn(1, 'Tamil please.'), turn(2, text)] }), [
+      { label: 'Language', value, anchors: ['e2'] },
+    ], text);
+  }
+});
+
+test('reported requests and sentences inside quotes cannot change a caller preference', () => {
+  for (const text of [
+    'My bag is gone. She said English please.',
+    'She said “Wait. English please. Come here.”',
+    "He said 'I can't hear. I don't want Tamil anymore. Speak up.'",
+    'He said "Wait. Mandarin please.',
+  ]) {
+    assert.deepEqual(handoffContext({ handoff, transcript: [turn(1, 'Tamil please.'), turn(2, text)] }), [
+      { label: 'Language', value: 'Tamil · caller preference', anchors: ['e1'] },
+    ], text);
+  }
 });
