@@ -608,3 +608,21 @@ test('a live repeat needs the request itself, including a hesitant rephrasing', 
     assert.equal(matchesLivePrompt(prompt, prefix + ' Could you say that again?'), true);
   }
 });
+
+test('repeat recovery requires a request directed at the caller in the established language', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  const prompt = { id: 'recovery-repeat-request' };
+  for (const caption of [
+    'I didn’t quite hear that. Could you say it a bit more clearly, once more?',
+    'I didn’t catch that. Could you say that a little louder?',
+    'Could you repeat that?', 'Please try again.', 'Could you say it once more?',
+    '不好意思，我没听清楚。您能再说一遍吗？', '请再说一次。',
+    'Maaf, saya kurang jelas. Boleh awak ulang sekali lagi?', 'Tolong ulang semula.',
+    'மன்னிக்கவும், சரியாகக் கேட்கவில்லை. மீண்டும் சொல்ல முடியுமா?', 'இன்னொரு முறை சொல்லுங்கள்.',
+  ]) assert.equal(matchesLivePrompt(prompt, caption), true, caption);
+  for (const caption of [
+    'You don’t need to repeat that.', 'I’ll repeat that.', 'Could you please not repeat that?',
+    'I can try again.', 'Repeating that won’t help.', 'You asked, could you repeat that?', 'Could you say that',
+    '不用再说一遍。', 'Saya akan ulang sekali lagi.', 'நான் மீண்டும் சொல்கிறேன்.',
+  ]) assert.equal(matchesLivePrompt(prompt, caption), false, caption);
+});

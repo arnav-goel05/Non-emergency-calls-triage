@@ -117,6 +117,27 @@ function hasDelivery(text, matches) {
     !callerRecap.test(sentence) && sentence.split(/[,—:]+/).some(part => matches(withoutListeningCue(part))));
 }
 
+function repeatRequest(clause) {
+  // Match the caller's requested action from the start of the clause. Atlas
+  // offering to repeat itself or excusing a repeat cannot advance recovery.
+  const action = clause.replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, '')
+    .replace(/^would you mind (repeat|say|try)ing\b/i, '$1');
+  if (/^(?:repeat|try again)\b/i.test(action)) return true;
+  if (/^say (?:it|that|this) (?:again|once (?:more|again)|one more time|(?:a (?:bit|little) )?(?:slower|louder|more (?:clearly|slowly)))\b/i.test(action)) return true;
+
+  const mandarin = clause.replace(/\s/g, '');
+  if (/^(?:请问|麻烦|请)?(?:您|你)?(?:能不能|能否|可以|能|可不可以)?(?:请|麻烦)?(?:您|你)?(?:再(?:说|讲|說|講)(?:一遍|一次|一下)|再?(?:重复|重複)(?:一遍|一次|一下))/.test(mandarin)) return true;
+  if (/^(?:boleh(?:kah)?|tolong|sila|mohon|minta) (?:(?:anda|awak|encik|puan) )?(?:tolong )?ulang(?:i|kan)?\b/i.test(clause)) return true;
+  return /^(?:தயவு செய்து |தயவுசெய்து )?(?:நீங்கள் |நீங்க )?(?:மீண்டும்|மறுபடியும்|இன்னொரு முறை|மறுபடி|இன்னொரு தடவை|ஒரு முறை|திரும்ப) (?:சொல்ல(?:ுங்கள்|ுங்க| முடியுமா|லாமா)|கூற(?:ுங்கள்| முடியுமா))/u.test(clause);
+}
+
+function hasRepeatRequest(text) {
+  // Keep the hesitation in “a bit more, once more” in the same clause.
+  const caption = text.normalize('NFC').replace(/[。！？]/g, '.').replace(/，/g, ',')
+    .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more');
+  return hasDelivery(caption, repeatRequest);
+}
+
 const promptChecks = [
   [/^lost-property:.*:clarify-theft/, /\b(?:steal|stole|stolen|theft|take|taken|took|misplaced|left (?:it |the bag )?behind)\b/i],
   [/^lost-property:.*:clarify-operator/, /\b(?:train|line|operator|route|station)\b/i],
@@ -124,7 +145,6 @@ const promptChecks = [
   [/^lost-property:.*:smrt/, /\bs\s*m\s*r\s*t\b/i],
   [/^lost-form-station/, /\b(?:get off|got off|alight|station|exit)\b/i],
   [/^lost-form-answer/, /\b(?:form|description|describe|bugis)\b/i],
-  [/^recovery-repeat/, /\b(?:repeat|try again|say (?:it|that|this)(?: a (?:bit|little) (?:more|slower|louder|more clearly),?)? (?:again|once (?:more|again)|one more time|more clearly|more slowly))\b/i],
   [/^recovery-silence/, /\b(?:still (?:there|on the line|with me|need help)|tell me|can you hear)\b/i],
   [/^handoff-notice/, /\b(?:operator|stay on the line)\b/i],
   [/^neighbour-intake/, /\b(?:happening|going on|happened|now)\b/i],
@@ -138,6 +158,7 @@ export function matchesLivePrompt({ id }, text) {
   }
   // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
+  if (route === 'recovery-repeat-request') return hasRepeatRequest(text);
   if (route === 'caller-answer') {
     return hasDelivery(text, clause => callerAnswers.some(pattern => pattern.test(clause)));
   }
