@@ -29,9 +29,11 @@ const credentialPrefix = prefixFor(credential);
 const digits = String.raw`\p{Nd}(?:${numericSeparator}\p{Nd})*`;
 const numberGroups = new RegExp(digits, 'gu');
 const numericValue = new RegExp(`^${numericSeparator}${digits}${numericSeparator}$`, 'u');
+const currencyUnit = /(?:sgd|usd|aud|(?:(?:singapore|us|american|australian)\s+)?dollars?)\b/i;
+const currencySuffix = new RegExp(String.raw`^\s*${currencyUnit.source}`, 'i');
 // Only skip opening quotes for digit groups. A password may itself start
 // with punctuation, or have punctuation between its digits and letters.
-const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Script=Han}))`;
+const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Script=Han}|${currencyUnit.source}))`;
 // Joined provider deltas can read "987 654,then". Take the full number
 // before the ordinary password rule can backtrack to just "987".
 const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparator})(${digits})(?=\p{Cf}*\p{P}[\p{P}\p{Cf}]*[\p{L}\p{S}])`;
@@ -78,7 +80,9 @@ function sameUtterance(source, english) {
 
 // In "987 654. 4,800 dollars", the last amount has its own unit.
 // Keep the punctuation before it intact, including across caption pauses.
-const currencySuffix = /^\s*(?:sgd|usd|aud|(?:(?:singapore|us|american|australian)\s+)?dollars?)\b/i;
+// In "987 654,800 dollars" prefer a complete six-digit code before
+// the comma over interpreting "654,800" as the payment.
+const codeBeforeComma = /^(?:\p{Nd}[^\p{Nd}]*){5}\p{Nd}(?=,)/u;
 const trailingAmount = /[^\p{Nd}]+(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$/u;
 
 function redact(text) {
@@ -90,7 +94,7 @@ function redact(text) {
     .replace(secretValue, (match, numericPrefix, number, prefix, value, offset, input) => {
       if (number) return numericPrefix + '•'.repeat(number.length);
       if (numericValue.test(value) && currencySuffix.test(input.slice(offset + match.length))) {
-        const boundary = value.search(trailingAmount);
+        const boundary = codeBeforeComma.exec(value)?.[0].length ?? value.search(trailingAmount);
         if (boundary > 0) return prefix + '•'.repeat(boundary) + value.slice(boundary);
       }
       return /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)

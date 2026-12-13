@@ -359,3 +359,21 @@ test('numeric credentials end at punctuation even when the next caption starts w
     }
   }
 });
+
+test('a comma before a payment cannot turn the end of an OTP into thousands', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const payment of ['800 dollars', '4800SGD', '4,800.50USD', '800,000 dollars']) {
+    for (const code of ['987 654', '98 76 54', '9876-54', '987654']) {
+      const left = 'My OTP is ' + code + ',';
+      const safe = 'My OTP is ' + '•'.repeat(code.length) + ',';
+      const view = f.service.project({
+        transcript: [fragment(left), fragment(payment, 1)],
+        details: [{ value: '987654' }, { summary: left + payment }],
+      }, left + payment);
+      await f.settle();
+      assert.deepEqual(view.transcript.map(item => item.text), [safe, payment]);
+      assert.deepEqual(view.details, [{ value: '••••••' }, { summary: safe + payment }]);
+      assert.equal(f.requests.at(-1).text, safe + payment);
+    }
+  }
+});
