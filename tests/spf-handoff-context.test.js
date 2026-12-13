@@ -58,3 +58,55 @@ test('only a simulated handoff can supply new caller context after the recording
   snapshot.handoff.simulated = true;
   assert.equal(handoffContext(snapshot)[0].value, 'Malay · switched from English');
 });
+
+test('direct requests override the last observation and corrections replace their evidence', () => {
+  for (const [text, language] of [
+    ['I prefer to speak Tamil.', 'Tamil'],
+    ['I would like to speak in Tamil please.', 'Tamil'],
+    ['Please speak English with me from now on.', 'English'],
+    ['Tamil please.', 'Tamil'],
+  ]) {
+    const snapshot = { handoff, translations, transcript: [malay, turn(3, text)] };
+    assert.deepEqual(handoffContext(snapshot), [
+      { label: 'Language', value: language + ' · caller preference', anchors: ['e3'] },
+    ], text);
+    snapshot.transcript.push(turn(4, 'Actually, English please.'));
+    assert.deepEqual(handoffContext(snapshot), [
+      { label: 'Language', value: 'English · caller preference', anchors: ['e4'] },
+    ]);
+  }
+});
+
+test('only the caller withdrawing the active preference clears it and restores observed language', () => {
+  const snapshot = { handoff, translations, transcript: [malay, turn(3, 'Tamil please.'),
+    turn(4, 'I don’t want Mandarin anymore.'), turn(5, 'I don’t want Tamil anymore.', 'operator'),
+    turn(6, 'She said “I don’t want Tamil anymore.”'), turn(7, '“I prefer Mandarin.”')] };
+  assert.deepEqual(handoffContext(snapshot), [
+    { label: 'Language', value: 'Tamil · caller preference', anchors: ['e3'] },
+  ]);
+  snapshot.transcript.push(turn(8, 'I don’t want Tamil anymore.'));
+  assert.deepEqual(handoffContext(snapshot), [
+    { label: 'Language', value: 'English · switched from Malay', anchors: ['e8', 'e2'] },
+  ]);
+});
+
+test('quoted speech and repeated acknowledgements alone cannot establish a switch', () => {
+  for (const text of ['“I need help now.”', "'I need help now.'", 'Please, please, please.']) {
+    assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay, turn(3, text)] }), [
+      { label: 'Language', value: 'Malay · observed', anchors: ['e2'] },
+    ], text);
+  }
+});
+
+test('adjacent requests in one bubble and late translated withdrawals use the caller’s evidence', () => {
+  const snapshot = { handoff, transcript: [malay, turn(3, 'Tamil please.'),
+    { ...turn(4, ' Actually, English please.'), offsetMs: 9200 }, turn(5, 'Saya tidak mahu bahasa Inggeris lagi.')],
+    translations: { ...translations, e5: { language: 'ms', status: 'pending' } } };
+  assert.deepEqual(handoffContext(snapshot), [
+    { label: 'Language', value: 'English · caller preference', anchors: ['e3', 'e4'] },
+  ]);
+  snapshot.translations.e5 = { language: 'ms', status: 'ready', english: "I don't want English anymore." };
+  assert.deepEqual(handoffContext(snapshot), [
+    { label: 'Language', value: 'Malay · observed', anchors: ['e5'] },
+  ]);
+});

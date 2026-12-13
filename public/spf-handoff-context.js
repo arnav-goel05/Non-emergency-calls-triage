@@ -2,16 +2,35 @@ import { transcriptGroups } from './spf-turns.js';
 
 const languages = new Map([['en', 'English'], ['ms', 'Malay'], ['ta', 'Tamil'], ['zh', 'Mandarin']]);
 
-// Match direct requests only. A mention, quoted instruction or negative
-// statement about a language doesn't establish a preference.
-const requestLead = /^(?:i (?:prefer|would prefer|want|would like)|i['’]d (?:prefer|like)|(?:(?:can|could|would) (?:we|you|i) (?:please )?)?(?:speak|continue|switch|talk|reply)(?: (?:in|to))?) /i;
+// Require a direct request or a polite language name. Keep withdrawals
+// separate so rejecting one language never selects or clears another.
+const requestLead = /^(?:i (?:prefer|would prefer|want|would like)|i['’]d (?:prefer|like)) /;
+const withdrawalLead = /^(?:i (?:do not|don['’]t|no longer) (?:want|prefer)|(?:please )?(?:do not|don['’]t)) /;
+const speechLead = /^(?:(?:can|could|would) (?:we|you|i) (?:please )?)?(?:speak|continue|switch|talk|reply)(?: (?:in|to))? /;
+const startsQuote = /^["'“‘「«]/;
 
-function requestedLanguage(text) {
-  const sentence = text.trim().toLowerCase().replace(/[?.!]+$/, '').replace(/\s+/g, ' ');
+function languageRequest(text) {
+  const sentence = text.trim().toLowerCase().replace(/[?.!]+$/, '').replace(/\s+/g, ' ')
+    .replace(/^actually,? /, '');
   const polite = sentence.replace(/^please,? /, '').replace(/,? please$/, '');
-  const name = polite.replace(requestLead, '');
+  const withdraw = withdrawalLead.test(polite);
+  const lead = withdraw ? withdrawalLead : requestLead;
+  let name = polite.replace(lead, '');
+  if (name !== polite) name = name.replace(/^to /, '');
+  name = name.replace(speechLead, '');
   if (name === sentence) return;
-  return [...languages.values()].find(value => value.toLowerCase() === name);
+  if (withdraw) name = name.replace(/ (?:anymore|any more)$/, '');
+  name = name.replace(/ from now on$/, '').replace(/ with me$/, '');
+  const language = [...languages.values()].find(value => value.toLowerCase() === name);
+  if (language) return { language, withdraw };
+}
+
+// A caller can correct themselves before the bubble closes. Only split
+// sequences of direct requests, never extract one from reported speech.
+function languageRequests(text) {
+  if (!text || startsQuote.test(text.trim())) return [];
+  const requests = text.split(/[.!?]+\s*/).filter(Boolean).map(languageRequest);
+  return requests.every(Boolean) ? requests : [];
 }
 
 // Missing translation metadata alone does not mean English. Require
@@ -22,7 +41,7 @@ const shortReply = /^(?:yes|no|okay|ok|thanks|thank|you|please|sure|correct|righ
 function observedLanguage(text, translation) {
   if (translation && translation.status !== 'ready') return;
   const meaning = translation ? translation.english : text;
-  if (!meaning || !sentenceCue.test(meaning) || /^["“‘「«]/.test(meaning.trim())) return;
+  if (!meaning || !sentenceCue.test(meaning) || startsQuote.test(meaning.trim())) return;
   const words = meaning.match(/\p{L}+/gu) ?? [];
   if (words.every(word => shortReply.test(word))) return;
   if (words.length < 3 && !/\b(?:help|lost|stop)\b/i.test(meaning)) return;
@@ -42,10 +61,16 @@ export function handoffContext({ handoff, transcript = [], translations = {}, ob
     const text = group.fragments.map(fragment => fragment.text).join('').trim();
     if (!text) continue;
     const translation = translations[anchors[0]];
-    const requested = requestedLanguage(text) ||
-      (translation?.status === 'ready' && translation.english && requestedLanguage(translation.english));
-    if (requested) preference = { value: requested + ' · caller preference', anchors };
-    const language = observedLanguage(text, translation);
+    const quoted = startsQuote.test(text);
+    let requests = languageRequests(text);
+    if (!quoted && !requests.length && translation?.status === 'ready') {
+      requests = languageRequests(translation.english);
+    }
+    for (const { language, withdraw } of requests) {
+      if (!withdraw) preference = { language, anchors };
+      else if (preference?.language === language) preference = undefined;
+    }
+    const language = !quoted && observedLanguage(text, translation);
     if (language) {
       if (latest?.language !== language) previous = latest;
       latest = { language, anchors };
@@ -53,7 +78,9 @@ export function handoffContext({ handoff, transcript = [], translations = {}, ob
     if (observations[anchors[0]] === 'Long pause') pause = anchors;
   }
   const rows = [];
-  if (preference) rows.push({ label: 'Language', ...preference });
+  if (preference) rows.push({
+    label: 'Language', value: preference.language + ' · caller preference', anchors: preference.anchors,
+  });
   else if (latest) rows.push({
     label: 'Language',
     value: previous ? latest.language + ' · switched from ' + previous.language : latest.language + ' · observed',
