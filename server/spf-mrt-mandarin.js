@@ -31,9 +31,9 @@ export function mandarinAlighting(text, answering) {
   if (explicit || reply) return { value: 'Bugis', ...span };
 }
 
-export const mandarinReferral = '好的，是滨海市区线。请联系新捷运的失物招领处，说明您最后一次见到物品的时间和地点，并描述物品的特征。我还没有联系任何人，也没有提交报告。';
+export const mandarinReferral = '是滨海市区线。请向新捷运失物招领处报失，说明物品特征、最后见到的时间和地点。我没联系任何人，也没提交报告。';
 export const mandarinStation = '您在哪一站下车？';
 export function mandarinForm(station) {
-  return '请填写遗失日期、时间、地点或乘坐的路线，并描述物品的特征。' +
-    (station === 'Bugis' ? '也可以注明您是在武吉士站下车的。' : '');
+  return '请填遗失日期、时间、地点或路线，描述物品特征。' +
+    (station === 'Bugis' ? '可注明您在武吉士站下车。' : '');
 }

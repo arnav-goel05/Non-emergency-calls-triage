@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createEvidenceLedger } from '../server/spf-evidence.js';
 import { applyLostPropertyProposal as apply, captureLostItem } from '../server/spf-lost-property.js';
+import { mandarinForm, mandarinReferral } from '../server/spf-mrt-mandarin.js';
+
+test('Mandarin SBS guidance retains the report details and limits Bugis to confirmed alighting', () => {
+  assert.match(mandarinReferral, /滨海市区线.*新捷运失物招领处.*物品特征.*最后见到的时间和地点/);
+  assert.match(mandarinReferral, /没联系任何人.*没提交报告/);
+  assert.match(mandarinForm(), /遗失日期、时间、地点或路线.*物品特征/);
+  assert.doesNotMatch(mandarinForm(), /武吉士/);
+  assert.equal(mandarinForm('City Hall'), mandarinForm());
+  assert.equal(mandarinForm('Bugis'), mandarinForm() + '可注明您在武吉士站下车。');
+});
 
 function setup(text) {
   const ledger = createEvidenceLedger();
