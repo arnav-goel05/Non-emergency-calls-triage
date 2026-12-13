@@ -145,7 +145,8 @@ export function createSpfPolicy(call, {
   let urgentRequested = false;
   let neighbourResumptions = 0;
   let neighbourRetry = false;
-  let awaitingAlightingStation;
+  let pendingForm;
+  let referralUtterance;
   let mandarin = false;
   let mentionedRecords = false;
 
@@ -176,7 +177,12 @@ export function createSpfPolicy(call, {
       next = lostPlayback.claim(next, localized ? 'zh' : undefined);
       if (!next) return;
     } else if (spoken.has(next.id) || next.kind === 'question' && !next.retry && lastQuestions.has(next.text)) return;
-    next = { ...next };
+    scheduleDecision(next, localized);
+  }
+
+  function scheduleDecision(decision, localized) {
+    if (localized) referralUtterance = utterance;
+    const next = { ...decision };
     spoken.set(next.id, next);
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
@@ -262,7 +268,7 @@ export function createSpfPolicy(call, {
     }
     if (domain) lastQuestions.clear();
     if (domain === 'lost') {
-      awaitingAlightingStation = undefined;
+      pendingForm = undefined;
       locations.clear();
       lostPlayback.deactivate();
     }
@@ -455,17 +461,14 @@ export function createSpfPolicy(call, {
         const exit = station?.status === 'confirmed' ? station.value : null;
         if (stationReply || (mandarin && exit && asksMandarinForm(text))) {
           const journey = exit ? ` The caller got off at ${exit}. Explain that they can include it as their exit station.` : '';
-          call.speak({ id: 'lost-form-answer:' + utterance + (mandarin ? ':zh' : ''),
+          speakForm({ id: 'lost-form-answer:' + utterance + (mandarin ? ':zh' : ''),
             text: mandarin ? mandarinForm(exit) : question.text + journey, deferDuringCallerTurn: true });
           return;
         }
       }
       if (domain === 'lost' && answer && next?.route === 'sbs-transit' && ledger.get('mrtAlightingStation')?.status !== 'confirmed') {
         const id = 'lost-form-station:' + utterance + (mandarin ? ':zh' : '');
-        awaitingAlightingStation = { ...answer, id, utterance };
-        if (!call.speak({ id, text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true })) {
-          awaitingAlightingStation = undefined;
-        }
+        speakForm({ id, text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true }, answer);
         return;
       }
       if (domain === 'lost' && !currentSpeech && lostPlayback.getOutcome() && !mandarin &&
@@ -532,25 +535,29 @@ export function createSpfPolicy(call, {
     };
   }
 
+  function speakForm(command, question) {
+    pendingForm = call.speak(command) ? { command, question, utterance } : undefined;
+  }
+
+  function canRetryMandarin(event, started, requestedAt) {
+    return event.state === 'stalled' && event.reason === 'audio_unavailable' && !started &&
+      event.id.endsWith(':zh') && active && domain === 'lost' && !handoff.ownsConversation() &&
+      requestedAt === utterance && !pending.size && callerStream === undefined && !firstExcerptActivity &&
+      evaluateLostProperty(ledger)?.route === 'sbs-transit';
+  }
+
   function onPlayback(event) {
-    if (awaitingAlightingStation?.id === event.id) {
+    if (pendingForm?.command.id === event.id) {
       if (event.state === 'started') {
         lastCompletedQuestion = undefined;
-        awaitingAlightingStation.started = true;
+        pendingForm.started = true;
       } else {
-        const station = awaitingAlightingStation;
-        awaitingAlightingStation = undefined;
-        if (event.state === 'completed' && station.started) {
-          lastCompletedQuestion = completedQuestion({ ...station, route: 'form-station' }, event);
-        } else if (event.state === 'stalled' && event.reason === 'audio_unavailable' && !station.started &&
-            station.id.endsWith(':zh') && active && !handoff.ownsConversation() &&
-            station.utterance === utterance && !pending.size && callerStream === undefined && !firstExcerptActivity) {
-          // A failed capture was never audible. Use a fresh verified command once,
-          // and never let the original command's late completion authorize a reply.
-          const id = station.id + ':retry-1';
-          if (call.speak({ id, text: mandarinStation, deferDuringCallerTurn: true })) {
-            awaitingAlightingStation = { ...station, id };
-          }
+        const form = pendingForm;
+        pendingForm = undefined;
+        if (event.state === 'completed' && form.started && form.question) {
+          lastCompletedQuestion = completedQuestion({ ...form.question, id: event.id, route: 'form-station' }, event);
+        } else if (canRetryMandarin(event, form.started, form.utterance)) {
+          speakForm({ ...form.command, id: event.id + ':retry-1' }, form.question);
         }
       }
     }
@@ -585,7 +592,13 @@ export function createSpfPolicy(call, {
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
       else project();
     } else if (domain === 'lost' && lostPlayback.interrupt(next.id, event.reason ?? event.state)) {
-      if (next.kind === 'guidance' && event.reason !== 'superseded') project();
+      // A queued form response already follows the referral. Never reorder them.
+      if (next.kind === 'guidance' && !pendingForm && !currentSpeech &&
+          canRetryMandarin(event, next.started, referralUtterance)) {
+        const retry = lostPlayback.retryUnheardReferral(next.id);
+        if (retry) scheduleDecision(retry, true);
+      }
+      if (active && next.kind === 'guidance' && event.reason !== 'superseded') project();
       if (!handoffActive && lostPlayback.relevantQuestion(next) &&
           (event.reason === 'local_interruption' || event.state === 'stalled')) {
         projectAfterUtterance = true;
@@ -660,6 +673,10 @@ export function createSpfPolicy(call, {
     if (event.type !== 'fragment') recovery.onEvent(event);
     if (event.type === 'call') {
       active = event.state === 'active';
+      if (!active) {
+        pendingForm = undefined;
+        referralUtterance = undefined;
+      }
       if (event.state === 'reset') urgentLocations.clear();
     }
     if (event.type === 'media') {

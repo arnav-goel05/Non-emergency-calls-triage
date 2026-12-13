@@ -53,6 +53,7 @@ function fixture({ liveSpeech = false } = {}) {
   }
   return {
     advance, cancellations, fragment, speech, state,
+    reset: () => policy.onEvent({ type: 'call', state: 'reset' }),
     feed(deltas, start) {
       for (const [text, offsetMs, arrival] of deltas) {
         advance(start + arrival);
@@ -1338,7 +1339,7 @@ test('Mandarin interrupts SMRT, preserves separate evidence and maps an answer o
   assert.match(say("Okay, I'll do that. Thanks for helping me sort out which line it was.").id, /^lost-close:/);
 });
 
-function correctedMandarinJourney(correction = '我说错了，是滨海市区线。') {
+function pendingMandarinReferral(correction = '我说错了，是滨海市区线。') {
   const run = fixture({ liveSpeech: true });
   run.fragment('I left my bag on the North South Line MRT. Nobody took it.');
   run.advance(1000);
@@ -1350,6 +1351,12 @@ function correctedMandarinJourney(correction = '我说错了，是滨海市区�
   const sbs = run.speech.find(item => item.route === 'sbs-transit');
   assert.match(sbs.id, /:zh$/);
   assert.match(sbs.text, /新捷运/);
+  return run;
+}
+
+function correctedMandarinJourney(correction) {
+  const run = pendingMandarinReferral(correction);
+  const sbs = run.speech.find(item => item.route === 'sbs-transit');
   run.playback(sbs.id, 'started');
   run.playback(sbs.id, 'completed');
   return run;
@@ -1450,4 +1457,69 @@ test('caption punctuation preserves Mandarin corrections and the caller’s role
       if (station) assert.equal(station.evidence[0].text, '武吉士站');
     }
   }
+});
+
+function pendingMandarinForm() {
+  const run = correctedMandarinJourney();
+  run.fragment('那,填表的时候要写什么');
+  run.advance(5000);
+  const station = run.speech.at(-1);
+  run.playback(station.id, 'started');
+  run.playback(station.id, 'completed');
+  run.fragment('武吉士站。');
+  run.advance(6100);
+  const form = run.speech.at(-1);
+  assert.match(form.id, /^lost-form-answer:\d+:zh$/);
+  return run;
+}
+
+test('unheard Mandarin form guidance retries once after the caller gives the station', () => {
+  const run = pendingMandarinForm();
+  const form = run.speech.at(-1);
+  run.playback(form.id, 'stalled', undefined, 'audio_unavailable');
+  const retry = run.speech.at(-1);
+  assert.deepEqual(retry, { ...form, id: form.id + ':retry-1' });
+  run.playback(retry.id, 'stalled', undefined, 'audio_unavailable');
+  assert.equal(run.speech.at(-1), retry);
+});
+
+test('only actual playback of the one fresh Mandarin referral can deliver guidance', () => {
+  for (const completed of [false, true]) {
+    const run = pendingMandarinReferral();
+    const referral = run.speech.at(-1);
+    run.playback(referral.id, 'stalled', undefined, 'audio_unavailable');
+    const retry = run.speech.at(-1);
+    assert.deepEqual(retry, { ...referral, id: referral.id + ':retry-1' });
+    run.playback(referral.id, 'started');
+    run.playback(referral.id, 'completed');
+    assert.equal(run.state.outcome, null);
+    if (completed) run.playback(retry.id, 'started');
+    run.playback(retry.id, completed ? 'completed' : 'stalled', undefined, 'audio_unavailable');
+    assert.equal(run.state.outcome?.decisionId, completed ? retry.id : undefined);
+    assert.equal(run.speech.at(-1), retry);
+  }
+});
+
+test('Mandarin guidance cannot retry after playback, interruption, reset or caller activity', () => {
+  for (const setup of [pendingMandarinReferral, pendingMandarinForm]) {
+    for (const mode of ['started', 'interrupted', 'reset', 'talking', 'pending', 'changed', 'superseded']) {
+      const run = setup();
+      const original = run.speech.at(-1);
+      if (mode === 'reset') run.reset();
+      if (mode === 'talking') run.media('speech_started');
+      if (mode === 'pending') run.fragment('Wait a moment.');
+      if (mode === 'changed') {
+        run.fragment('Actually I was on the North South Line.');
+        run.advance(7500);
+      }
+      if (mode === 'started' || mode === 'interrupted') run.playback(original.id, mode);
+      const count = run.speech.length;
+      run.playback(original.id, 'stalled', undefined, mode === 'superseded' ? mode : 'audio_unavailable');
+      assert.equal(run.speech.length, count, mode);
+    }
+  }
+  const run = pendingMandarinReferral('我说错了，是滨海市区线。那填表的时候要写什么？');
+  const station = run.speech.at(-1);
+  run.playback(run.speech.at(-2).id, 'stalled', undefined, 'audio_unavailable');
+  assert.equal(run.speech.at(-1), station);
 });

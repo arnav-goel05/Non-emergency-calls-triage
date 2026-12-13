@@ -536,6 +536,17 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
     const resumedId = intentResumptions ? `${attemptId}:resume-${intentResumptions}` : attemptId;
     const id = language === 'zh' ? resumedId + ':zh' : resumedId;
     if (issued.has(id)) return null;
+    return issue(current, id, attempts);
+  }
+
+  function retryUnheardReferral(id) {
+    const decision = currentGuidance();
+    if (decision?.id !== id || decision.route !== 'sbs-transit' || !id.endsWith(':zh') ||
+        guidance.started || guidance.status !== 'interrupted') return null;
+    return issue(decision, id + ':retry-1');
+  }
+
+  function issue(current, id, attempts) {
     const decision = { ...current, id };
     const entry = { decision, status: 'scheduled' };
     issued.set(decision.id, entry);
@@ -587,7 +598,7 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
   }
 
   return {
-    claim, start, finish, interrupt, relevantQuestion, equivalent, currentGuidance,
+    claim, retryUnheardReferral, start, finish, interrupt, relevantQuestion, equivalent, currentGuidance,
     started: id => issued.get(id)?.started === true,
     status(id) {
       return ({
