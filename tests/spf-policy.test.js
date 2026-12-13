@@ -1170,3 +1170,41 @@ test('Tamil transfer details must belong to the payment or immediately follow it
   const other = afterTransferQuestion('I sent it by PayNow. They called me. ஒரு பத்து நிமிஷம் ஆச்சு.');
   assert.ok(!scamRows(other.state).some(row => row.label === 'Transfer timing'));
 });
+
+test('a leading English yes with PayNow answers the delivered transfer question across Tamil sentence breaks', () => {
+  for (const reply of ['Yes. PayNow மூலமா.', 'Yes, PayNow.', 'Yes PayNow மூலமா']) {
+    const run = afterTransferQuestion(reply + ' ஒரு பத்து நிமிஷம் ஆச்சு.');
+    const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+    assert.equal(rows['Money transfer']?.value, 'Transferred', reply);
+    assert.equal(rows.Method.evidence[0].text, 'PayNow');
+    assert.equal(rows['Transfer timing'].value, 'about ten minutes ago');
+    assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  }
+});
+
+test('unrelated English affirmations in mixed replies cannot establish payment', () => {
+  for (const reply of ['Yes. என்னிடம் ஸ்கிரீன்ஷாட் இருக்கு.', 'என்னிடம் ஸ்கிரீன்ஷாட் இருக்கு. Yes, PayNow.', 'Yes. PayNow மூலமா?', 'Yes, I have PayNow. ஒரு பத்து நிமிஷம் ஆச்சு.']) {
+    const run = afterTransferQuestion(reply);
+    assert.ok(!scamRows(run.state).some(row => row.label === 'Money transfer'), reply);
+  }
+});
+
+test('a comma before the Tamil retention question preserves the records assertion through English sign-off', () => {
+  const statement = 'அந்த WhatsApp உரையாடலும் பணம் அனுப்பின ஸ்கிரீன்ஷாட்டும் இருக்கு';
+  for (const punctuation of ['', '?']) {
+    const run = afterTransferQuestion('ஆமாம், PayNow மூலம் ஒரு பத்து நிமிஷம் ஆச்சு.');
+    run.playback('scam-bank-first', 'started');
+    run.playback('scam-bank-first', 'completed');
+    run.fragment(' ' + statement + ', இரண்டையும் வச்சிக்கணுமா' + punctuation);
+    run.advance(2550);
+    const answer = run.speech.at(-1).id;
+    assert.match(answer, /^scam-evidence-answer:ta:/);
+    run.playback(answer, 'started');
+    run.playback(answer, 'completed');
+    run.fragment(" Okay, I've got both of them here. I'll call them now. Thank you");
+    run.advance(2550);
+    const row = scamRows(run.state).find(row => row.label === 'Supporting records');
+    assert.equal(row?.value, 'Chat and screenshot');
+    assert.equal(row.evidence[0].text, statement);
+  }
+});

@@ -6,6 +6,7 @@ const tamilRecords = 'ஆமாம், ரெண்டையும் வச்�
 export const tamilFear = /பயமா|பயமாக|பயப்படு|பயந்த|பதட்டமா/u;
 const paynow = /pay[ -]?now|பே[ -]?(?:நவ்|னாவ்|நாவ்|னவ்|நௌ|னௌ)/iu;
 const via = new RegExp('(?:' + paynow.source + ')(?:\\s*(?:மூலம்|மூலமா(?:க)?|வழியா(?:க)?|ல|வில்|லே))?', 'iu');
+const yesVia = new RegExp(String.raw`^\s*yes[,.!…;\s]+(${via.source})$`, 'iu');
 const numbers = { ஐந்து: 'five', அஞ்சு: 'five', பத்து: 'ten', பதினைந்து: 'fifteen', இருபது: 'twenty' };
 const elapsed = /(?<about>ஒரு\s+|சுமார்\s+|கிட்டத்தட்ட\s+)?(?<number>ஐந்து|அஞ்சு|பத்து|பதினைந்து|இருபது|\d{1,3})\s*நிமி(?:ஷ|ட)(?:ம்|ங்கள்|ங்களுக்கு|த்துக்கு|த்திற்குப்?)?\s*(?:ஆச்சு|ஆகிறது|ஆகுது|ஆகிவிட்டது|முன்னாடி|முன்பு|முன்)/u;
 const payment = /^(?:பணம்|பணத்தை|காசு|காசை)\s*/u;
@@ -45,20 +46,29 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
     if (!source) continue;
     const start = clause.start + clause.text.indexOf(source);
     const span = quote => ({ start: start + source.indexOf(quote), end: start + source.indexOf(quote) + quote.length });
-    if (clause.question || unsafe.test(source)) continue;
-    if (mentionsTamilRecords(source)) {
-      const screenshot = /ஸ்கிரீன்|ஸ்க்ரீன்|screenshot/iu.test(source);
-      const chat = /உரையாட|சாட்|மெசேஜ்|செய்தி|chat|messages?/iu.test(source);
+    const comma = source.lastIndexOf(',');
+    const recordText = comma >= 0 && retain.test(source.slice(comma + 1))
+      ? source.slice(0, comma).trimEnd() : clause.question ? '' : source;
+    if (!unsafe.test(recordText) && mentionsTamilRecords(recordText)) {
+      const screenshot = /ஸ்கிரீன்|ஸ்க்ரீன்|screenshot/iu.test(recordText);
+      const chat = /உரையாட|சாட்|மெசேஜ்|செய்தி|chat|messages?/iu.test(recordText);
       const value = chat && screenshot ? 'Chat and screenshot' : screenshot ? 'Screenshot' : chat ? 'Messages' : 'Records';
-      recordsFact = { field: 'records', value, ...span(source) };
+      recordsFact = { field: 'records', value, ...span(recordText) };
     }
+    if (clause.question || unsafe.test(source)) continue;
     const time = elapsed.exec(source);
     const statement = (time ? source.replace(time[0], '') : source).trim().replace(/[,\s]+$/u, '');
-    // Only an independently validated English payment can anchor a mixed reply.
+    // In a mixed reply, bind an English yes only to an immediately
+    // following PayNow method, even across a sentence break.
+    const methodReply = answering && yesVia.exec(text.slice(0, start) + statement);
     const english = englishTransferStart >= start && englishTransferStart < clause.end;
     const assertion = english ? {} : /\p{Script=Tamil}/u.test(statement) && transferStatement(statement, answering);
     const adjacent = detailEnd !== undefined && /^[.!…;\s]*$/u.test(text.slice(detailEnd, start));
-    if (assertion) {
+    if (methodReply) {
+      const at = text.search(/\S/u);
+      transfer = { status: 'transferred', start: at, end: at + 'yes'.length, method: via.exec(methodReply[1]) };
+      detailEnd = clause.end;
+    } else if (assertion) {
       transfer = { ...assertion, ...span(source) };
       detailEnd = transfer.end;
       timing = undefined;
