@@ -20,6 +20,8 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   let sessionId;
   let ready = false;
   let startingPlayback;
+  let pendingSeek;
+  const position = () => pendingSeek ?? audio.currentTime;
 
   const duration = () => Number.isFinite(audio.duration) ? audio.duration : (summary?.durationMs ?? 0) / 1000;
 
@@ -48,7 +50,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     const accent = style.getPropertyValue('--replay-accent').trim();
     const inset = Number.parseFloat(style.getPropertyValue('--replay-seek-inset'));
     const seconds = duration();
-    const progress = seconds > 0 ? Math.min(1, audio.currentTime / seconds) : 0;
+    const progress = seconds > 0 ? Math.min(1, position() / seconds) : 0;
     const x = inset + progress * (width - 2 * inset);
     const spacing = width / summary.waveform.length;
     const midline = height * 0.54;
@@ -77,7 +79,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   }
 
   function sync(reveal = false) {
-    const time = audio.currentTime;
+    const time = position();
     const seconds = duration();
     const playing = !audio.paused && !audio.ended;
     play.dataset.playing = String(playing);
@@ -98,7 +100,11 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
 
   function seek(seconds, reveal = false) {
     if (!ready || !Number.isFinite(seconds)) return;
-    audio.currentTime = Math.max(0, Math.min(seconds, duration()));
+    // Overlapping native seeks can stall Chrome before the first play.
+    // Preview the latest target immediately and serialize decoder work.
+    const target = Math.max(0, Math.min(seconds, duration()));
+    pendingSeek = audio.seeking && target !== audio.currentTime ? target : undefined;
+    if (!audio.seeking && target !== audio.currentTime) audio.currentTime = target;
     sync(reveal);
   }
 
@@ -110,7 +116,10 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
 
   function setReady(value) {
     ready = value;
-    if (!ready) startingPlayback = undefined;
+    if (!ready) {
+      startingPlayback = undefined;
+      pendingSeek = undefined;
+    }
     for (const input of [control, play, element('replay-back'), element('replay-next')]) input.disabled = !ready;
   }
 
@@ -172,8 +181,8 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   }
 
   for (const event of ['input', 'click']) control.addEventListener(event, () => seek(Number(control.value), true));
-  element('replay-back').addEventListener('click', () => seek(audio.currentTime - 5, true));
-  element('replay-next').addEventListener('click', () => seek(audio.currentTime + 5, true));
+  element('replay-back').addEventListener('click', () => seek(position() - 5, true));
+  element('replay-next').addEventListener('click', () => seek(position() + 5, true));
   play.addEventListener('click', () => {
     if (!ready) return;
     if (!audio.paused) {
@@ -209,6 +218,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   });
   for (const name of ['play', 'pause', 'seeking', 'seeked', 'timeupdate', 'ended']) {
     audio.addEventListener(name, () => {
+      if (name === 'seeked' && pendingSeek !== undefined && !audio.seeking) seek(pendingSeek);
       if (animation !== undefined) cancelAnimationFrame(animation);
       tick();
     });
@@ -223,7 +233,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   follow.addEventListener('click', () => {
     following = true;
     follow.hidden = true;
-    transcript.setPlayback(currentExcerpt(audio.currentTime * 1000)?.eventId, true);
+    transcript.setPlayback(currentExcerpt(position() * 1000)?.eventId, true);
   });
 
   function inspectEvidence() {

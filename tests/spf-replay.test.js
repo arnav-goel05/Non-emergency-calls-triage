@@ -3,14 +3,15 @@ import { test } from 'node:test';
 import { createSpfReplayPlayer } from '../public/spf-replay-player.js';
 import { createSpfReplay } from '../server/spf-replay.js';
 
-function replayIntervals({ rawProvider, provider, providerTurns, durationMs = 4000 }, captions) {
+function replayIntervals({ rawProvider = [], provider = [], providerTurns, durationMs = 4000,
+  caller = [], local = [] }, captions, streamId = 'assistant:provider') {
   const fragments = captions.map(([eventId, offsetMs, endMs, receiptMs], sequence) => ({
-    eventId, offsetMs, endMs, receiptMs, sequence, streamId: 'assistant:provider',
+    eventId, offsetMs, endMs, receiptMs, sequence, streamId,
   }));
   const sampleRate = 8000;
   const metadata = Buffer.from(JSON.stringify({
     durationMs, offerOffsetMs: 0, waveform: Array(140).fill(20),
-    caller: [], application: [], local: [], captions: [], rawProvider, provider, providerTurns,
+    caller, application: [], local, captions: [], rawProvider, provider, providerTurns,
   }));
   const header = Buffer.alloc(4);
   header.writeUInt32LE(metadata.length);
@@ -29,6 +30,19 @@ function replayIntervals({ rawProvider, provider, providerTurns, durationMs = 40
   wav.writeUInt32LE(wav.length - 44, 40);
   return createSpfReplay(Buffer.concat([header, metadata, wav]), fragments).summary.intervals;
 }
+
+test('scenario clip starts anchor delayed caller captions to recorded speech, leaving mic timing alone', () => {
+  const caller = [[300, 450], [1100, 1300], [1700, 1900], [2410, 2610]];
+  const captions = [['wait', 800, 1000, 2630], ['again', 1400, 1600, 2850]];
+  const local = [['caller-clip:1', 900, 3100]];
+  const intervals = replayIntervals({ caller, local }, captions, 'caller:provider');
+  assert.deepEqual(intervals[0], { eventId: 'wait', startMs: 1100, endMs: 1300 });
+  const microphone = replayIntervals({ caller }, captions, 'caller:provider');
+  assert.equal(microphone[0].startMs, 2410);
+  for (const range of [['demo-disclosure', 900, 3100], ['caller-clip:1', 0, 500], ['caller-clip:1', 2700, 3000]]) {
+    assert.deepEqual(replayIntervals({ caller, local: [range] }, captions, 'caller:provider'), microphone);
+  }
+});
 
 test('SPF uses the measured start of a requested reply when its captions lead the recording', () => {
   const activity = { rawProvider: [[3300, 3950]], provider: [[3300, 3950]] };
@@ -265,8 +279,18 @@ test('the Operator replay restores its partial audio warning after a failed star
   assert.equal(audio.currentTime, 0.5);
   assert.deepEqual(playback.at(-1), ['first-turn', false, false]);
 
-  element('messages').dispatchEvent(new Event('wheel'));
   const scrubber = element('replay-seek');
+  audio.seeking = true;
+  view.seek(650);
+  view.seek(800);
+  assert.equal(audio.currentTime, 0.5);
+  assert.equal(scrubber.value, 0.8);
+  assert.deepEqual(playback.at(-1), ['next-turn', false, false]);
+  audio.seeking = false;
+  audio.dispatchEvent(new Event('seeked'));
+  assert.equal(audio.currentTime, 0.8);
+
+  element('messages').dispatchEvent(new Event('wheel'));
   scrubber.value = '0.75';
   scrubber.dispatchEvent(new Event('input'));
   assert.equal(audio.currentTime, 0.75);
@@ -313,7 +337,10 @@ test('the Operator replay restores its partial audio warning after a failed star
   assert.equal(status.textContent, 'Some Atlas guidance was not recorded.');
 
   play.dispatchEvent(new Event('click'));
+  audio.seeking = true;
+  view.seek(150);
   view.reset();
+  audio.seeking = false;
   cancelPlay(new DOMException('Recording closed', 'AbortError'));
   await Promise.resolve();
   assert.equal(status.hidden, true);
@@ -322,6 +349,10 @@ test('the Operator replay restores its partial audio warning after a failed star
   view.render({ id: 'next', state: 'review', replay });
   assert.equal(status.hidden, true);
   await Promise.resolve();
+  audio.currentTime = 0;
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  audio.dispatchEvent(new Event('seeked'));
+  assert.equal(audio.currentTime, 0);
   view.reset();
 });
 

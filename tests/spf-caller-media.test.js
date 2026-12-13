@@ -720,3 +720,25 @@ test('a scheduled caller clip mutes ongoing provider speech at launch, before mi
   await clip;
   state.voice.finish();
 });
+
+test('pre-handoff caller clips record actual audio context boundaries for replay', async t => {
+  const state = browser(t, {}, { speechAudio: async () => new ArrayBuffer(0) });
+  const context = new AudioContext();
+  let source;
+  context.createBufferSource = () => source = { connect() {}, disconnect() {}, start() {} };
+  context.decodeAudioData = async () => ({ duration: 5 });
+  t.mock.method(globalThis, 'fetch', async () => new Response('clip'));
+  await state.voice.start({ synthetic: true, audioContext: context });
+  Object.defineProperty(context, 'currentTime', { value: 0.003, writable: true });
+  const clip = state.voice.playScenarioClip('caller');
+  await state.flush();
+  context.currentTime = 0.009;
+  source.onended();
+  await clip;
+  context.currentTime = 0.04;
+  state.voice.hangup();
+  await state.flush();
+  const body = Buffer.from(await state.uploads[0].arrayBuffer());
+  const metadata = JSON.parse(body.toString('utf8', 4, 4 + body.readUInt32LE(0)));
+  assert.deepEqual(metadata.local, [['caller-clip:1', 3, 9]]);
+});

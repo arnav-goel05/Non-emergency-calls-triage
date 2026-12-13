@@ -864,7 +864,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       attempt: token(), request: requestForCall(), posts: Promise.resolve(), postsAbort: new AbortController(),
       abort: new AbortController(), replayAbort: new AbortController(),
       transport: replayTransport?.(), muted: false, synthetic, nativeText: '', seenNativeCaptions: new Set(),
-      scenarioClips: new Map(),
+      scenarioClips: new Map(), scenarioClipNumber: 0,
       lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
     current.tracker = createLivePlaybackTracker(current, playback, scenarioOutput);
@@ -1112,6 +1112,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       if (!id) source.connect(current.context.destination);
     }
     const playing = speaker === 'operator' ? 'scenarioOperatorClip' : 'scenarioClip';
+    const replayId = id ?? `caller-clip:${++current.scenarioClipNumber}`;
     current[playing] = source;
     try {
       await new Promise((resolve, reject) => {
@@ -1125,7 +1126,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           active.removeEventListener('abort', cancel);
           resolve();
         };
-        if (id) current.replay?.startLocal(id);
+        current.replay?.startLocal(replayId);
         source.start();
         // A scheduled caller clip takes the floor immediately. Only real
         // microphone input needs the sustained-speech check for backchannels.
@@ -1133,10 +1134,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           current.barged = cutProvider(current, Math.round(performance.now()));
         }
       });
-      if (id) current.replay?.endLocal(id);
       return Math.round(buffer.duration * 1000);
     } finally {
       source.disconnect();
+      current.replay?.endLocal(replayId);
       current[playing] = undefined;
       if (speaker !== 'operator') {
         current.lastMicSignal = -Infinity;

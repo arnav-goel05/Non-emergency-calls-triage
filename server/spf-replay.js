@@ -143,8 +143,26 @@ function captionReceipt(fragment, marks, data) {
 function callerIntervals(fragments, marks, data) {
   const bursts = speechBursts(data.caller, 280);
   const aligned = [];
+  // A scenario clip has a measured playback window. Delayed captions can
+  // otherwise match a later syllable, skipping the opening on a turn seek.
+  const clips = data.local.filter(([id]) => /^caller-clip:\d+$/.test(id));
+  let index = 0;
   for (const fragment of fragments.sort(captionOrder)) {
-    const match = alignCallerFragment(fragment, captionReceipt(fragment, marks, data), bursts, aligned.at(-1));
+    const receipt = captionReceipt(fragment, marks, data);
+    while (index < clips.length && clips[index][2] <= receipt) index++;
+    const clip = clips[index];
+    if (clip && receipt >= clip[1]) {
+      index++;
+      const [, from, to] = clip;
+      const first = data.caller[firstEndingAfter(data.caller, from, spanEnd)];
+      if (first && first[0] < to && first[0] <= receipt && from > (aligned.at(-1)?.start ?? -1)) {
+        const start = Math.max(first[0], from);
+        const duration = fragment.endMs > fragment.offsetMs ? fragment.endMs - fragment.offsetMs : first[1] - start;
+        aligned.push({ start, end: Math.min(to, start + duration), offset: fragment.offsetMs, eventId: fragment.eventId });
+        continue;
+      }
+    }
+    const match = alignCallerFragment(fragment, receipt, bursts, aligned.at(-1));
     if (match) aligned.push(match);
   }
   return aligned.flatMap(({ start, end, eventId }, index) =>

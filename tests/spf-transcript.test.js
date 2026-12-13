@@ -145,7 +145,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   ] } });
   assert.equal(container.children.length, 1);
   const [cutBubble, cutMeta] = container.children[0].children;
-  assert.equal(cutMeta.children.at(-1), ' · Playback cut short');
+  assert.equal(cutMeta.children.at(-1), ' · Playback cut short · Caption may include unspoken words');
   cutBubble.listeners.get('click')({ target: { closest: () => cutBubble.children[4] } });
   assert.deepEqual(seeks, [2000]);
   cutBubble.listeners.get('click')({ target: { closest: () => cutBubble.children[0] } });
