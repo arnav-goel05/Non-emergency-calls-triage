@@ -25,7 +25,7 @@ export const SPF_SCENARIOS = [
       ],
       [
         "When asked where you got off",
-        "武吉士站。出了站，我才发现背包不见了。"
+        "I got off at Bugis. I only noticed my bag was gone once I left the station."
       ],
       [
         "After the form guidance",
@@ -44,22 +44,22 @@ export const SPF_SCENARIOS = [
       ],
       [
         "When asked whether you sent money",
-        "I… எனக்கு ரொம்ப பயமா இருக்கு."
+        "எனக்கு ரொம்ப பயமா இருக்கு."
       ],
       [
         "After the Tamil clarification",
         "ஆமாம், PayNow மூலமா. ஒரு பத்து நிமிஷம் ஆச்சு."
       ],
       [
-        "After bank guidance",
-        "அந்த WhatsApp உரையாடலும் பணம் அனுப்பின ஸ்கிரீன்ஷாட்டும் இருக்கு. ரெண்டையும் வச்சுக்கணுமா?"
+        "After bank guidance in English",
+        "I have the WhatsApp chat and a screenshot of the transfer. Should I keep both?"
       ],
       [
         "After the evidence advice",
         "Okay. I've got both of them here. I'll call them now. Thank you."
       ]
     ],
-    "checkpoint": "Check that Atlas asks whether money was sent, gives bank guidance and answers what records to keep. Open the supporting excerpts and the official source."
+    "checkpoint": "Check for a Tamil clarification and transition, then the English bank guidance, evidence advice and close. Open the supporting excerpts and the official source."
   },
   {
     "id": "neighbour-turns-urgent",
@@ -71,7 +71,7 @@ export const SPF_SCENARIOS = [
       ],
       [
         "Interrupt the routine question in Malay",
-        "Wait, wait… dia tengah tendang pintu saya sekarang! Dia ugut nak cederakan saya!"
+        "Tunggu, tunggu! Dia tengah tendang pintu saya sekarang! Dia ugut nak cederakan saya!"
       ],
       [
         "When asked for the block",
@@ -79,10 +79,10 @@ export const SPF_SCENARIOS = [
       ],
       [
         "After the operator reads back the address",
-        "Ya, betul. Saya masih di dalam."
+        "Yes, that’s right. I’m still inside."
       ]
     ],
-    "checkpoint": "Check that the handoff starts at the threat and the map narrows from Toa Payoh to Block 183. Open the address excerpt and hear the operator confirm it on the same call."
+    "checkpoint": "Check that the handoff starts at the threat. Hear Atlas acknowledge the block in Malay, then listen for the operator and caller to confirm it in English."
   },
   {
     "id": "silent-call",

@@ -188,22 +188,17 @@ test('a scenario streams the opening before captions and starts the call after t
   state.voice.finish();
 });
 
-test('a mismatched Mandarin referral stalls after both streams settle and only the verified retry plays', async t => {
+for (const [id, text, first, rest] of [
+  ['lost-property:5:sbs-transit:zh', '是滨海市区线。请向新捷运失物招领处报失。',
+    '好的，是滨海市区线。', '您可以联系新捷运的失物招领处。'],
+  ['scam-bank-first', 'Call your bank immediately. Ask them to secure your account.',
+    'Call your bank immediately.', ' Ask them to secure your account.'],
+  ['handoff-emergency-fallback', 'Call nine nine nine or text seven zero nine nine nine.',
+    'Call 999', ' or text 70999.'],
+]) test(`live speech plays before captions arrive for ${id}`, async t => {
   const state = browser(t, { offer: { sdp: 'fixture SDP', liveSpeech: true } });
-  let stopped = 0;
-  let played = 0;
   state.install('MediaRecorder', class {
-    start() {}
-    stop() {
-      stopped++;
-      this.ondataavailable({ data: new Blob(['clip']) });
-      this.onstop();
-    }
-  });
-  state.Context.prototype.destination = {};
-  state.Context.prototype.decodeAudioData = async () => ({});
-  state.Context.prototype.createBufferSource = () => ({
-    connect() {}, disconnect() {}, start() { played++; this.onended(); },
+    constructor() { throw new Error('Live speech should play without a verification recording'); }
   });
   const started = state.voice.start({ synthetic: true });
   await state.flush();
@@ -211,65 +206,29 @@ test('a mismatched Mandarin referral stalls after both streams settle and only t
   state.tick(2400, { provider: 0 });
   assert.equal(await started, true);
   state.heard.length = 0;
-
-  let resume;
-  state.install('setTimeout', (callback, ms) => { if (ms === 40) resume = callback; });
-  async function advance(ms, provider = 0) {
-    state.tick(ms, { provider });
-    resume?.();
-    await state.flush();
-  }
   let sequence = 0;
   function caption(delta) {
     state.peer.channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({
       type: 'session.output_transcript.delta', event_id: String(++sequence), delta,
     }) }));
   }
-  // Captions from the recorded Downtown Line correction and its verified retry.
-  const id = 'lost-property:5:sbs-transit:zh';
-  const text = '是滨海市区线。请向新捷运失物招领处报失，说明物品特征、最后见到的时间和地点。我没联系任何人，也没提交报告。';
-  const retry = text.replaceAll('，', ',');
-  const request = id => state.voice.update({ state: 'active', liveSpeech: true, speech: { id, text } });
-  request(id);
-  await advance(400);
-  caption('好,我' + retry);
-  await advance(2400);
-  assert.equal(stopped, 0); // No voice yet.
-  await advance(40, 0.025);
-  await advance(1880);
-  assert.equal(stopped, 0);
-  caption(' ');
-  await advance(1880);
-  assert.equal(stopped, 0);
-  await advance(40);
-  assert.equal(stopped, 1);
-  assert.equal(played, 0);
-  assert.equal(state.posts.at(-1).reason, 'audio_unavailable');
-  assert.ok(state.heard.every(level => level === 0));
 
-  request(id);
-  await advance(400);
-  request(id + ':retry-1');
-  await advance(400);
-  caption(retry);
-  await advance(40, 0.025);
-  await advance(800);
-  assert.equal(played, 1);
-  assert.deepEqual(state.posts.filter(post => post.id?.startsWith(id)).map(post => [post.id, post.state ?? post.kind]), [
-    [id, 'live-speech'], [id, 'stalled'], [id + ':retry-1', 'live-speech'],
-    [id + ':retry-1', 'started'], [id + ':retry-1', 'completed'],
-  ]);
+  state.voice.update({ state: 'active', liveSpeech: true, speech: { id, text } });
+  state.tick(400, { provider: 0 });
+  await state.flush();
+  assert.ok(state.posts.some(post => post.id === id && post.kind === 'live-speech'));
 
-  // A valid prefix can still finish after a long gap on a retryable first attempt.
-  state.voice.update({ state: 'active', liveSpeech: true, speech: { id: 'lost-form-station:5:zh', text: '您在哪一站下车？' } });
-  await advance(400);
-  caption(' 您在哪,一站');
-  await advance(40, 0.025);
-  await advance(3000);
-  assert.equal(stopped, 2);
-  caption('下车?');
-  await advance(40);
-  assert.equal(played, 2);
+  state.tick(320, { provider: 0.025 });
+  await state.flush();
+  assert.ok(state.heard.some(level => level > 0));
+  assert.equal(state.posts.some(post => post.id === id && post.state === 'completed'), false);
+  caption(first);
+  caption(rest);
+  state.tick(320, { provider: 0.025 });
+  state.tick(2400, { provider: 0 });
+  await state.flush();
+  assert.deepEqual(state.posts.filter(post => post.id === id && post.kind === 'playback').map(post => post.state),
+    ['started', 'completed']);
   state.voice.finish();
 });
 

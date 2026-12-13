@@ -33,7 +33,9 @@ export const mrtScenario = {
     {
       expect: 'Atlas to finish the corrected Downtown Line guidance in Mandarin',
       timeoutMs: 84_000,
-      until: ({ snapshot, output }) => snapshot?.outcome?.route === 'sbs-transit' && finished(output, sbs),
+      until: ({ snapshot, output }) => (
+        snapshot?.outcome?.route === 'sbs-transit' && finished(output, sbs)
+      ) || snapshot?.nextSteps?.some(step => step.playbackStatus === 'unavailable' && sbs.test(step.playbackId)) === true,
       run: speak('form-question'),
     },
     {
@@ -43,15 +45,17 @@ export const mrtScenario = {
       run: speak('bugis'),
     },
     {
-      expect: 'the Bugis map pin and Atlas to finish the form guidance in Mandarin',
+      expect: 'the Bugis map pin and Atlas to finish the form guidance in English',
       timeoutMs: 84_000,
-      until: ({ snapshot, output }) => finished(output, /^lost-form-answer:\d+:zh(?::retry-1)?$/) &&
+      until: ({ snapshot, output }) => finished(output, /^lost-form-answer:\d+(?::retry-1)?$/) &&
         snapshot?.details?.some(detail => detail.rows?.some(row =>
           row.label === 'Alighting station' && row.location?.precision === 'point' && /bugis/i.test(row.location.label))),
+      // Let policy select the closing after the form guidance.
       run: speak('thanks', { captureReply: true }),
     },
     {
       expect: 'Atlas to finish replying in English',
+      timeoutFailure: 'Atlas did not finish an audible English reply.',
       until: ({ output, snapshot, closingCallerCaptionIds }) => finished(output, /^lost-close:\d+$/) ||
         Boolean(closingCallerCaptionIds && snapshot?.transcript?.some(item =>
           item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)) &&

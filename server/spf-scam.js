@@ -571,7 +571,7 @@ function captureReply(ledger, field, value, evidence) {
   }));
 }
 
-export function createScamIntake(ledger, { offerDraft = true } = {}) {
+export function createScamIntake(ledger, { offerDraft = true, separateTamilBankIntro = false } = {}) {
   const playbackState = new Map();
   const questionRetries = new Set();
   let bankStatus = 'not-required';
@@ -661,7 +661,12 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
     const { fields, routingRevision: revision } = ledger.snapshot();
     if (shouldContactBank && bankStatus !== 'completed') {
       if (bankInterruption) return null;
-      return { kind: 'guidance', id: bankSpeechId(), revision, text: tamil ? tamilBankIntro + ' ' + bankText : bankText, evidence: bankEvidence, sources: bankSources, ruleVersion };
+      return {
+        kind: 'guidance', id: bankSpeechId(), revision,
+        text: tamil && !separateTamilBankIntro ? tamilBankIntro + ' ' + bankText : bankText,
+        ...(tamil && separateTamilBankIntro && bankAttempt === 1 && { intro: tamilBankIntro }),
+        evidence: bankEvidence, sources: bankSources, ruleVersion,
+      };
     }
 
     if (draft && readyEvidence) {

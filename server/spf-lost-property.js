@@ -489,6 +489,7 @@ export function projectLostProperty(ledger, decision = evaluateLostProperty(ledg
       ...source, verifiedAt: source.verifiedOn, version: active.version,
     })),
     playbackStatus: playback?.status(currentSpeech?.id ?? active.id) ?? 'pending',
+    playbackId: currentSpeech?.id,
     speechId: currentSpeech && playback.started(currentSpeech.id) ? currentSpeech.id : undefined,
   }] : [];
   return { details, nextSteps };

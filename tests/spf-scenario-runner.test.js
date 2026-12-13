@@ -64,20 +64,19 @@ test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh 
   await output('lost-form-station:1:zh:retry-1');
   assert.equal(names().at(-1), 'bugis.mp3');
   const guidance = mrtScenario.steps.find(step => step.expect.includes('Bugis'));
-  assert.ok(!guidance.until({ snapshot: { outcome }, output: [{ id: 'lost-form-answer:2:zh', state: 'ended' }] }));
-  await output('lost-form-answer:2');
-  assert.equal(names().at(-1), 'bugis.mp3');
+  assert.ok(!guidance.until({ snapshot: { outcome }, output: [{ id: 'lost-form-answer:2', state: 'ended' }] }));
   const mapped = { state: 'active', outcome, details: [{ rows: [{
     label: 'Alighting station', location: { label: 'Bugis MRT', precision: 'point' },
   }] }], transcript: [old] };
   runner.observeSnapshot(mapped);
   await settle();
   assert.equal(names().at(-1), 'bugis.mp3');
-  await output('lost-form-answer:2:zh', 'stalled');
-  await output('lost-form-answer:2:zh:retry-2');
-  await output('lost-form-answer:2:zh:retry-1', 'playing');
+  await output('lost-form-answer:2:zh');
+  await output('lost-form-answer:2', 'stalled');
+  await output('lost-form-answer:2:retry-2');
+  await output('lost-form-answer:2:retry-1', 'playing');
   assert.equal(names().at(-1), 'bugis.mp3');
-  await output('lost-form-answer:2:zh:retry-1');
+  await output('lost-form-answer:2:retry-1');
   assert.equal(names().at(-1), 'thanks.mp3');
   runner.observeSnapshot({ ...mapped, transcript: [old, { ...old, eventId: 'new' }] });
   await settle();
@@ -97,6 +96,36 @@ test('the MRT referral accepts both Mandarin resume formats only once playback e
     assert.equal(step.until({ snapshot, output: [{ id, state: 'playing' }] }), false);
     assert.equal(step.until({ snapshot, output: [{ id, state: 'ended' }] }), true);
   }
+});
+
+test('the MRT rehearsal continues after the final Mandarin referral failure', async t => {
+  const referral = mrtScenario.steps.find(step => step.expect.includes('Downtown Line'));
+  const { runner, clips, statuses } = harness({ steps: [{ ...referral, timeoutMs: 0 }] }, {}, { autoResume: true });
+  t.after(() => runner.cancel());
+  await runner.start();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(statuses.at(-1).status, 'waiting');
+  const id = 'lost-property:4:sbs-transit:zh';
+  runner.observeSnapshot({ nextSteps: [{ playbackId: id + ':retry-1', playbackStatus: 'pending' }] });
+  runner.observeOutput({ id, state: 'stalled' });
+  runner.observeSnapshot({ nextSteps: [{ playbackId: 'lost-property:3:smrt', playbackStatus: 'unavailable' }] });
+  await settle();
+  assert.deepEqual(clips, []);
+  runner.observeSnapshot({ nextSteps: [{ playbackId: id + ':retry-1', playbackStatus: 'unavailable' }] });
+  await settle();
+  assert.equal(clips.filter(clip => clip.endsWith('/form-question.mp3')).length, 1);
+  assert.equal(statuses.at(-1).status, 'completed');
+});
+
+test('the MRT rehearsal closes instead of waiting indefinitely for a missing goodbye', async t => {
+  const closing = mrtScenario.steps.at(-1);
+  const { runner, clips, statuses } = harness({ steps: [{ ...closing, timeoutMs: 0 }] });
+  t.after(() => runner.cancel());
+  await runner.start();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(statuses.at(-1).status, 'failed');
+  assert.equal(statuses.at(-1).checkpoint, 'Atlas did not finish an audible English reply.');
+  assert.deepEqual(clips, ['hangup']);
 });
 
 test('a paused checkpoint retains actual completion and emits a single next line on Play', async t => {

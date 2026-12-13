@@ -1,11 +1,13 @@
+import { englishFarewell } from './spf-live-lines.js';
+
 const clip = (scenario, name) => `/assets/spf-scenarios/${scenario}/${name}.mp3`;
 const caller = (scenario, name, options) => ({ speak }) => speak(clip(scenario, name), options);
 const played = (output, id) => output.some(item => item.id === id && item.state === 'ended');
 const finished = id => ({ output }) => played(output, id);
 const ended = (output, pattern) => output.some(item => pattern.test(item.id) && item.state === 'ended');
 
-const operatorAddress = 'Saya ambil alih sekarang. Blok 183, Toa Payoh Central, betul?';
-const callerAddress = 'Ya, betul. Saya masih di dalam.';
+const operatorAddress = 'I’m taking over now. Block 183, Toa Payoh Central, right?';
+const callerAddress = 'Yes, that’s right. I’m still inside.';
 
 // Replay can associate a short listening cue with audio too. Only a complete
 // farewell can finish the scenario in place of the verified closing prompt.
@@ -16,7 +18,7 @@ export function spokenFarewell(item) {
   // per minute, with a minimum span even for a single word.
   if (!text || !Number.isFinite(item.durationMs) ||
       item.durationMs < Math.max(400, text.split(' ').length * 240)) return false;
-  return /^(?:(?:okay|alright|you're welcome) )?(?:(?:goodbye|bye)(?: take care)?|take care(?: goodbye| bye)?)$/i.test(text);
+  return englishFarewell(text);
 }
 
 function asksForAddress({ id, state, text }) {
@@ -90,8 +92,9 @@ export const scenarioScripts = {
         run: caller('neighbour-turns-urgent', 'address'),
       },
       {
-        expect: 'the exact block on the map',
-        until: ({ snapshot }) => snapshot?.handoff?.status === 'waiting' && hasMappedAddress(snapshot),
+        expect: 'the exact block on the map and Atlas to finish acknowledging the address',
+        until: ({ snapshot }) => snapshot?.handoff?.status === 'waiting' && hasMappedAddress(snapshot) &&
+          ['played', 'unavailable'].includes(snapshot.handoff.addressAcknowledgement),
         run: ({ answer }) => answer(),
       },
       {

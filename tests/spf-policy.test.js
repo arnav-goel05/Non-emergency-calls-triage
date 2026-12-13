@@ -1452,6 +1452,36 @@ function pendingMandarinReferral(correction = '我说错了，是滨海市区线
   return run;
 }
 
+test('a failed Mandarin referral still allows form guidance and a farewell', () => {
+  const run = pendingMandarinReferral();
+  const referral = run.speech.at(-1);
+  run.playback(referral.id, 'stalled', undefined, 'audio_unavailable');
+  const retry = run.speech.at(-1);
+  assert.equal(retry.id, referral.id + ':retry-1');
+  assert.equal(run.state.nextSteps[0].playbackStatus, 'pending');
+  run.playback(retry.id, 'stalled', undefined, 'audio_unavailable');
+  assert.equal(run.state.nextSteps[0].playbackStatus, 'unavailable');
+  assert.equal(run.state.nextSteps[0].playbackId, retry.id);
+  assert.ok(!run.state.outcome);
+
+  run.fragment('那填表的时候要写什么？');
+  run.advance(3100);
+  const station = run.speech.at(-1);
+  assert.match(station.id, /^lost-form-station:\d+:zh$/);
+  run.playback(station.id, 'started');
+  run.playback(station.id, 'completed');
+  run.fragment('武吉士站。出了站，我才发现背包不见了。');
+  run.advance(4200);
+  const form = run.speech.at(-1);
+  assert.match(form.id, /^lost-form-answer:\d+:zh$/);
+  run.playback(form.id, 'started');
+  run.playback(form.id, 'completed');
+  run.fragment("Okay, I'll do that. Thanks for helping me sort out which line it was.");
+  run.advance(5300);
+  assert.match(run.speech.at(-1).id, /^lost-close:/);
+  assert.ok(!run.state.outcome);
+});
+
 function correctedMandarinJourney(correction) {
   const run = pendingMandarinReferral(correction);
   const sbs = run.speech.find(item => item.route === 'sbs-transit');

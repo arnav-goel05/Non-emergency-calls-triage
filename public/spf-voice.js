@@ -1,5 +1,5 @@
 import { createPauseObserver } from './spf-observations.js';
-import { ATLAS_DISCLOSURE, hasMandarinMismatch, matchesLivePrompt, needsVerifiedLiveSpeech, verifiesLiveSpeech } from './spf-live-lines.js';
+import { matchesLivePrompt, usesFixedLiveWording, verifiesLiveSpeech } from './spf-live-lines.js';
 import { createSpfReplayCapture } from './spf-replay-capture.js';
 
 const sampleMs = 40;
@@ -90,7 +90,9 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
       prompt.firstAudible = prompt.lastAudible = current.context.currentTime * 1000;
     }
     if (prompt?.segment === event.id && event.state !== 'started') {
-      const matched = matchesLivePrompt(prompt, current.nativeText, { final: event.state === 'completed' });
+      const matched = event.state === 'completed' && (usesFixedLiveWording(prompt.id)
+        ? verifiesLiveSpeech(prompt.id, prompt.text, current.nativeText)
+        : matchesLivePrompt(prompt, current.nativeText, { final: true }));
       if (event.state !== 'completed' || matched) {
         current.livePrompt = undefined;
         current.speechIds.add(prompt.id);
@@ -142,7 +144,7 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         spontaneous.last = event.event_id;
         if (current.providerMuted || current.providerNeedsDrain) spontaneous.gated = true;
       }
-      if (prompt?.requested && !prompt.captureController && event.delta.trim()) {
+      if (prompt?.requested && event.delta.trim()) {
         prompt.firstCaption ??= event.event_id;
         prompt.lastCaption = event.event_id;
         if (prompt.captionIds.length < 256) prompt.captionIds.push(event.event_id);
@@ -150,7 +152,8 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
       if (id && prompt?.segment === id && prompt.started) {
         scenarioOutput(current, { id: prompt.id, state: 'started' }, current.nativeText);
       }
-      if (id && prompt?.segment === id && !prompt.started && matchesLivePrompt(prompt, current.nativeText)) {
+      if (id && prompt?.segment === id && !prompt.started &&
+          !usesFixedLiveWording(prompt.id) && matchesLivePrompt(prompt, current.nativeText)) {
         prompt.started = true;
         void playback(current, { id: prompt.id, state: 'started', captionIds: prompt.captionIds }, current.nativeText);
       }
@@ -419,7 +422,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         if (result?.outcome !== 'requested') gate.commandFailed = true;
       }, () => { gate.commandFailed = true; });
       const prompt = current.livePrompt;
-      if (prompt?.requested && !prompt.captureController) {
+      if (prompt?.requested) {
         current.livePrompt = undefined;
         current.speechIds.add(prompt.id);
         void playback(current, { id: prompt.id, state: 'interrupted', reason: 'local_interruption' });
@@ -522,11 +525,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       // Brief acknowledgements leave playback alone. Keep transmitting the mic
       // when a sustained caller utterance does deliberately take the floor.
       if (!current.barged && current.speaking && now - current.micStart >= 1150) {
-        const livePrompt = current.livePrompt;
-        if (livePrompt?.captureController && livePrompt.priority !== 'urgent') {
-          current.barged = true;
-          livePrompt.captureController.abort();
-        }
         const local = current.local;
         if (local?.startedAt && local.priority !== 'urgent') {
           current.barged = true;
@@ -543,7 +541,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           (!current.interruption && now - current.lastCallerSpeech < callerFloorMs));
         const callerMightStart = newProviderSegment && micSignal;
         const applicationHasFloor = current.local?.startedAt || current.local?.priority === 'urgent';
-        const verificationOwnsOutput = Boolean(current.livePrompt?.captureController);
         // A known scripted goodbye does not need caption confirmation before
         // Atlas can speak. The caller floor and application audio still take priority.
         const waitingToSpeak = newProviderSegment && !livePrompt?.requested &&
@@ -557,13 +554,13 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         if (now >= drainUntil && outputLevel <= 0.003) {
           current.providerNeedsDrain = false;
         }
-        if (!verificationOwnsOutput && !waitingToSpeak && (callerHasFloor || applicationHasFloor) && (remoteSignal || outputLevel > 0.003) &&
+        if (!waitingToSpeak && (callerHasFloor || applicationHasFloor) && (remoteSignal || outputLevel > 0.003) &&
             !current.remoteStalled && !remoteAudio.paused) {
           cutProvider(current, now, true);
         }
         checkProviderGate(current, remoteSignal, now);
         muteProvider(current, !current.mediaReady || current.remoteStalled || remoteAudio.paused || callerHasFloor || callerMightStart ||
-          Boolean(current.interruption || applicationHasFloor || waitingToSpeak || current.providerNeedsDrain || verificationOwnsOutput));
+          Boolean(current.interruption || applicationHasFloor || waitingToSpeak || current.providerNeedsDrain));
         if (!current.providerMuted && !remoteAudio.paused) {
           const outputSignal = outputLevel > 0.003;
           current.tracker.sample(outputSignal, now);
@@ -587,30 +584,16 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         current.nativeText = '';
         current.providerNeedsDrain = false;
         current.interruption = undefined;
-        const verified = needsVerifiedLiveSpeech(livePrompt.id);
-        if (verified) {
-          livePrompt.captureController = new AbortController();
-          muteProvider(current, true);
-        } else {
-          // Open playout before explicitly asking GPT-Live to start.
-          muteProvider(current, false);
-        }
-        const dispatch = verified
-          ? playVerifiedLiveLine(current, livePrompt, livePrompt.captureController.signal)
-          : queued(current, 'media', { kind: 'live-speech', id: livePrompt.id });
-        void dispatch.catch(() => {
+        muteProvider(current, false);
+        void queued(current, 'media', { kind: 'live-speech', id: livePrompt.id }).catch(() => {
           if (current.livePrompt !== livePrompt) return;
           current.livePrompt = undefined;
           current.speechIds.add(livePrompt.id);
-          const interrupted = livePrompt.captureController?.signal.aborted;
-          void playback(current, { id: livePrompt.id, state: interrupted ? 'interrupted' : 'stalled',
-            reason: interrupted ? 'local_interruption' : 'audio_unavailable' });
-          if (!interrupted) {
-            // Drain the failed response before another capture can begin.
-            current.providerNeedsDrain = true;
-            current.recoveryNotice = true;
-            onError('Atlas could not verify the spoken guidance.');
-          }
+          void playback(current, { id: livePrompt.id, state: 'stalled', reason: 'audio_unavailable' });
+          // Drain a late response before sending the next request.
+          current.providerNeedsDrain = true;
+          current.recoveryNotice = true;
+          onError('Atlas could not start the spoken reply.');
         });
       }
 
@@ -781,13 +764,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     current.disclosed = true;
   }
 
-  async function playVerifiedLiveLine(current, item, abortSignal) {
-    const opening = item.id === 'demo-disclosure';
-    const callSignal = AbortSignal.any([current.abort.signal, ...(abortSignal ? [abortSignal] : [])]);
-    // Leave time for one fresh capture of the short station question.
-    const firstStation = /^lost-form-station:\d+:zh$/.test(item.id);
-    const timeoutMs = opening ? 24_000 : firstStation ? 12_000 : 32_000;
-    const signal = AbortSignal.any([callSignal, AbortSignal.timeout(timeoutMs)]);
+  async function playVerifiedDisclosure(current) {
+    const id = 'demo-disclosure';
+    const callSignal = current.abort.signal;
+    const signal = AbortSignal.any([callSignal, AbortSignal.timeout(24_000)]);
     const pause = () => delay(sampleMs);
     while (!current.providerOutput || remoteAudio.paused) {
       signal.throwIfAborted();
@@ -805,18 +785,14 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     let caption;
     let firstVoiceAt;
     try {
-      await queued(current, 'media', { kind: 'live-speech', id: item.id });
+      await queued(current, 'media', { kind: 'live-speech', id: id });
       let heardAt;
       while (heardAt === undefined || performance.now() - heardAt < 800 ||
-          !verifiesLiveSpeech(item.id, item.text, current.checkedCaption)) {
+          !verifiesLiveSpeech(id, '', current.checkedCaption)) {
         signal.throwIfAborted();
         if (current.providerOutput?.input.measure() > 0.003) {
           heardAt = performance.now();
           firstVoiceAt ??= heardAt;
-        } else if (heardAt !== undefined &&
-            performance.now() - Math.max(heardAt, current.lastProviderCaption ?? -Infinity) >= outputQuietMs &&
-            hasMandarinMismatch(item.id, item.text, current.checkedCaption)) {
-          throw new Error('The spoken guidance did not match the approved line.');
         }
         await pause();
       }
@@ -833,26 +809,25 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     const stop = () => source.stop();
     const complete = new Promise(resolve => { source.onended = resolve; });
     callSignal.addEventListener('abort', stop, { once: true });
-    if (opening) onStatus('Playing the AI disclosure…');
-    current.replay?.startLocal(item.id);
+    onStatus('Playing the AI disclosure…');
+    current.replay?.startLocal(id);
     const started = performance.now();
     clearRecoveryNotice(current);
     source.start(0, Math.max(0, (firstVoiceAt - captureStartedAt - 300) / 1000));
     try {
-      await playback(current, { id: item.id, state: 'started' }, caption);
+      await playback(current, { id, state: 'started' }, caption);
       await complete;
       callSignal.throwIfAborted();
     } finally {
       callSignal.removeEventListener('abort', stop);
       source.disconnect();
-      current.replay?.endLocal(item.id);
+      current.replay?.endLocal(id);
     }
-    current.speechIds.add(item.id);
-    if (!opening) current.livePrompt = undefined;
+    current.speechIds.add(id);
     current.nativeText = '';
-    await playback(current, { id: item.id, state: 'completed',
+    await playback(current, { id, state: 'completed',
       durationMs: Math.round(performance.now() - started), browserTimeMs: Math.round(performance.now()) }, caption);
-    if (opening) current.disclosed = true;
+    current.disclosed = true;
   }
 
   async function start({ synthetic = false, audioContext } = {}) {
@@ -1042,7 +1017,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       if (run !== current) return;
       if (current.liveSpeech) {
         if (synthetic) await streamScenarioDisclosure(current);
-        else await playVerifiedLiveLine(current, { id: 'demo-disclosure', text: ATLAS_DISCLOSURE });
+        else await playVerifiedDisclosure(current);
       }
       if (run !== current) return;
       await queued(current, 'media', { kind: 'media', state: 'connected' });
@@ -1193,10 +1168,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       run.providerSpeechHeld = snapshot.providerSpeechHeld;
       if (snapshot.liveSpeech) {
         if (run.livePrompt && run.livePrompt.id !== speech?.id) {
-          const { requested, captureController } = run.livePrompt;
+          const { requested } = run.livePrompt;
           run.livePrompt = undefined;
-          captureController?.abort();
-          if (requested && !captureController) cutProvider(run, Math.round(performance.now()), true);
+          if (requested) cutProvider(run, Math.round(performance.now()), true);
         }
         if (speech?.id && !run.livePrompt && !run.speechIds.has(speech.id)) run.livePrompt = { ...speech, captionIds: [] };
         return;

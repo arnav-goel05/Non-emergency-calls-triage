@@ -52,7 +52,7 @@ Pick a scenario from the home page or the dashboard’s **Scenarios** menu. The 
 | --- | --- |
 | **Lost item on the MRT** | The caller interrupts SMRT guidance in Mandarin. Atlas switches to Mandarin, refers the caller to SBS Transit and asks where he got off. Bugis appears as an alighting station. |
 | **Recent scam transfer** | Atlas clarifies in Tamil, records the PayNow timing, introduces the verified English bank instructions and answers the records question in Tamil. |
-| **Neighbour complaint turns urgent** | The caller switches to Malay to report danger. Atlas requests a handoff and asks for the block. The simulated operator confirms it in Malay. |
+| **Neighbour complaint turns urgent** | The call opens in English. The caller reports danger and gives the block in Malay. Atlas requests an urgent handoff, asks for the block and acknowledges the address in Malay. The simulated operator and caller confirm the address in English. |
 | **Silent call** | Atlas checks whether the caller is still there, then records the call as unresolved if silence continues. |
 | **Unclear speech** | Atlas asks the caller to repeat and can request ordinary operator assistance if speech remains unclear. |
 

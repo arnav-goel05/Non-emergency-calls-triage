@@ -114,7 +114,9 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
     timer = setTimeout(() => {
       stopClock();
       remaining = undefined;
-      if (!signal.aborted && status === 'playing') setStatus('waiting', step.expect);
+      if (signal.aborted || status !== 'playing') return;
+      if (step.timeoutFailure) finish('failed', step.timeoutFailure);
+      else setStatus('waiting', step.expect);
     }, remaining);
   }
 

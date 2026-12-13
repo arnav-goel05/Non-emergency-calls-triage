@@ -436,7 +436,7 @@ test('a quiet gap after a cue or incomplete question leaves the live step pendin
     ['scam-bank-first:attempt-2', 'I understand how hard it is to call the bank.', 'Call your bank immediately, on their official fraud hotline, and ask them to secure your account and stop any further loss.'],
     ['scam-evidence-answer:2', 'I understand about the messages.', 'Keep the messages and any screenshots. If the transaction is still showing in your banking app, keep that record too, so you have it when you speak to your bank.'],
   ]) {
-    const prompt = { id, requested: true, captionIds: [] };
+    const prompt = { id, text: delivery, requested: true, captionIds: [] };
     const turns = [];
     const states = [];
     const current = { livePrompt: prompt, nativeText: '', context: { currentTime: 0 }, speechIds: new Set(),
@@ -485,17 +485,16 @@ test('fragmented Tamil transfer questions associate measured audio with the comp
   }
 });
 
-test('the entire bank readout and Tamil transition must be verified before playout', async () => {
-  const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
+test('the entire bank readout and Tamil transition must match to count as delivered', async () => {
+  const { usesFixedLiveWording, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
   const id = 'scam-bank-first:attempt-2';
   const line = 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன். Call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.';
-  assert.equal(needsVerifiedLiveSpeech(id), true);
+  assert.equal(usesFixedLiveWording(id), true);
   assert.equal(verifiesLiveSpeech(id, line, line), true);
   assert.equal(verifiesLiveSpeech(id, line, 'ம். ' + line), false);
   for (const heard of [line.split(' Ask')[0], line.replace('ஆங்கிலத்தில்', ''), line.replace('official', ''), line + ' You will get the money back.']) {
     assert.equal(verifiesLiveSpeech(id, line, heard), false);
   }
-  assert.equal(verifiesLiveSpeech('scam-evidence-answer:ta:4', 'ஆமாம், ரெண்டையும் வச்சுக்கோங்க.', 'ஆமாம்.'), false);
 });
 
 test('Tamil clarification requires the transfer question in Tamil', async () => {
@@ -568,48 +567,29 @@ test('a truncated farewell keeps its actual short duration for replay and scenar
   assert.equal(events.at(-1).durationMs, 320);
 });
 
-test('early mismatch detection is limited to retryable Mandarin lines and ignores normalized prefixes', async () => {
-  const { hasMandarinMismatch } = await import('../public/spf-live-lines.js');
-  for (const id of ['lost-property:5:sbs-transit:zh', 'lost-property:5:sbs-transit:resume-1:zh',
-    'lost-form-station:5:zh', 'lost-form-answer:6:zh']) {
-    const expected = '您在武吉士站下车。';
-    for (const prefix of ['', ' ，', ' 您 在,武吉士', '您在武吉士站下车!']) {
-      assert.equal(hasMandarinMismatch(id, expected, prefix), false);
-    }
-    assert.equal(hasMandarinMismatch(id, expected, '您在武吉士站上'), true);
-    assert.equal(hasMandarinMismatch(id, expected, expected + '谢谢'), true);
-    assert.equal(hasMandarinMismatch(id + ':retry-1', expected, '嗯'), false);
-  }
-  for (const id of ['lost-property:5:clarify-theft:zh', 'lost-form-answer:6', 'demo-disclosure']) {
-    assert.equal(hasMandarinMismatch(id, '请问', '谢谢'), false);
-  }
-});
-
-test('verified multilingual speech rejects altered words, prefixes and incomplete passages', async () => {
-  const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
-  for (const [id, expected, changed] of [
-    ['neighbour-safety:ms', 'Adakah sesiapa dalam bahaya sekarang?', 'Baik.'],
-    ['neighbour-timing:ms', 'Bilakah bunyi bising itu berlaku?', 'Bunyi bising itu.'],
-    ['lost-property:2:clarify-theft:fallback:zh', '您有理由怀疑物品被偷了吗？', '谢谢。'],
-    ['lost-property:2:clarify-operator:zh', '您能确认乘坐的是哪条地铁线吗？', '好的。'],
-    ['lost-property:5:sbs-transit:zh', '请联系新捷运。', '请联系SMRT。'],
-    ['lost-property:5:sbs-transit:zh:resume-1', '请联系新捷运。', '请联系SMRT。'],
-    ['lost-property:5:sbs-transit:resume-1:zh', '请联系新捷运。', '请联系SMRT。'],
-    ['lost-form-station:4:zh', '您在哪一站下车？', '您在哪一站上车？'],
-    ['lost-form-station:4:zh:retry-1', '您在哪一站下车？', '您在哪一站上车？'],
-    ['lost-property:5:sbs-transit:zh:retry-1', '请联系新捷运。', '请联系SMRT。'],
-    ['lost-property:5:sbs-transit:resume-1:zh:retry-1', '请联系新捷运。', '请联系SMRT。'],
-    ['lost-form-answer:5:zh:retry-1', '您在武吉士站下车。', '您在武吉士站遗失。'],
-    ['lost-form-answer:5:zh', '您在武吉士站下车。', '您在武吉士站遗失。'],
-    ['neighbour-close:5', 'You’re welcome. Take care.', 'You’re welcome.'],
-    ['lost-close:6', 'You’re welcome. Take care.', 'You’re welcome.'],
+test('ordinary multilingual replies stream and recognize paraphrases', async () => {
+  const { matchesLivePrompt, usesFixedLiveWording } = await import('../public/spf-live-lines.js');
+  for (const [id, reply] of [
+    ['neighbour-safety:ms', 'Semua orang di sana selamat ke?'],
+    ['neighbour-timing:ms', 'Bunyinya mula pukul berapa?'],
+    ['lost-property:2:clarify-theft:fallback:zh', '有没有可能被人偷走了？'],
+    ['lost-property:2:clarify-operator:zh', '想问一下，您搭的是哪条线？'],
+    ['lost-property:5:sbs-transit:resume-1:zh:retry-1', '您可以联系新捷运的失物招领处。'],
+    ['lost-form-station:4:zh:retry-1', '请问您在哪个站下车的？'],
+    ['lost-form-answer:5:zh', '您可以填写遗失的日期和地点。'],
+    ['scam-evidence-answer:ta:4', 'அந்த செய்திகளை சேமித்து வையுங்கள்.'],
+    ['neighbour-close:5', 'Have a good evening.'],
+    ['lost-close:6', 'Thanks for calling. Goodbye.'],
+    ['scam-close:8', 'Take care.'],
   ]) {
-    assert.equal(needsVerifiedLiveSpeech(id), true);
-    assert.equal(verifiesLiveSpeech(id, expected, expected), true);
-    for (const heard of [changed, '嗯。' + expected, expected.slice(0, -3)]) {
-      assert.equal(verifiesLiveSpeech(id, expected, heard), false);
-    }
+    assert.equal(usesFixedLiveWording(id), false, id);
+    assert.equal(matchesLivePrompt({ id }, reply, { final: true }), true, id);
   }
+  for (const id of ['scam-bank-first', 'handoff-emergency-fallback', 'scam-report-review-1']) {
+    assert.equal(usesFixedLiveWording(id), true, id);
+  }
+  assert.equal(matchesLivePrompt({ id: 'lost-close:6' }, 'Okay.', { final: true }), false);
+  assert.equal(matchesLivePrompt({ id: 'lost-form-station:4:zh' }, '您在哪一站上车？', { final: true }), false);
 });
 
 test('a matched interrupted question records only its audible prefix without confirming delivery', () => {

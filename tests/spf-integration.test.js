@@ -2771,6 +2771,46 @@ test('review regression: City Hall MRT maps from the curated station data withou
   assert.ok(Math.abs(boarding.location.longitude - 103.852441) < 0.000001);
 });
 
+test('the MRT provider streams two Mandarin replies, then English form guidance and the farewell', async t => {
+  const call = await scenario(t, { liveSpeech: true, scenarioId: 'mrt-lost-item' });
+  const requestSpeech = id => call.caller('/media', { attempt: call.attempt, kind: 'live-speech', id });
+  call.say('I left my bag on the MRT North-South Line. I don’t think it was stolen.');
+  const smrt = await call.speech();
+  await call.playback(smrt.id, 'started');
+  call.say('等一下，我记错了，是滨海市区线，不是南北线。');
+  const sbs = await call.speech();
+  assert.match(sbs?.id, /:sbs-transit:zh$/);
+  assert.equal((await requestSpeech(sbs.id)).status, 200);
+  assert.equal(call.commands.at(-1).type, 'session.commentary.append');
+  assert.match(call.commands.at(-1).content, /Speak now in Mandarin/);
+  const partial = call.fragment('您可以联系新捷运', 'output');
+  assert.ok((await call.state()).transcript.some(item => item.eventId === partial.event_id));
+  await call.play(sbs.id);
+  assert.equal((await call.state()).outcome.route, 'sbs-transit');
+  call.say('那填表的时候要写什么？');
+  const station = await call.speech();
+  assert.match(station?.id, /^lost-form-station:\d+:zh$/);
+  assert.equal((await requestSpeech(station.id)).status, 200);
+  assert.match(call.commands.at(-1).content, /Speak now in Mandarin/);
+  await call.play(station.id);
+  call.say('I got off at Bugis. I only noticed my bag was gone once I left the station.');
+  const form = await call.speech();
+  assert.match(form?.id, /^lost-form-answer:\d+$/);
+  assert.equal((await requestSpeech(form.id)).status, 200);
+  assert.doesNotMatch(call.commands.at(-1).content, /Speak now in Mandarin/);
+  assert.match(call.commands.at(-1).content, /date.*time.*description.*Bugis/i);
+  await call.play(form.id);
+  const journey = (await call.state()).details.find(row => row.displayLabel === 'Journey');
+  const alighting = journey.rows.find(row => row.label === 'Alighting station');
+  assert.equal(alighting?.location?.label, 'Bugis MRT');
+  call.say('Okay, I’ll do that. Thank you for helping me.');
+  const close = await call.speech();
+  assert.match(close?.id, /^lost-close:/);
+  assert.equal((await requestSpeech(close.id)).status, 200);
+  assert.equal(call.commands.at(-1).type, 'session.commentary.append');
+  assert.match(call.commands.at(-1).content, /natural English goodbye/);
+});
+
 test('the MRT replay maps Bugis as the alighting station using local rail data', async t => {
   const call = await scenario(t, {
     scenarioId: 'mrt-lost-item',
@@ -3372,7 +3412,12 @@ test('SPF asks one brief clarification for intelligible ambiguity and gives GPT-
 });
 
 test('the scam replay confirms the transfer, delivers bank guidance and never offers a draft', async t => {
-  const call = await scenario(t, { scenarioId: 'recent-scam-transfer' });
+  const call = await scenario(t, { scenarioId: 'recent-scam-transfer', liveSpeech: true });
+  const requestSpeech = async id => {
+    const response = await call.caller('/media', { attempt: call.attempt, kind: 'live-speech', id });
+    assert.equal(response.status, 200);
+    return call.commands.at(-1).content;
+  };
   const [, fear, transfer, bank] = scenarioScripts['recent-scam-transfer'].steps;
   const { cues } = SPF_SCENARIOS.find(({ id }) => id === 'recent-scam-transfer');
   call.say(cues[0][1]);
@@ -3384,18 +3429,30 @@ test('the scam replay confirms the transfer, delivers bank guidance and never of
   call.say(cues[1][1]);
   const clarification = await call.speech();
   assert.equal(clarification.id, 'scam-check-transfer:clarify');
+  assert.match(await requestSpeech(clarification.id), /Speak now in Tamil/);
   assert.equal((await call.state()).nextSteps.length, 0);
   await call.play(clarification.id);
   assert.equal(transfer.until({ output: [{ id: clarification.id, state: 'ended' }] }), true);
   call.say(cues[2][1]);
+  const transition = await call.speech();
+  assert.equal(transition.id, 'scam-bank-language-transition');
+  assert.equal(transition.text, 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன்.');
+  assert.equal((await call.state()).nextSteps[0].playbackStatus, 'pending');
+  assert.ok((await requestSpeech(transition.id)).includes('<say>' + transition.text + '</say>'));
+  await call.play(transition.id);
   const guidance = await call.speech();
   assert.match(guidance.id, /^scam-bank-first/);
+  assert.equal(guidance.text, 'Call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.');
+  assert.ok((await requestSpeech(guidance.id)).includes('<say>' + guidance.text + '</say>'));
   await call.play(guidance.id);
   const snapshot = await call.state();
   assert.equal(bank.until({ snapshot, output: [{ id: guidance.id, state: 'ended' }] }), true);
   assert.equal(snapshot.outcome.status, 'guidance-given');
   assert.equal(await call.speech(), undefined);
   call.say(cues[3][1]);
+  const evidence = await call.speech();
+  assert.match(evidence.id, /^scam-evidence-answer:\d+$/);
+  assert.match(await requestSpeech(evidence.id), /Speak now in English/);
   const next = await call.state();
   assert.equal(next.nextSteps.length, 1);
   assert.equal(next.outcome.status, 'guidance-given');
@@ -3450,25 +3507,23 @@ for (const interrupted of [false, true]) {
     assert.deepEqual(turns.map(turn => turn.slice(0, 2)), [[heard, heard]]);
     call.say('Yes, I sent it by PayNow about ten minutes ago.');
     const bank = await requestSpeech(/^scam-bank-first$/);
-    // Verified lines are buffered locally and played as one application turn.
-    call.fragment('I understand how hard it is to call the bank.', 'output');
+    await hear('I understand how hard it is to call the bank.');
     assert.equal((await call.state()).nextSteps[0].playbackStatus, 'pending');
     const line = (await call.speech()).text;
-    await call.playback(bank, 'started');
-    assert.equal((await call.state()).nextSteps[0].playbackStatus, 'playing');
-    await call.playback(bank, 'completed');
+    const bankCaption = await hear(line);
     const snapshot = await call.state();
     assert.equal(snapshot.nextSteps[0].playbackStatus, 'played');
-    assert.equal(snapshot.transcript.find(item => item.eventId === bank).text, line);
+    assert.equal(snapshot.nextSteps[0].speechId, bank);
+    assert.equal(snapshot.transcript.find(item => item.eventId === bankCaption).text, line);
     assert.equal(snapshot.outcome.status, 'guidance-given');
     call.say('Should I keep the WhatsApp chat and the transfer screenshot?');
     const evidence = await requestSpeech(/^scam-evidence-answer:/);
     await hear('I hear you want to keep the chat.');
     assert.equal((await call.speech()).id, evidence);
-    assert.equal(turns.length, 1);
+    assert.equal(turns.length, 2);
     await hear('Keep the chat and your transfer screenshot.');
     assert.equal(await call.speech(), undefined);
-    assert.equal(turns.length, 2);
+    assert.equal(turns.length, 3);
   });
 }
 
@@ -3629,14 +3684,14 @@ test('interrupted live SMRT captions stay marked after the operator changes', as
 });
 
 test('silent live call requests one verified English check and waits for audible completion before closing', async t => {
-  const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
+  const { usesFixedLiveWording, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
   const call = await scenario(t, { liveSpeech: true, scenarioId: 'silent-call' });
   call.clock.tick(7999);
   assert.equal(await call.speech(), undefined);
   call.clock.tick(1);
   const { id, text } = await call.speech();
   assert.equal(id, 'recovery-silence-check');
-  assert.equal(needsVerifiedLiveSpeech(id), true);
+  assert.equal(usesFixedLiveWording(id), true);
   const request = { attempt: call.attempt, kind: 'live-speech', id };
   for (let i = 0; i < 2; i++) assert.equal((await call.caller('/media', request)).status, 200);
   assert.equal(call.commands.length, 1);
@@ -3647,7 +3702,7 @@ test('silent live call requests one verified English check and waits for audible
   assert.equal(verifiesLiveSpeech(id, text, 'Mm-hmm. ' + text), false);
   assert.equal(verifiesLiveSpeech(id, text, 'Are you still there?'), false);
   assert.equal(verifiesLiveSpeech(id, text, text), true);
-  call.fragment(text, 'output');
+  const checkCaption = call.fragment(text, 'output');
   call.clock.tick(10001);
   assert.equal((await call.state()).conversationStatus, 'checking-presence');
   await call.play(id);
@@ -3657,7 +3712,7 @@ test('silent live call requests one verified English check and waits for audible
   const review = await call.state();
   assert.equal(review.reason, 'no_response');
   assert.equal(review.outcome.status, 'unresolved');
-  assert.deepEqual(review.transcript.map(fragment => fragment.eventId), ['demo-disclosure', id]);
+  assert.deepEqual(review.transcript.map(fragment => fragment.eventId), ['demo-disclosure', checkCaption.event_id]);
 });
 
 test('unclear speech defaults to one English repeat unless the caller established another language', async t => {

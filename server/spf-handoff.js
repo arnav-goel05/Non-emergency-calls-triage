@@ -305,6 +305,7 @@ export function createSpfHandoff(call, {
   const answerDeadline = createSpfDeadline({ setTimeout: setTimer, clearTimeout: clearTimer, now });
   let transfer;
   let timer;
+  let addressAckTimer;
   let pendingSafety;
   let safetyAsked = false;
   let lastFragment;
@@ -315,6 +316,7 @@ export function createSpfHandoff(call, {
   let takeoverStarted = false;
   let terminating = false;
   const noticeId = 'handoff-notice';
+  const addressAckId = 'handoff-demo-address-ack:ms';
   const safetyId = 'handoff-safety-question';
   const fallbackId = 'handoff-emergency-fallback';
   const readyRoles = new Set();
@@ -326,6 +328,8 @@ export function createSpfHandoff(call, {
     answerDeadline.cancel();
     if (timer !== undefined) clearTimer(timer);
     timer = undefined;
+    if (addressAckTimer !== undefined) clearTimer(addressAckTimer);
+    addressAckTimer = undefined;
   }
 
   function schedule(ms, callback) {
@@ -503,6 +507,28 @@ export function createSpfHandoff(call, {
     call.update({ handoff: { ...transfer } });
   }
 
+  function finishAddressAcknowledgement(status) {
+    if (transfer?.addressAcknowledgement !== 'pending') return;
+    if (addressAckTimer !== undefined) clearTimer(addressAckTimer);
+    addressAckTimer = undefined;
+    transfer = { ...transfer, addressAcknowledgement: status };
+    call.update({ handoff: { ...transfer } });
+  }
+
+  function acknowledgeDemoAddress() {
+    if (call.snapshot().scenario?.id !== 'neighbour-turns-urgent' || transfer?.priority !== 'urgent' ||
+        transfer.status !== 'waiting' || transfer.noticePlayback !== 'played' || transfer.addressAcknowledgement) return;
+    transfer = { ...transfer, addressAcknowledgement: 'pending' };
+    call.update({ handoff: { ...transfer } });
+    addressAckTimer = setTimer(() => {
+      call.cancelSpeech('address_acknowledgement_timeout', addressAckId);
+      finishAddressAcknowledgement('unavailable');
+    }, 6000);
+    addressAckTimer?.unref?.();
+    if (call.speak({ id: addressAckId, text: 'Baik, saya dah catat alamatnya.', language: 'ms',
+      priority: 'urgent', deferDuringCallerTurn: true }) === false) finishAddressAcknowledgement('unavailable');
+  }
+
   function safetyReplyIsFresh(fragment) {
     if (!pendingSafety.completed) return false;
     const { browserTimeMs, offsetMs, priorIds } = pendingSafety.completed;
@@ -629,6 +655,8 @@ export function createSpfHandoff(call, {
           noticeFinished = true;
           queueMicrotask(maybeStartTakeover);
         }
+      } else if (event.id === addressAckId && status && status !== 'playing') {
+        finishAddressAcknowledgement(status);
       } else if (event.id === safetyId && pendingSafety && status && event.state !== 'started') {
         if (event.state === 'completed') pendingSafety.completed = {
           ...event, priorIds: new Set((call.snapshot().transcript ?? []).map(fragment => fragment.eventId)),
@@ -659,6 +687,10 @@ export function createSpfHandoff(call, {
       }
       publish('connecting', 'operator_answered', {}, simulated ? { simulated } : {});
       schedule(connectionMs, () => fail('failed', 'audio_connection_timeout'));
+      if (transfer.addressAcknowledgement === 'pending') {
+        call.cancelSpeech('operator_answered', addressAckId);
+        finishAddressAcknowledgement('unavailable');
+      }
       return { ok: true };
     }
 
@@ -725,6 +757,7 @@ export function createSpfHandoff(call, {
     onRequest,
     setPlaybackPaused: answerDeadline.setPaused,
     request,
+    acknowledgeDemoAddress,
     findImmediateDangerClause: text => findImmediateDangerClause(text, unfinishedAttribution(lastFragment)),
     requestImmediateDanger(evidence) {
       return request({

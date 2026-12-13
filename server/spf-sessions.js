@@ -2,7 +2,7 @@ import { transcriptGroups } from '../public/spf-turns.js';
 import { createOperatorTranslations } from './spf-translations.js';
 import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { ATLAS_DISCLOSURE, needsVerifiedLiveSpeech } from '../public/spf-live-lines.js';
+import { ATLAS_DISCLOSURE, usesFixedLiveWording } from '../public/spf-live-lines.js';
 import { SPF_SCENARIOS } from '../public/spf-scenarios.js';
 
 const makeToken = (bytes) => randomBytes(bytes).toString('hex');
@@ -347,8 +347,12 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (waiting && speechHeld(item)) return;
       // Browser playback serializes normal guidance behind audible native audio.
       // Bound that wait separately from the deadline for starting or playing guidance.
+      const minimumPlaybackWindow = !liveSpeech ? 18_000
+        : item.id === 'scam-bank-language-transition' ? 8_000
+        : usesFixedLiveWording(item.id) ? 48_000
+        : /:(?:zh|ms|ta)(?::|$)/.test(item.id) ? 32_000 : 18_000;
       const timeout = waiting && segment && item.priority !== 'urgent' && !item.preemptProvider
-        ? providerDrainTimeoutMs : Math.max(liveSpeech && needsVerifiedLiveSpeech(item.id) ? 48_000 : 18_000, item.text.length * 105);
+        ? providerDrainTimeoutMs : Math.max(minimumPlaybackWindow, item.text.length * 105);
       speechTimer = setTimeout(() => {
         if (activeSpeech === item) settleSpeech('stalled', 'playback_timeout');
       }, timeout);
@@ -628,7 +632,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           if (speaker === 'assistant' && liveCommand?.streamedDisclosure && !disclosureDone) {
             liveCommand.disclosureText = (liveCommand.disclosureText + event.delta).slice(0, 3000);
           }
-          if (liveSpeech && (!disclosureDone || speaker === 'assistant' && liveCommand?.exact && liveCommand.id === activeSpeech?.id)) return;
+          if (liveSpeech && !disclosureDone) return;
           const end = ms(event.end_ms);
           const start = ms(event.start_ms);
           if (speaker === 'caller' && end !== undefined) latestCallerEndMs = Math.max(end, latestCallerEndMs);
@@ -811,10 +815,15 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         fail(409, 'This speech request is no longer active.');
       }
       if (liveCommand?.id === id) return { ok: true };
-      const exact = needsVerifiedLiveSpeech(id);
+      const exact = usesFixedLiveWording(id);
       const type = exact ? 'session.instructions.append' : 'session.commentary.append';
       const text = disclosure ? ATLAS_DISCLOSURE : item.text;
-      const ordinaryQuestion = text.endsWith('?') && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
+      const question = /[?？]$/.test(text);
+      const ordinaryQuestion = question && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
+      const language = /:zh(?::|$)/.test(id) ? 'Mandarin' :
+        /:ms(?::|$)/.test(id) ? 'Malay' :
+        item?.language === 'ta' || /:ta(?::|$)/.test(id) ? 'Tamil' :
+        item?.language === 'en' ? 'English' : 'the caller’s current language';
       const content = id === 'recovery-silence-check'
         ? 'Ask once in English only. Read exactly without a preface or extra words, then listen: <say>' + text + '</say>'
         : id === 'recovery-repeat-request'
@@ -823,16 +832,18 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         ? 'Read each word exactly, including any amounts and currency. Start with the first word of the passage without any cue, acknowledgement or introduction. Stop after the last word: <say>' + text + '</say>'
         : id === 'handoff-notice' && item.language === 'ms'
         ? 'Switch immediately to Malay only. Start with “Saya”. No thanks, acknowledgement, English preface or extra words. Say only this, then listen: <say>' + text + '</say>'
-        : 'Speak now in the caller’s current language using only this approved information. ' +
+        : /^(?:lost|neighbour|scam)-close:\d+$/.test(id)
+        ? 'Reply now with a brief, natural English goodbye. Do not ask a question or add guidance.'
+        : 'Speak now in ' + language + ' using only this approved information. ' +
           (ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ') + text +
-          (id === 'handoff-notice' && text.endsWith('?') ? ' Announce the handoff, ask this location question, then listen.' : text.endsWith('?') ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
+          (id === 'handoff-notice' && question ? ' Announce the handoff, ask this location question, then listen.' : question ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
       const eventId = 'speak_' + makeToken(8);
       if (!live?.send({ type, event_id: eventId, delegation_id: null, content })) {
         fail(502, 'Atlas could not request live speech.');
       }
       heldProviderCaptions.length = 0;
       liveCommand = {
-        id, eventId, exact, firstSequence: fragmentCount,
+        id, eventId, firstSequence: fragmentCount,
         ...(disclosure && scenario && { streamedDisclosure: true, disclosureText: '' }),
       };
       diagnostic('voice.live_speech_requested', { id, clientEventId: eventId });
@@ -947,7 +958,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (status !== 'started' && segment === id) setProviderSegment(null);
       }
       const cause = browserReasons.has(body.reason) ? body.reason : undefined;
-      if (!remote && liveCommand?.id === id && !liveCommand.exact && Array.isArray(body.captionIds) &&
+      if (!remote && liveCommand?.id === id && Array.isArray(body.captionIds) &&
           (status === 'started' || previous === 'started')) {
         const ids = [...new Set(body.captionIds.slice(0, 256).filter(providerId))];
         if (ids.length) spokenCaptions.set(id, { ids, firstSequence: liveCommand.firstSequence });
@@ -975,7 +986,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         const text = disclosure
           ? ATLAS_DISCLOSURE
           : activeSpeech?.text;
-        if (text && (!liveSpeech || needsVerifiedLiveSpeech(id))) {
+        if (text && (!liveSpeech || disclosure)) {
           if (!disclosure && !replayClosed && body.unrecorded === true) unrecordedApplicationIds.add(id);
           appendFragment({
             eventId: id, speaker: 'assistant', text, offsetMs: offset(), streamId: 'assistant:application',

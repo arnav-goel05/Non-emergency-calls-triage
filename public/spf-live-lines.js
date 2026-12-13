@@ -19,9 +19,8 @@ export function substantiveLiveSpeech(text) {
   return withoutListeningCue(text).split(/\s+/).filter(Boolean).length >= 4;
 }
 
-const exactIntake = /^(?:neighbour-(?:safety|timing):ms(?::fallback)?(?::resume-\d+)?|lost-property:\d+:clarify-(?:theft|operator)(?::fallback)?(?::resume-\d+)?:zh|lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)(?::retry-1)?|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh(?::retry-1)?|(?:lost|neighbour)-close:\d+)$/;
-export function needsVerifiedLiveSpeech(id) {
-  return exactIntake.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
+export function usesFixedLiveWording(id) {
+  return /^scam-bank-first(?:$|:)/.test(id) || id === 'scam-bank-language-transition' ||
     id === 'demo-disclosure' || id === 'recovery-silence-check' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
 }
 
@@ -29,16 +28,9 @@ function exactWords(text) {
   return text.normalize('NFC').toLowerCase().replace(/[\p{P}\s]/gu, '');
 }
 
-// Only these first attempts can receive an unheard retry from the server.
-// Caption deltas append, so even a long pause cannot disqualify a prefix.
-export function hasMandarinMismatch(id, expected, heard) {
-  return /^(?:lost-property:\d+:sbs-transit(?::resume-\d+)?|lost-form-(?:station|answer):\d+):zh$/.test(id) &&
-    !exactWords(expected).startsWith(exactWords(heard));
-}
-
 export function verifiesLiveSpeech(id, expected, heard) {
   if (id === 'demo-disclosure') return verifiedDisclosure(heard);
-  if (id === 'recovery-silence-check' || exactIntake.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
+  if (id === 'recovery-silence-check' || id === 'scam-bank-language-transition' || /^scam-bank-first(?:$|:)/.test(id)) {
     return Boolean(exactWords(expected)) && exactWords(heard) === exactWords(expected);
   }
   const caption = heard.replace(/[’‘]/g, "'");
@@ -173,7 +165,28 @@ const promptChecks = [
   [/^neighbour-intake/, /\b(?:happening|going on|happened|now)\b/i],
 ];
 
+const localizedPromptChecks = [
+  [/^lost-property:\d+:clarify-theft.*:zh(?:[:]|$)/, /被偷|偷(?:走|了|拿)|盗窃|盜竊/],
+  [/^lost-property:\d+:clarify-operator.*:zh(?:[:]|$)/, /(?:哪|什么|甚麼).{0,12}(?:线|線|运营商|營運商)/],
+  [/^lost-property:\d+:sbs-transit.*:zh(?:[:]|$)/, /新捷运|新捷運|\bs\s*b\s*s\s+transit\b/i],
+  [/^lost-form-station:\d+:zh(?:[:]|$)/, /(?:哪里|哪裡|哪儿|哪兒|哪.{0,6}站).{0,10}(?:下[车車]|出站)|(?:下[车車]|出站).{0,10}(?:哪里|哪裡|哪儿|哪兒|哪.{0,6}站)/],
+  [/^lost-form-answer:\d+:zh(?:[:]|$)/, /(?:填|写|寫|提供|注明|註明|描述).{0,25}(?:日期|时间|時間|地点|地點|路线|路線|特征|特徵|武吉士)/],
+  [/^neighbour-safety:ms(?:[:]|$)/, /\b(?:bahaya|selamat|keselamatan)\b/i],
+  [/^neighbour-timing:ms(?:[:]|$)/, /\b(?:bila(?:kah)?|pukul berapa|jam berapa|waktu)\b/i],
+  [/^scam-evidence-answer:ta:/, /வச்சு|வைத்திரு|வைத்துக்கொள்|சேமி|பாதுகா/u],
+];
+
+export function englishFarewell(text) {
+  const words = text.trim().replace(/[’‘]/g, "'").replace(/[,.!\s]+/g, ' ').trim();
+  return /^(?:(?:okay|alright|you're welcome|you are welcome|thanks for calling|thank you for calling) )?(?:(?:goodbye|bye)(?: take care| bye)?|take care(?: goodbye| bye)?|have a (?:good|great|nice) (?:day|evening|night)|(?:i )?hope you (?:find|get) (?:your (?:bag|backpack|item)|it)(?: back)?(?: soon)?)$/i.test(words);
+}
+
 export function matchesLivePrompt({ id }, text, { final = false } = {}) {
+  if (/^(?:lost|neighbour|scam)-close:\d+$/.test(id)) {
+    return final && (englishFarewell(text) || /^you(?:['’]re| are) welcome[.!]?$/i.test(text.trim()));
+  }
+  const localized = localizedPromptChecks.find(([pattern]) => pattern.test(id));
+  if (localized?.[1].test(text)) return true;
   if (id === 'scam-check-transfer:clarify') return hasDelivery(text, tamilTransferQuestion);
   const route = id.split(':')[0].replace(/^(scam-report-(?:ready|correction))-\d+$/, '$1');
   if (Object.hasOwn(scamQuestions, route) || Object.hasOwn(scamAdvice, route)) {
@@ -182,6 +195,12 @@ export function matchesLivePrompt({ id }, text, { final = false } = {}) {
   // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
   if (route === 'recovery-repeat-request') return hasRepeatRequest(text, final);
+  if (id === 'handoff-demo-address-ack:ms') {
+    return hasDelivery(text, (clause, complete) => complete && (
+      /\bsaya (?:(?:dah|sudah|telah) )?(?:catat|mencatat|terima|menerima|rekod|merekodkan)\b.*\b(?:alamat(?:nya)?|blok)\b/i.test(clause) ||
+      /\b(?:alamat(?:nya)?|blok)\b.*\b(?:dah|sudah|telah) (?:dicatat|diterima|direkodkan|saya (?:catat|terima|rekod))\b/i.test(clause)
+    ), final);
+  }
   if (route === 'caller-answer') {
     return hasDelivery(text, clause => callerAnswers.some(pattern => pattern.test(clause)));
   }

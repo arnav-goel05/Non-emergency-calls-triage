@@ -8,7 +8,7 @@ import {
 } from './spf-lost-property.js';
 import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
-import { createSpfLocationProjection } from './spf-triage-location.js';
+import { createSpfLocationProjection, normalizeSpokenAddress } from './spf-triage-location.js';
 import { createSpfUrgentIntake } from './spf-urgent-intake.js';
 import { asksForVoiceGuidance, mentionsScamRecords, voiceGuidanceForQuestion } from './spf-voice-guidance.js';
 import { createScamIntake, isScamIntake } from './spf-scam.js';
@@ -103,9 +103,10 @@ export function createSpfPolicy(call, {
 } = {}) {
   const ledger = createEvidenceLedger();
   const locations = createSpfLocationProjection({ resolve: resolveLocation, onChange: () => project() });
+  const neighbourDemo = call.snapshot().scenario?.id === 'neighbour-turns-urgent';
   const handoff = createSpfHandoff(call, {
     now: clock.now,
-    ...(call.snapshot().scenario?.id === 'neighbour-turns-urgent' && { urgentNoAnswerMs: 22_000 }),
+    ...(neighbourDemo && { urgentNoAnswerMs: 22_000 }),
     ...handoffSettings,
     urgentIntent: safetyIntent,
     urgentNotice: ({ malay }) => {
@@ -124,7 +125,8 @@ export function createSpfPolicy(call, {
   const recovery = createSpfRecovery({ call, handoff, clock, ...recoverySettings });
   const lostPlayback = createLostPropertyPlayback(ledger, (event, { guidanceId, revision, reason }) =>
     call.diagnostic(`policy.${event}`, { id: guidanceId, revision, reason }));
-  const scam = createScamIntake(ledger, { offerDraft: call.snapshot().scenario?.id !== 'recent-scam-transfer' });
+  const scamDemo = call.snapshot().scenario?.id === 'recent-scam-transfer';
+  const scam = createScamIntake(ledger, { offerDraft: !scamDemo, separateTamilBankIntro: scamDemo });
   const pending = new Map();
   const delegates = new Map();
   const lastQuestions = new Set();
@@ -152,6 +154,7 @@ export function createSpfPolicy(call, {
   let neighbourRetry = false;
   let nativeReplyUtterance;
   let pendingForm;
+  let completedFormUtterance;
   let referralUtterance;
   let mandarin = false;
   let mentionedRecords = false;
@@ -194,7 +197,10 @@ export function createSpfPolicy(call, {
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
-    call.speak({ ...next, text: localized || next.text, deferDuringCallerTurn: true });
+    // Queue both utterances so the bank guidance follows even if the demo transition stalls.
+    if (next.intro) call.speak({ id: 'scam-bank-language-transition', text: next.intro, deferDuringCallerTurn: true });
+    const language = scamDemo && next.id === 'scam-check-transfer:clarify' ? 'ta' : undefined;
+    call.speak({ ...next, text: localized || next.text, ...(language && { language }), deferDuringCallerTurn: true });
   }
 
   function project() {
@@ -386,6 +392,13 @@ export function createSpfPolicy(call, {
     if (urgent || handoff.ownsConversation() && (neighbour || domain === 'neighbour')) {
       urgentIntake.capture(current, { urgent, safetyPending: !urgent && handoff.hasUrgency(), ...safety });
       projectNeighbour();
+      if (neighbourDemo && urgent) {
+        const address = ledger.get('incidentLocation');
+        if (address?.status === 'confirmed' &&
+            /^(?:block|blk)\s+183\s+toa payoh central\b/i.test(normalizeSpokenAddress(address.value))) {
+          handoff.acknowledgeDemoAddress();
+        }
+      }
     }
     if (handoff.ownsConversation()) {
       recovery.stopSilence('handoff');
@@ -483,7 +496,9 @@ export function createSpfPolicy(call, {
       }
       // A native reply may already have finished while caller captions were pending.
       const canClose = !currentSpeech && nativeReplyUtterance !== utterance;
-      if (domain === 'lost' && canClose && lostPlayback.getOutcome() && !mandarin &&
+      const finishedLostGuidance = domain === 'lost' && (lostPlayback.getOutcome() ||
+        completedFormUtterance === utterance - 1 && next?.route === 'sbs-transit');
+      if (finishedLostGuidance && canClose && !mandarin &&
           /\b(?:thanks for|thank you for|(?:thank you|thanks)[, ]+goodbye|i(?:'| wi)ll do that)\b/i.test(text) && !text.includes('?')) {
         call.speak({ id: 'lost-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
@@ -504,7 +519,8 @@ export function createSpfPolicy(call, {
       const reply = answer?.text ??
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
       const id = domain === 'scam' && answer ? (answer.tamil ? 'scam-evidence-answer:ta:' : 'scam-evidence-answer:') : 'caller-answer:';
-      call.speak({ id: id + utterance, text: reply, deferDuringCallerTurn: true });
+      const language = scamDemo && domain === 'scam' && answer && !answer.tamil ? 'en' : undefined;
+      call.speak({ id: id + utterance, text: reply, ...(language && { language }), deferDuringCallerTurn: true });
     }
   }
 
@@ -584,8 +600,12 @@ export function createSpfPolicy(call, {
       } else {
         const form = pendingForm;
         pendingForm = undefined;
-        if (event.state === 'completed' && form.started && form.question) {
-          lastCompletedQuestion = completedQuestion({ ...form.question, id: event.id, route: 'form-station' }, event);
+        if (event.state === 'completed' && form.started) {
+          if (form.question) {
+            lastCompletedQuestion = completedQuestion({ ...form.question, id: event.id, route: 'form-station' }, event);
+          } else {
+            completedFormUtterance = form.utterance;
+          }
         } else if (canRetryMandarin(event, form.started, form.utterance)) {
           speakForm({ ...form.command, id: event.id + ':retry-1' }, form.question);
         }

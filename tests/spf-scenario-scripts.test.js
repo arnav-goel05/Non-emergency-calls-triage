@@ -82,8 +82,14 @@ test('neighbour interrupts the live intake, asks for the block while waiting, an
     assert.equal(accepted(address, { snapshot: { handoff }, output: [ended('handoff-notice', incomplete)] }), false);
   }
   assert.equal(accepted(address, { snapshot: { handoff }, output: [ended('handoff-notice', notice)] }), true);
-  assert.equal(accepted(answer, { snapshot: { ...area, handoff } }), false);
-  assert.equal(accepted(answer, { snapshot: { details: [{ location: location('point') }], handoff } }), true);
+  const point = { details: [{ location: location('point') }] };
+  const answerReady = (snapshot, addressAcknowledgement) => accepted(answer, {
+    snapshot: { ...snapshot, handoff: { ...handoff, addressAcknowledgement } },
+  });
+  assert.equal(answerReady(area, 'played'), false);
+  assert.equal(answerReady(point, 'pending'), false);
+  assert.equal(answerReady(point, 'played'), true);
+  assert.equal(answerReady(point, 'unavailable'), true);
   const snapshot = { handoff: { ...handoff, status: 'connected' } };
   const ready = transferId => ({ type: 'spf-scenario-handoff-ready', data: { transferId } });
   assert.equal(accepted(operator, { snapshot, events: [ready('old-transfer')] }), false);
@@ -92,8 +98,8 @@ test('neighbour interrupts the live intake, asks for the block while waiting, an
   const speak = async (_url, { text }) => lines.push(text);
   await operator.run({ speak });
   await caller.run({ speak });
-  assert.equal(lines[0], 'Saya ambil alih sekarang. Blok 183, Toa Payoh Central, betul?');
-  assert.equal(lines[1], 'Ya, betul. Saya masih di dalam.');
+  assert.equal(lines[0], 'I’m taking over now. Block 183, Toa Payoh Central, right?');
+  assert.equal(lines[1], 'Yes, that’s right. I’m still inside.');
 });
 
 test('every scripted voice action has a packaged recording', async () => {
