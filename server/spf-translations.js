@@ -46,7 +46,10 @@ const nextDisclosure = String.raw`${separator}${credentialPrefix}${numericSepara
 const ordinaryValue = String.raw`(${credentialPrefix}(?!${nextDisclosure})(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
 const secretValue = new RegExp(`${joinedNumber}|${ordinaryValue}`, 'giu');
 const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
-const unfinishedCredential = new RegExp(String.raw`${credentialPrefix}${numericSeparator}(?:${digits}${numericSeparator})?$`, 'iu');
+const standaloneNumericLabel = new RegExp(String.raw`^(?:${numericCredential.source})[.!?,;]*$`, 'iu');
+const partialPassword = /(?:\b(?:password|kata laluan)\b|密码|கடவுச்சொல்)[\s:=：]*(?:(?:is|was|ialah|是)\s*)?\S+$/iu;
+const endsLabel = new RegExp(`${credentialPrefix}$`, 'iu');
+const startsLabel = new RegExp(String.raw`^(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:${credential.source})`, 'iu');
 
 function digitKey(text) {
   return text.normalize('NFKC').replace(/[^\p{Nd}]/gu, '');
@@ -96,13 +99,14 @@ function sameUtterance(source, english) {
 const amountBreak = /(?<=\p{Nd})[^\p{Nd}]+(?=(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$)/gu;
 
 function paymentBoundary(value, start, breaks) {
-  let last = -1, preferred = -1;
+  let last = -1, caption = -1, sentence = -1;
   for (const gap of value.matchAll(amountBreak)) {
     if (!/[.,，。;；!?！？…]/u.test(gap[0])) continue;
     last = gap.index;
-    if (/\s/u.test(gap[0]) || breaks?.has(start + last + gap[0].length)) preferred = last;
+    if (/\s/u.test(gap[0])) sentence = last;
+    if (breaks?.has(start + last + gap[0].length)) caption = last;
   }
-  return preferred > 0 ? preferred : last;
+  return sentence > 0 ? sentence : caption > 0 ? caption : last;
 }
 
 function redact(text, breaks) {
@@ -116,6 +120,9 @@ function redact(text, breaks) {
         prefix = numericPrefix;
         value = number;
       }
+      // A separate payment after a postfix label is not another code.
+      if (breaks?.has(offset + prefix.length) && numericCredential.test(prefix) &&
+          /^(?:S\$|SGD)\d[\d,.]*$/i.test(value)) return match;
       if (numericValue.test(value) && currencySuffix.test(input.slice(offset + match.length))) {
         const boundary = paymentBoundary(value, offset + prefix.length, breaks);
         if (boundary > 0) return prefix + '•'.repeat(boundary) + value.slice(boundary);
@@ -125,6 +132,7 @@ function redact(text, breaks) {
     })
     .replace(beforeCredential, (value, offset) =>
       value !== text.slice(offset, offset + value.length) ||
+      standaloneNumericLabel.test(value) ||
       /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
         ? value : '•'.repeat(value.length));
 }
@@ -234,36 +242,38 @@ export function createOperatorTranslations(translate, publish) {
     const timed = new Set(replay?.intervals?.map(item => item.eventId));
     const fragments = transcript.map(fragment => ({ ...fragment }));
     const display = { captions: new Map(), masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
-    const pendingCredential = new Map();
-    // Replay can split a number from a following label. Mask the speech
-    // before assigning translations to the original replay bubbles.
     const bubbles = transcriptGroups(fragments, timed, dashboard.handoff).flat();
+    // Labels can follow a value several bubbles later, even with another
+    // speaker in between. Scan one continuous text per speaker, then map
+    // the mask back onto the unchanged caption and replay boundaries.
     const speech = timed.size ? transcriptGroups(fragments, new Set(), dashboard.handoff).flat() : bubbles;
-    for (const group of speech) {
-      const original = group.fragments.map(fragment => fragment.text).join('');
-      // Visual breaks and other speakers do not end a credential disclosure.
-      const prefix = /^\s*(?:S\$|SGD)\s*\d[\d,.]*(?:\s|$)/i.test(original) ? '' : pendingCredential.get(group.speaker) ?? '';
-      const combined = prefix + original;
-      const breaks = new Set();
-      let position = prefix.length;
-      for (const fragment of group.fragments) {
-        breaks.add(position);
-        position += fragment.text.length;
+    for (const turns of Map.groupBy(speech, group => group.speaker).values()) {
+      const breaks = new Set(), offsets = [];
+      let combined = '';
+      for (const group of turns) {
+        const original = group.fragments.map(fragment => fragment.text).join('');
+        // Standalone turns may omit whitespace around labels and numbers.
+        // Retain exact joins inside words, grouped digits and currency units.
+        if (/\S$/.test(combined) && /^\S/.test(original) && !partialPassword.test(combined) &&
+            (endsLabel.test(combined) || startsLabel.test(original) ||
+             (/\p{Nd}$/u.test(combined) && /^\p{L}/u.test(original)) ||
+             (/\p{L}$/u.test(combined) && /^\p{Nd}/u.test(original)))) {
+          combined += ' ';
+        }
+        offsets.push({ group, start: combined.length, original });
+        for (const fragment of group.fragments) {
+          breaks.add(combined.length);
+          combined += fragment.text;
+        }
       }
       const masked = redact(combined, breaks);
-      const text = masked.slice(prefix.length);
-      const unfinished = unfinishedCredential.exec(combined);
-      if (unfinished) {
-        pendingCredential.set(group.speaker, unfinished[0].trimEnd() + ' ');
-      } else pendingCredential.delete(group.speaker);
-      if (original !== text) {
-        display.captions.set(original, text);
+      if (combined !== masked) {
+        display.captions.set(combined, masked);
         // A dashboard field can reassemble a code across pauses or omit
         // the separators that appeared in the caption.
         for (const match of masked.matchAll(/•+/g)) {
           const secret = combined.slice(match.index, match.index + match[0].length);
           if (secret === match[0]) continue;
-          const split = prefix.length - match.index;
           if (numericValue.test(secret)) {
             display.numbers.add(digitKey(secret));
             continue;
@@ -272,7 +282,6 @@ export function createOperatorTranslations(translate, publish) {
             const key = digitKey(sequence);
             if ([...key].length >= 3) display.numbers.add(key);
           }
-          if (split > 0 && split < secret.length) display.secrets.add(secret.slice(split).trim());
           // Fields can omit sentence punctuation and quotes around a value.
           display.secrets.add(secret);
           const token = secret.replace(/[.,;!?，。；！？…]+$/u, '');
@@ -280,15 +289,24 @@ export function createOperatorTranslations(translate, publish) {
           const quoted = /^["'“‘「『«](.+)["'”’」』»]$/u.exec(token);
           if (quoted) display.secrets.add(quoted[1]);
         }
-        let offset = 0;
-        for (const fragment of group.fragments) {
-          const replacement = text.slice(offset, offset + fragment.text.length);
-          if (fragment.text !== replacement) {
-            display.masked.set(fragment.eventId, replacement);
-            if (fragment.streamId === 'assistant:provider') fragment.wordEdges = wordEdges(fragment.text);
+        for (const { group, start, original } of offsets) {
+          let text = masked.slice(start, start + original.length);
+          // Terminal punctuation belongs to the earlier caption when a
+          // spoken number resumes after a pause.
+          const ending = /(?<=\p{Nd})[.!?。…，]+$/u.exec(original);
+          if (ending && start + original.length < combined.length) text = text.slice(0, ending.index) + ending[0];
+          if (original === text) continue;
+          display.captions.set(original, text);
+          let offset = 0;
+          for (const fragment of group.fragments) {
+            const replacement = text.slice(offset, offset + fragment.text.length);
+            if (fragment.text !== replacement) {
+              display.masked.set(fragment.eventId, replacement);
+              if (fragment.streamId === 'assistant:provider') fragment.wordEdges = wordEdges(fragment.text);
+            }
+            fragment.text = replacement;
+            offset += fragment.text.length;
           }
-          fragment.text = replacement;
-          offset += fragment.text.length;
         }
       }
     }

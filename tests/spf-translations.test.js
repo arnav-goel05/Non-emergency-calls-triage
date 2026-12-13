@@ -480,23 +480,26 @@ test('all label orders protect both values across any replay split, including tr
     for (const second of ['5678 is my PIN.', 'PIN:5678', 'PIN: 5678', 'PIN is 5678']) {
       const caption = first + '. ' + second;
       for (let split = 1; split < caption.length; split++) {
-        for (const eventId of ['f0', 'f1']) {
-          const transcript = [fragment(caption.slice(0, split), 0, 'assistant'), fragment(caption.slice(split), 1, 'assistant')];
+        for (const [eventId, gap] of [100, 1551, 2000].flatMap(gap => [['f0', gap], ['f1', gap]])) {
+          const transcript = [fragment(caption.slice(0, split), 0, 'assistant'),
+            { ...fragment(caption.slice(split), 1, 'assistant'), offsetMs: gap }];
           const replay = { intervals: [{ eventId }] };
           const start = f.requests.length;
           const view = f.service.project({
-            transcript, replay, details: [{ value: '987654' }, { value: '5678' }, { summary: 'Saya shared 5678' }],
-          }, caption + split + eventId);
+            transcript, replay, details: [{ value: '987654' }, { value: '5678' }, { summary: 'Saya shared 987654 and 5678' }],
+          }, caption + split + eventId + gap);
           await f.settle();
           const expected = transcriptGroups(transcript, new Set([eventId])).flat().map(group =>
             group.fragments.map(item => item.eventId));
           const actual = transcriptGroups(view.transcript, new Set([eventId])).flat().map(group =>
             group.fragments.map(item => item.eventId));
           assert.deepEqual(actual, expected);
+          if (gap > 1550) assert.equal(actual.length, 2);
+          assert.equal(view.transcript[1].offsetMs, gap);
           assert.doesNotMatch(view.transcript.map(item => item.text).join(''), /\d/, caption + split);
           assert.deepEqual(view.details.slice(0, 2), [{ value: '••••••' }, { value: '••••' }]);
           const sent = f.requests.slice(start).map(request => request.text);
-          assert(sent.includes('Saya shared ••••'));
+          assert(sent.includes('Saya shared •••••• and ••••'));
           assert.doesNotMatch(sent.join(''), /\d/);
         }
       }
@@ -527,4 +530,35 @@ test('incidental short digit matches preserve amounts and times in summaries and
     assert.equal(view.details[0].summary, 'My OTP is ••••••. ' + suffix);
     assert(f.requests.some(request => request.text === 'Saya ' + suffix));
   }
+});
+
+test('a split inside a payment never overrides a sentence break after a credential', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  const caption = 'My OTP is 987654. 4,800.50 Singapore dollars';
+  const safe = caption.replace('987654', '••••••');
+  for (const gap of [100, 1551, 2000]) {
+    for (let split = 1; split < caption.length; split++) {
+      const transcript = [fragment(caption.slice(0, split)), { ...fragment(caption.slice(split), 1), offsetMs: gap }];
+      const view = f.service.project({ transcript, details: [{ summary: caption }] }, [gap, split]);
+      await f.settle();
+      assert.equal(view.transcript.map(item => item.text).join(''), safe, gap + '/' + split);
+      assert.equal(view.details[0].summary, safe);
+    }
+  }
+});
+
+test('a later label masks earlier evidence across pauses without changing another speaker’s payment', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  const transcript = [fragment('987'), fragment('S$4800 sent.', 10, 'assistant'), fragment('654', 20)];
+  f.service.project({ transcript }, 'same call');
+  transcript.push(fragment(' is my OT', 40), fragment('P. PIN:5678', 60));
+  const view = f.service.project({
+    transcript, details: [{ summary: 'Saya shared 987654 and 5678', evidence: [{ eventId: 'f0', text: '987', start: 0, end: 3 }] }],
+  }, 'same call');
+  await f.settle();
+  assert.deepEqual(view.transcript.map(fragment => fragment.text), ['•••', 'S$4800 sent.', '•••', ' is my OT', 'P. PIN:••••']);
+  assert.equal(view.details[0].evidence[0].text, '•••');
+  assert(f.requests.some(request => request.text === 'Saya shared •••••• and ••••'));
+  assert(f.requests.some(request => request.text === 'S$4800 sent.'));
+  assert(f.requests.every(request => !/987|654|5678/.test(request.text)));
 });
