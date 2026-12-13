@@ -6,7 +6,9 @@ export const mrtCorrection = /(?:记错|記錯|搞错|搞錯|说错|說錯|更�
 const nonAssertion = /(?:如果|假如|假设|假設|例子|例如|听说|聽說|朋友|别人|別人|[他她你您]|是不是|吗|嗎|[?？])/u;
 const tentative = /(?:可能|好像|也许|也許|不确定|不確定|还是|還是|或者|应该|應該|大概|吧|猜)/u;
 const denied = /(?:不是|并非|並非|[没沒]|不在|不坐|不搭|别在|別在)/u;
-const retracted = /^(?:[^，,。！？]*[，,]\s*)?(?:我)?(?:不对|不對|说错|說錯|记错|記錯|搞错|搞錯)/u;
+const retraction = /(?:不对|不對|说错|說錯|记错|記錯|搞错|搞錯)/u;
+const retracted = new RegExp(`^(?:[^，,。！？]*[，,])?我?${retraction.source}`, 'u');
+const deniedAlighting = /(?:不是|并非|並非|[没沒]有?|不)(?:在(?:那[里裡儿兒]|武吉士站?)?)?(?:下的?[车車]|出了?站)/u;
 
 // In topic-first replies the predicate may follow a pause. A denied
 // alternative ("Downtown, not North South") refers to the next mention.
@@ -66,6 +68,9 @@ export function mandarinAlighting(text, answering) {
   if (mandarinClaim(context, span) !== 'asserted') return;
   const before = text.slice(0, station.index).replace(/\s/g, '');
   const after = context.slice(span.end).replace(/\s/g, '');
+  // A caller can describe the loss before taking back the station. Only
+  // count later negatives that actually deny getting off or leaving the station.
+  if (retraction.test(after) || deniedAlighting.test(after)) return;
   const predicate = after.replace(/^[，,]?我?(?:在那[里裡儿兒])?/u, '');
   const explicit = /^(?:下[车車]|下的[车車]|出了?站)/u.test(predicate) ||
     /下[车車]的?(?:[车車]?站)?是$/u.test(before);

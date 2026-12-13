@@ -79,13 +79,18 @@ test('a missing bag does not negate alighting, but a denied journey still does',
   const station = text => apply(setup(text), { field: 'mrtAlightingStation', value: 'Bugis', quote: '武吉士站' },
     { questionRoute: 'form-station' });
   for (const text of ['武吉士站。出了站，我才发现背包不见了。', '武吉士站,出了站我才发现背包没了',
-    '我在武吉士站下车才发现我的包没了。', '武吉士站，出站後才發現背包沒有了。']) {
+    '我在武吉士站下车才发现我的包没了。', '武吉士站，出站後才發現背包沒有了。',
+    '武吉士站，出了站，我才发现背包没了，我没联系任何人。']) {
     const result = station(text);
     assert.equal(result.fact?.status, 'confirmed', text);
     assert.equal(result.fact.evidence[0].text, '武吉士站');
   }
   for (const text of ['武吉士站，我没出站就发现背包没了。', '我没在武吉士站下车就发现包没了。',
-    '武吉士站，出了站我才发现背包没了，不对，我记错了。', '武吉士站，出了站才发现背包没了我并非在那里下车。']) {
+    '武吉士站，出了站我才发现背包没了，不对，我记错了。', '武吉士站，出了站才发现背包没了我并非在那里下车。',
+    '武吉士站，出了站，我才发现背包没了，我不是在那里下车。',
+    '武吉士站。出了站，我才发现背包没了。不对，我记错了。', '武吉士站出了站我才发现背包没了我记错了',
+    '武吉士站，出了站，我才发现背包没了。其實我並非在那裡下車。',
+    '武吉士站，出了站，我才发现背包没了，我没有在武吉士站下车。']) {
     assert.equal(station(text).ok, false, text);
   }
 });
