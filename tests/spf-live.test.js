@@ -568,9 +568,13 @@ test('a truncated farewell keeps its actual short duration for replay and scenar
   assert.equal(events.at(-1).durationMs, 320);
 });
 
-test('verified MRT guidance rejects altered line, station, prefix and incomplete Mandarin', async () => {
+test('verified multilingual speech rejects altered words, prefixes and incomplete passages', async () => {
   const { needsVerifiedLiveSpeech, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
   for (const [id, expected, changed] of [
+    ['neighbour-safety:ms', 'Adakah sesiapa dalam bahaya sekarang?', 'Baik.'],
+    ['neighbour-timing:ms', 'Bilakah bunyi bising itu berlaku?', 'Bunyi bising itu.'],
+    ['lost-property:2:clarify-theft:fallback:zh', '您有理由怀疑物品被偷了吗？', '谢谢。'],
+    ['lost-property:2:clarify-operator:zh', '您能确认乘坐的是哪条地铁线吗？', '好的。'],
     ['lost-property:5:sbs-transit:zh', '请联系新捷运。', '请联系SMRT。'],
     ['lost-property:5:sbs-transit:zh:resume-1', '请联系新捷运。', '请联系SMRT。'],
     ['lost-property:5:sbs-transit:resume-1:zh', '请联系新捷运。', '请联系SMRT。'],

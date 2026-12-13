@@ -40,6 +40,8 @@ function otherTraveller(clause) {
 // Keep the original evidence offsets and any uncertainty about the route.
 export function mrtClaimTail(text, end) {
   const tail = text.slice(end).match(/^[^。！？.!?;；\n]*[?？]?/u)[0].replace(/\s/g, '');
+  const enquiry = tail.search(/[，,](?:要|[应應][该該]|我[该該])?(?:找|[联聯]系)哪/u);
+  if (enquiry >= 0) return tail.slice(0, enquiry);
   const form = tail.search(/(?:那[，,]?|[，,])填表/u);
   return form >= 0 && asksMandarinForm(tail.slice(form)) ? tail.slice(0, form) : tail;
 }
@@ -69,7 +71,9 @@ export function mandarinAlighting(text, answering) {
   // Treat a pause before a predicate as part of the same claim, including
   // any denial or question that follows it. A bare reply must end here.
   const context = text.slice(0, span.end) + text.slice(span.end).replace(/^[\s，,。.!！;；]+/u, '，');
-  if (mandarinClaim(context, span) !== 'asserted') return;
+  // A separate guess about the train line does not qualify an explicit exit.
+  const stationClaim = context.replace(/(下[车車])[，,](?=[^。！？]*[线線])/u, '$1。');
+  if (mandarinClaim(stationClaim, span) !== 'asserted') return;
   const before = text.slice(0, station.index).replace(/\s/g, '');
   const after = context.slice(span.end).replace(/\s/g, '');
   // A caller can describe the loss before taking back the station. Only
@@ -83,6 +87,10 @@ export function mandarinAlighting(text, answering) {
 }
 
 export const mandarinReferral = '是滨海市区线。请向新捷运失物招领处报失，说明物品特征、最后见到的时间和地点。我没联系任何人，也没提交报告。';
+export const mandarinQuestions = {
+  'clarify-theft': '您有理由怀疑物品被偷了吗？',
+  'clarify-operator': '您能确认乘坐的是哪条地铁线，或是哪家公司运营的吗？',
+};
 export const mandarinStation = '您在哪一站下车？';
 export function mandarinForm(station) {
   return '请填遗失日期、时间、地点或路线，描述物品特征。' +

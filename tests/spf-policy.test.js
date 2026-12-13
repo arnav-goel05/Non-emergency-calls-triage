@@ -5,7 +5,7 @@ import { createSpfPolicy } from '../server/spf-policy.js';
 
 const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
-function fixture({ liveSpeech = false } = {}) {
+function fixture({ liveSpeech = false, resolveLocation } = {}) {
   const timers = new Map();
   const transcript = [];
   const state = { transcript };
@@ -44,7 +44,7 @@ function fixture({ liveSpeech = false } = {}) {
     diagnostic() {},
     broadcast() {},
     end() {},
-  }, { clock, handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout } });
+  }, { clock, resolveLocation, handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout } });
   policy.onEvent({ type: 'call', state: 'active' });
   policy.onEvent({ type: 'media', state: 'connected', offsetMs: now });
   function fragment(text, offsetMs = now, speaker = 'caller') {
@@ -1628,4 +1628,109 @@ test('Mandarin guidance cannot retry after playback, interruption, reset or call
   const station = run.speech.at(-1);
   run.playback(run.speech.at(-2).id, 'stalled', undefined, 'audio_unavailable');
   assert.equal(run.speech.at(-1), station);
+});
+
+function liveTurns() {
+  const lookups = [];
+  const run = fixture({ liveSpeech: true, resolveLocation: (name, kind) => { lookups.push([name, kind]); } });
+  let now = 0;
+  return {
+    lookups, state: run.state,
+    row: label => run.state.details.flatMap(group => [group, ...(group.rows ?? [])]).find(row => row.label === label),
+    say(...parts) {
+      const count = run.speech.length;
+      for (const part of parts) run.fragment(part);
+      run.advance(now += 900);
+      const [reply, extra] = run.speech.slice(count);
+      assert.equal(extra, undefined, parts.join(''));
+      if (reply) {
+        run.playback(reply.id, 'started');
+        run.playback(reply.id, 'completed');
+        run.advance(now += 100);
+      }
+      return reply;
+    },
+  };
+}
+
+test('Mandarin switch after getting off without a bag asks about theft once in Mandarin', () => {
+  const { say, row } = liveTurns();
+  assert.equal(say(' Hi, um, I got off the MRT without my bag lah. How do I get it back').route, 'clarify-theft');
+  assert.equal(row('Lost item').value, 'bag');
+  const reply = say(' 我在武吉士站下车,背包留在地铁上了,应该是东西线');
+  assert.match(reply.text, /被偷/);
+  assert.equal(row('Alighting station').value, 'Bugis');
+  assert.equal(row('Journey').value, undefined);
+  assert.equal(say('应该是东西线'), undefined);
+  assert.equal(say('我的背包被偷了。').route, 'spf-police-report');
+});
+
+test('original Mandarin theft evidence and line correction survive the English form question', () => {
+  const { say, row, state } = liveTurns();
+  assert.equal(say(' Hello, I left my backpack behind on the MRT').route, 'clarify-theft');
+  assert.equal(row('Lost item').value, 'backpack');
+  assert.match(say(' 没有被', '偷,我忘了拿,应该是东西线').text, /哪条地铁线/);
+  assert.equal(row('Journey').value, undefined);
+  assert.equal(row('Reason to suspect theft').evidence.map(e => e.text).join(''), '没有被偷');
+  assert.match(say(' 我想起来了,是滨海市', '区线,不是东西线。我在武吉士站下车,要找哪家公司').text, /新捷运/);
+  assert.equal(row('MRT line').value, 'Downtown Line');
+  assert.equal(row('Alighting station').value, 'Bugis');
+  assert.equal(state.outcome.route, 'sbs-transit');
+  assert.match(say(' Please switch back to English. No, I just left it behind. What detail should I put in the form').text, /SBS Transit Lost & Found form/);
+  assert.equal(say(' Downtown'), undefined);
+  assert.match(say(' Line Thank you, goodbye').id, /^lost-close:/);
+});
+
+test('MRT switches reject hypothetical items and reported, uncertain or conflicting Mandarin theft', () => {
+  assert.equal(liveTurns().say('If I got off the train without my wallet, who would I call?'), undefined);
+  for (const claim of ['“没有被偷”', '朋友说没有被偷', '没有被偷吗？', '可能没有被偷', '没有被偷，但是可能被偷了']) {
+    const { say, row } = liveTurns();
+    say('I exited the train without my red wallet.');
+    say(claim);
+    assert.equal(row('Reason to suspect theft').value, undefined, claim);
+  }
+  const { say, row } = liveTurns();
+  say('I left my bag on the MRT.');
+  assert.equal(say('沒被偷。是東西線。').route, 'smrt');
+  assert.equal(say('更正一下，是滨海市区线，不是东西线。').route, 'sbs-transit');
+  assert.equal(row('MRT line').superseded[0].value, 'East-West Line');
+});
+
+test('Malay switch captures safety and asks for timing before giving routine guidance', () => {
+  const { say, row, state } = liveTurns();
+  say(' Hi, my upstairs neighbour is dragging furniture across the floor again lah. It’s so late');
+  assert.equal(say(' Boleh cakap Melayu? Bunyi kuat sangat, anak saya tak boleh tidur, kami semua selamat').id, 'neighbour-timing:ms');
+  assert.equal(row('Current safety').value, 'kami semua selamat');
+  assert.equal(state.nextSteps.length, 0);
+  assert.equal(say('Setiap malam.').id, 'neighbour-community-resolution');
+});
+
+test('Malay safety and home address retain their own spans through English noise follow-up', async () => {
+  const { say, row, state, lookups } = liveTurns();
+  say(" Hello, I'd like to make a noise complaint about the neighbour upstairs in Toa Payoh");
+  assert.equal(say(' Boleh cakap Melayu? Jiran saya selalu buat bising pada waktu malam').id, 'neighbour-safety:ms');
+  assert.equal(say(' Tiada sesiapa dalam bahaya, kami tinggal di Blok seratus l', 'apan puluh tiga, Toa Payoh Central').id, 'neighbour-community-resolution');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(lookups, [['Block 183 Toa Payoh Central', 'caller']]);
+  assert.equal(row('Caller location').evidence.map(e => e.text).join(''), 'Blok seratus lapan puluh tiga, Toa Payoh Central');
+  assert.equal(row('Incident location').value, undefined);
+  assert.equal(row('Current safety').value, 'Tiada sesiapa dalam bahaya');
+  assert.match(say(' English please, we are safe here, what can I do about the noise tomorrow').text, /Community Mediation Centre/);
+  assert.equal(row('Complaint').value, 'Jiran saya selalu buat bising pada waktu malam');
+  assert.equal(state.handoff, undefined);
+});
+
+test('Malay quoted or qualified safety does not unlock mediation or misplace the caller', async () => {
+  for (const claim of ['“Kami semua selamat”', 'Mungkin kami semua selamat', 'Kami semua selamat?', 'Dia kata, kami semua selamat', 'Kami semua tidak selamat']) {
+    const { say, row, state } = liveTurns();
+    say('Jiran saya bising setiap malam.');
+    say(claim);
+    assert.equal(state.nextSteps.length, 0, claim);
+    assert.equal(row('Current safety').value, undefined, claim);
+  }
+  const { say, lookups } = liveTurns();
+  say('Jiran saya bising setiap malam.');
+  say('Bunyi itu di Blok dua ratus lima belas, Tampines Street 21.');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(lookups, [['Block 215 Tampines Street 21', 'incident']]);
 });

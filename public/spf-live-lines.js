@@ -19,15 +19,15 @@ export function substantiveLiveSpeech(text) {
   return withoutListeningCue(text).split(/\s+/).filter(Boolean).length >= 4;
 }
 
-const exactMrt = /^(?:lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)(?::retry-1)?|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh(?::retry-1)?|lost-close:\d+)$/;
+const exactIntake = /^(?:neighbour-(?:safety|timing):ms(?::fallback)?(?::resume-\d+)?|lost-property:\d+:clarify-(?:theft|operator)(?::fallback)?(?::resume-\d+)?:zh|lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)(?::retry-1)?|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh(?::retry-1)?|lost-close:\d+)$/;
 export function needsVerifiedLiveSpeech(id) {
-  return exactMrt.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
+  return exactIntake.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
     id === 'demo-disclosure' || id === 'recovery-silence-check' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
 }
 
 export function verifiesLiveSpeech(id, expected, heard) {
   if (id === 'demo-disclosure') return verifiedDisclosure(heard);
-  if (id === 'recovery-silence-check' || exactMrt.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
+  if (id === 'recovery-silence-check' || exactIntake.test(id) || /^scam-(?:bank-first|evidence-answer:ta:|close:)/.test(id)) {
     const words = text => text.normalize('NFC').toLowerCase().replace(/[\p{P}\s]/gu, '');
     return Boolean(words(expected)) && words(heard) === words(expected);
   }
@@ -101,6 +101,7 @@ function matchesScamClause(route, clause) {
 // Caller answers cover the lost form, report filing and the unverified
 // answer fallback. Require an answer or offer even after a long listening cue.
 const callerAnswers = [
+  /\b(?:can|could|try|consider)\b.*\b(?:mediation|talk(?:ing)? to your neighbou?r|speak(?:ing)? to your neighbou?r)\b/i,
   /\b(?:asks? for|requires?|include|provide|need)\b.*\b(?:date|location|description|station|where)\b/i,
   /\b(?:can|can't|cannot|need to|must|should|will|(?:atlas|it) helps?)\b.*\b(?:draft|file|submit|lodge)\b/i,
   /\b(?:can't|cannot|couldn't|could not|unable to) (?:verify|confirm|check|answer)\b/i,

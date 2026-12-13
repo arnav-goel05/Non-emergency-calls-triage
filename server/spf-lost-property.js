@@ -62,14 +62,17 @@ const ITEM_UNCERTAINTY = /\bmay (?:be|have)\b/i;
 const ITEM_STILL_ON_RAIL = new RegExp(
   String.raw`^\s*(?:(?:actually|sorry)[, ]+)?(?:(?:maybe|perhaps|possibly|i think)\s+)?(?:my|our)\s+${ITEM_NAME}\s+(?:is|was|might be|may be|could be)\s+still\s+(?:on|in|at)\s+[^,]{0,60}\b(?:mrt|train|rail|station|platform|line)\b`, 'diu',
 );
+const LEFT_WITHOUT_ITEM = /\b(?:i|we) (?:got off|exited|alighted from) (?:the )?(?:mrt|train) without (?:my|our) (?<item>(?:[\w-]+ ){0,2}(?:bag|backpack|wallet|phone|purse|luggage|suitcase|laptop|umbrella|keys))(?=\s*(?:lah\b|[,!.]|$))/di;
 const ITEM_MENTIONS = [
-  new RegExp(String.raw`\b(?:i|we)(?:['’]ve| have| had)?\s+(?:(?:just|only|simply|maybe|possibly|might have|may have|could have)\s+)?(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|our|a|an|the)\s+${ITEM_NAME}(?=\s+(?:on|at|in|by|near|after|when|during|and|but)\b|,|$)`, 'diu'),
+  LEFT_WITHOUT_ITEM,
+  new RegExp(String.raw`\b(?:i|we)(?:['’]ve| have| had)?\s+(?:(?:just|only|simply|maybe|possibly|might have|may have|could have)\s+)?(?:lost|left|misplaced|forgot)(?:\s+behind)?\s+(?:my|our|a|an|the)\s+${ITEM_NAME}(?=(?:\s+behind)?\s+(?:on|at|in|by|near|after|when|during|and|but)\b|,|$)`, 'diu'),
   ITEM_STILL_ON_RAIL,
 ];
 
 export function identifiesMrtLoss(text) {
   return TRANSPORT.test(text) && (LOSS.test(text) ||
-    callerClauses(text).some(clause => !clause.question && ITEM_STILL_ON_RAIL.test(clause.text)));
+    callerClauses(text).some(clause => !clause.question && (ITEM_STILL_ON_RAIL.test(clause.text) ||
+      LEFT_WITHOUT_ITEM.test(clause.text) && !META_THEFT.test(clause.text) && !REPORTED_ASSERTION.test(clause.text))));
 }
 
 const BACKPACK_DESCRIPTION = /^\s*it(?:['’]s| is| was) a (?<item>(?:gr[ae]y|black|blue|red|green|white|brown) backpack)\s*$/diu;
@@ -209,7 +212,19 @@ function validateDirectoryFact(context, ranges, value, discover) {
   };
 }
 
+// A following route guess can be separated by a comma. Keep reported,
+// conditional or conflicting claims out of the theft decision.
+function mandarinTheft(text) {
+  const match = /(?:^|[。！;；])\s*((?:我的?(?:背包|包|钱包|手機|手机))?(?:[没沒]有?被偷|不是被偷的?|被偷了?|被人偷了?))(?=\s*(?:[，,。！;；]|$))/u.exec(text);
+  if (!match || /[?？]|(?:[说說]|如果|假如|可能|也许|不确定|但是|可是|不过)/u.test(text) ||
+      text.split('偷').length !== 2 || THEFT.test(text)) return;
+  const start = match.index + match[0].length - match[1].length;
+  return { start, end: start + match[1].length, value: /[没沒不]/u.test(match[1]) ? 'no' : 'yes' };
+}
+
 function latestTheftAssertion(text) {
+  const theft = mandarinTheft(text);
+  if (theft) return theft;
   const clauses = callerClauses(text).filter(clause => !clause.question).flatMap(clause => {
     const parts = [];
     let start = 0;
@@ -527,7 +542,8 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
     }
     const attempts = current.kind === 'question' ? questions.get(current.route) ?? [] : null;
     const previous = attempts?.at(-1);
-    if (attempts ? attempts.length >= 2 || previous && previous.status !== 'interrupted' :
+    const switched = language === 'zh' && previous?.status === 'finished' && !previous.decision.id.endsWith(':zh');
+    if (attempts ? attempts.length >= 2 || previous && previous.status !== 'interrupted' && !switched :
       currentGuidance(current) || !intentResumptions && issued.has(current.id)) {
       record('guidance.suppressed', current, 'duplicate');
       return null;

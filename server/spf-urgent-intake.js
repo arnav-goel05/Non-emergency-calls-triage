@@ -41,6 +41,10 @@ const urgentChecklist = [
   },
 ];
 
+const malayLocationPatterns = [
+  ['callerLocation', /(?:^|,)\s*(?:(?:kami|saya) (?:tinggal |berada )?|alamat (?:saya|kami) )di\s+(?<place>(?:blok|block|blk)\s+.+)/gi],
+  ['incidentLocation', /(?:^|,)\s*(?:bunyi|kejadian|bising)(?: itu)? (?:(?:berlaku )?di|datang dari)\s+(?<place>(?:blok|block|blk)\s+.+)/gi],
+];
 const locationPatterns = [
   ['callerLocation', /\b(?:i(?:'m| am)|we(?:'re| are)|i(?:'ve| have) moved to|i live) (?:safely |currently |now )?(?:inside(?: (?:my|the|our) (?:flat|home|house)| with (?:the|my) door locked)?[,]? )?(?:at|in|near)\s+(?<place>.+)/gi],
   ['incidentLocation', /\b(?:(?:the (?:incident|incident location|incident address|address|neighbour)|it(?:'s| is)|this) (?:is |was |might be |could be )?(?:happening |taking place |located )?(?:at|in|near)|(?:the (?:incident )?(?:location|address) is)|(?:the (?:noise|shouting|fight|attack)|(?:my|the) door|it happened) (?:is |was )?(?:at|in|near)|(?:it is|it's) happening (?:at|in|near))\s+(?<place>.+)/gi],
@@ -57,6 +61,11 @@ const inside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?,?\s*$/i;
 const lockedInside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?[,\s.!;…]+pintu(?: rumah)? (?:dah |sudah )?(?:berkunci|dikunci)\s*$/i;
 const safety = /\b(?:(?:i|we) (?:am|are)|i'm|we're)\s+(?:not safe|unsafe|safe|inside(?: with (?:the|my) door locked)?|behind a locked door|locked inside(?: my flat)?)\b/i;
 const noise = /\b(?:noise|noisy|(?:making|made) a racket|shouting|loud music|banging|quarrelling|disturbance)\b/i;
+const malayNoise = /^(?:bunyi (?:sangat )?kuat|(?:jiran(?: saya| kami)? )?(?:(?:selalu|masih|sedang|sangat) )?(?:buat )?bising)\b/i;
+const malayTiming = /\b(?:(?:pada waktu|setiap) (?:malam|pagi|petang)|malam ini|sekarang)\b/i;
+const malaySafe = /^(?:(?:kami|kita) semua selamat|semua(?: orang)? selamat|(?:tiada|tidak ada|tak ada) (?:sesiapa (?:yang )?dalam )?bahaya)(?: sekarang)?$/i;
+const malayQualifier = /\b(?:kata|berkata|cakap|katanya|mungkin|kalau|jika|tak pasti|tidak pasti|semalam|dulu|said|says|maybe)\b/i;
+const noiseEnquiry = /\b(?:what (?:can|should) i do|how (?:can|do|should) i|can i talk to someone)\b/i;
 const currentTime = /\b(?:right now|at (?:the|this) moment|currently)\b/i;
 const noCurrentNoise = /\b(?:it(?:'s| is) (?:quiet|silent)|(?:he|she|they) (?:has|have) stopped|(?:there is|there's) no (?:noise|shouting))\b/i;
 const timing = /\b(?:(?:every|each|most) (?:day|night|evening|morning)|(?:last|this|all) (?:night|evening|morning)|(?:tonight|today|yesterday)|(?:keeps|keep) shouting)\b/i;
@@ -78,7 +87,8 @@ export function createSpfUrgentIntake(ledger, locations) {
 
   function captureLocations(current, clause, urgent, qualified) {
     const text = clause.text.replace(/[’‘]/g, "'");
-    for (const [field, pattern] of locationPatterns) {
+    const patterns = urgent || malayQualifier.test(text) ? locationPatterns : [...locationPatterns, ...malayLocationPatterns];
+    for (const [field, pattern] of patterns) {
       // A role-specific prefix at the start of a subsequent phrase must remain visible.
       const candidates = text.split(/\s+(?:and|but)\s+(?=(?:i|we|it|this|the)\b)|[,](?=\s*(?:i|we|it|this|the)\b)/i);
       let offset = 0;
@@ -155,11 +165,28 @@ export function createSpfUrgentIntake(ledger, locations) {
           pendingInside = { start, evidence: current.evidence(start, clause.end + boundary.length) };
         }
       }
+      const attributed = malayQualifier.test(statement);
       captureLocations(current, clause, urgent, qualified);
       const fields = urgent ? [['injury', injury], ['callerSafety', safety], ['callerSafety', lockedInside]]
         : [['complaint', noise], ['complaintTiming', timing]];
       const uncertain = qualified || qualifiedSafety.test(statement);
       if (!urgent) {
+        // The provider may join a safety assertion, complaint and address
+        // with commas. Preserve their independent original source spans.
+        if (!attributed && !uncertain) {
+          for (const part of clause.text.matchAll(/[^,]+/g)) {
+            const phrase = part[0].trim();
+            const at = clause.start + part.index + part[0].indexOf(phrase);
+            if (malaySafe.test(phrase) && !safetyPending && !safetyConcern && !safetyAnswer) {
+              propose('complaintSafety', current, phrase, at);
+            }
+            if (malayNoise.test(phrase)) propose('complaint', current, phrase, at);
+            const when = malayTiming.exec(phrase);
+            if (when && (malayNoise.test(phrase) || when[0] === phrase)) {
+              propose('complaintTiming', current, when[0], at + when.index);
+            }
+          }
+        }
         const literal = current.text.slice(start, start + statement.length);
         if (currentTime.test(statement) && (noise.test(statement) || noCurrentNoise.test(statement))) {
           propose('complaintCurrent', current, literal, start, { uncertain });
@@ -171,7 +198,7 @@ export function createSpfUrgentIntake(ledger, locations) {
       }
       for (const [field, cue] of fields) {
         const match = cue.exec(clause.text.replace(/[’‘]/g, "'"));
-        if (!match || field === 'complaint' && negatedNoise.test(statement)) continue;
+        if (!match || field === 'complaint' && (negatedNoise.test(statement) || noiseEnquiry.test(statement))) continue;
         const trimmed = clause.text.trim();
         const useClause = field === 'complaint' || uncertain || cue === lockedInside;
         const start = clause.start + (useClause ? clause.text.indexOf(trimmed) : match.index);
@@ -229,6 +256,17 @@ export function createSpfUrgentIntake(ledger, locations) {
 
   return {
     capture, project, referral,
-    question: () => checklistQuestion(routineChecklist, ledger.snapshot().fields),
+    question() {
+      const { fields } = ledger.snapshot();
+      if (fields.complaint?.status === 'confirmed' && malayNoise.test(fields.complaint.value)) {
+        if (fields.complaintSafety?.status !== 'confirmed') {
+          return { route: 'neighbour-safety:ms', text: 'Adakah sesiapa dalam bahaya sekarang?' };
+        }
+        if (!fields.complaintCurrent && !fields.complaintTiming) {
+          return { route: 'neighbour-timing:ms', text: 'Bilakah bunyi bising itu berlaku?' };
+        }
+      }
+      return checklistQuestion(routineChecklist, fields);
+    },
   };
 }

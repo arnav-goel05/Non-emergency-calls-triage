@@ -2,7 +2,7 @@ import { asksMandarinForm } from './spf-mrt-mandarin.js';
 import { asksTamilRecords, mentionsTamilRecords, tamilRecordsAnswer } from './spf-scam-tamil.js';
 import { callerAssertions } from './spf-caller-text.js';
 
-const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|should i (?:keep|save)|who (?:do|should|can))\b/i;
+const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details?|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|should i (?:keep|save)|who (?:do|should|can))\b/i;
 
 const recordsStatement = /\bi(?: (?:still have|have|saved|kept|took)|'ve got) (?:the |a |my |some )?(?:(?:whatsapp|transfer|transaction|payment) )?(?:chats?|screenshots?|messages?|records?)\b/i;
 const recordsFollowUp = /^\s*(?:and |so )?should i (?:keep|save) (?:both|it|them|those)[?.!\s]*$/i;
@@ -12,6 +12,11 @@ export function mentionsScamRecords(assertions) {
 }
 
 const guidance = [
+  {
+    domain: 'neighbour',
+    matches: /\b(?:what (?:can|should) i do|how (?:can|do|should) i (?:deal|handle|resolve)|can i talk to someone)\b.*\b(?:noise|noisy|neighbou?r|loud music)\b/i,
+    answer: referral => referral && { id: referral.id, source: referral.officialSource.url, text: referral.text },
+  },
   {
     domain: 'lost',
     matches: /\b(?:lost (?:property|and found)|form)\b.*\b(?:form|details|prepare|ask|need|require|include)\b|\b(?:what|which)\b.*\b(?:form|details|prepare|include)\b/i,
@@ -49,7 +54,7 @@ export function voiceGuidanceForQuestion(text, domain, next, previousRecords = f
   if (domain === 'scam' && asksTamilRecords(callerAssertions(text, { omitReportedClaims: true }), previousRecords)) {
     return { source: 'https://www.scamshield.gov.sg/important-information-for-police-report/', text: tamilRecordsAnswer(text), tamil: true };
   }
-  if (domain === 'lost' && asksMandarinForm(callerAssertions(text))) return guidance[0].answer(next);
+  if (domain === 'lost' && asksMandarinForm(callerAssertions(text))) return guidance.find(entry => entry.domain === 'lost').answer(next);
   if (!asksForVoiceGuidance(text)) return;
   for (const entry of guidance) {
     if (entry.domain && entry.domain !== domain) continue;

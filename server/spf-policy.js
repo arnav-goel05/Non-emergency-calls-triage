@@ -1,4 +1,4 @@
-import { asksMandarinForm, mandarinForm, mandarinReferral, mandarinStation, mrtCorrection } from './spf-mrt-mandarin.js';
+import { asksMandarinForm, mandarinForm, mandarinQuestions, mandarinReferral, mandarinStation, mrtCorrection } from './spf-mrt-mandarin.js';
 import { createEvidenceLedger } from './spf-evidence.js';
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
 import { createSpfHandoff } from './spf-handoff.js';
@@ -15,7 +15,7 @@ import { createScamIntake, isScamIntake } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|hang on|not)\b/i;
-const neighbourCue = /\b(?:neighbou?rs?|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
+const neighbourCue = /\b(?:neighbou?rs?|jiran|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
 const neighbourComplaint = /^(?:(?:my|our|the) neighbou?rs?|(?:the )?(?:people|person) next door)\s+(?:(?:is|are|was|were|keeps?|has been|have been)\s+)?(?:shouting|yelling|banging|quarrelling|making (?:a racket|noise)|playing loud music)\b/i;
 const intentDeclaration = /^\s*(?:(?:actually|correction|sorry|i mean)[, ]+)?(?:the (?:(?:real|actual|main) )?reason (?:for my call|i(?:'m| am) calling) is|i(?:'m| am) (?:actually |really )?calling (?:about|because)|what i(?:'m| am) calling about is)\s+(?<topic>.+)/i;
 const intentCorrection = /^\s*(?:actually|correction|sorry|i mean)\b[, ]+/i;
@@ -178,7 +178,8 @@ export function createSpfPolicy(call, {
     if (!next || currentSpeech) return;
     let localized = false;
     if (domain === 'lost') {
-      localized = call.liveSpeech && mandarin && next.route === 'sbs-transit' && ledger.get('mrtLine')?.value === 'downtown';
+      localized = call.liveSpeech && mandarin && (mandarinQuestions[next.route] ||
+        (next.route === 'sbs-transit' && ledger.get('mrtLine')?.value === 'downtown' && mandarinReferral));
       next = lostPlayback.claim(next, localized ? 'zh' : undefined);
       if (!next) return;
     } else if (spoken.has(next.id) || next.kind === 'question' && !next.retry && lastQuestions.has(next.text)) return;
@@ -192,7 +193,7 @@ export function createSpfPolicy(call, {
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
-    call.speak({ ...next, text: localized ? mandarinReferral : next.text, deferDuringCallerTurn: true });
+    call.speak({ ...next, text: localized || next.text, deferDuringCallerTurn: true });
   }
 
   function project() {
@@ -443,14 +444,15 @@ export function createSpfPolicy(call, {
       const line = ledger.get('mrtLine');
       const chineseLine = line?.status === 'confirmed' && findMrtLines(text).some(mention =>
         mention.id === line.value && /\p{Script=Han}/u.test(text.slice(mention.start, mention.end)));
-      if (chineseLine || asksMandarinForm(text) || mrtCorrection.test(text) || /(?:我坐|我搭|我在|下车|下車|中文|华语|華語)/u.test(text)) mandarin = true;
+      if (chineseLine || asksMandarinForm(text) || mrtCorrection.test(text) || /(?:被偷|地铁|地鐵|我坐|我搭|我在|下车|下車|中文|华语|華語)/u.test(text)) mandarin = true;
       if (/\bin English\b|\b(?:I|we|please|what|how|thanks for)\b/i.test(text) && !/\p{Script=Han}/u.test(text)) mandarin = false;
       if (stationReply) lastCompletedQuestion = undefined;
     } else if (domain === 'neighbour') {
       urgentIntake.capture(current, { urgent: false, ...safety });
     }
     const next = call.liveSpeech && domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
-    const answer = call.liveSpeech && voiceGuidanceForQuestion(current.text, domain, next, previousRecords);
+    const answer = call.liveSpeech && voiceGuidanceForQuestion(current.text, domain,
+      domain === 'neighbour' ? urgentIntake.referral() : next, previousRecords);
     if (domain === 'scam') {
       mentionedRecords = call.liveSpeech && !answer && mentionsScamRecords(callerAssertions(current.text, { omitReportedClaims: true }));
       const consumed = scam.receive(current, {
@@ -479,7 +481,7 @@ export function createSpfPolicy(call, {
         return;
       }
       if (domain === 'lost' && !currentSpeech && lostPlayback.getOutcome() && !mandarin &&
-          /\b(?:thanks for|thank you for|i(?:'| wi)ll do that)\b/i.test(text) && !text.includes('?')) {
+          /\b(?:thanks for|thank you for|(?:thank you|thanks)[, ]+goodbye|i(?:'| wi)ll do that)\b/i.test(text) && !text.includes('?')) {
         call.speak({ id: 'lost-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }
@@ -488,6 +490,7 @@ export function createSpfPolicy(call, {
         call.speak({ id: 'scam-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }
+      if (answer && domain === 'neighbour' && currentSpeech?.id === answer.id) return;
       if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
       const reply = answer?.text ??
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
@@ -611,7 +614,7 @@ export function createSpfPolicy(call, {
       if (next.kind === 'guidance' && !pendingForm && !currentSpeech &&
           canRetryMandarin(event, next.started, referralUtterance)) {
         const retry = lostPlayback.retryUnheardReferral(next.id);
-        if (retry) scheduleDecision(retry, true);
+        if (retry) scheduleDecision(retry, mandarinReferral);
       }
       if (active && next.kind === 'guidance' && event.reason !== 'superseded') project();
       if (!handoffActive && lostPlayback.relevantQuestion(next) &&
