@@ -16,7 +16,7 @@ Listening: Delegate silently. Normally ask the authorized question directly. Aft
 Interruption policy: Yield to the caller. Following a correction, discard superseded advice.
 Delegation policy: Delegate new requests, substantive evidence, corrections and follow-ups requiring facts. Wait for the verified update before giving procedural advice. A casual greeting or goodbye can be answered naturally.`;
 
-export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {}) {
+export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch, WebSocketClient = WebSocket } = {}) {
   async function open({ sdp, onEvent, onDisconnect, liveSpeech = false }) {
     if (!apiKey) throw providerError(503, 'GPT-Live is not configured on this server.', 'unconfigured');
     const headers = { Authorization: `Bearer ${apiKey}` };
@@ -51,7 +51,7 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {
     }
 
     const sidebandUrl = LIVE_URL.replace('https:', 'wss:') + '/' + encodeURIComponent(id) + '/attach';
-    const ws = new WebSocket(sidebandUrl, { headers, handshakeTimeout: 6_000, maxPayload: 256 * 1024 });
+    const ws = new WebSocketClient(sidebandUrl, { headers, handshakeTimeout: 6_000, maxPayload: 256 * 1024 });
     let closing = false;
     let closed = false;
     let confirmed = false;
@@ -99,7 +99,9 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch } = {
         if (closing || closed || confirmed) return closedPromise;
         closing = true;
         if (send({ type: 'session.close' })) {
-          closeTimer = setTimeout(() => ws.terminate(), 1500);
+          // Allow for sideband jitter after mic detachment. The handoff still
+          // requires session.closed and has its own 15-second connection deadline.
+          closeTimer = setTimeout(() => ws.terminate(), 4_000);
           closeTimer.unref?.();
         } else {
           ws.terminate();
