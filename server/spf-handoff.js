@@ -460,8 +460,12 @@ export function createSpfHandoff(call, {
     // The same notification survives an ordinary-to-urgent update.
     const report = supportedEvidence.map(({ eventId, start, end }) =>
       fragments.find(fragment => fragment.eventId === eventId)?.text.slice(start, end)).join('');
-    const notice = priority === 'urgent' && urgentNotice?.({ malay: directMalayReport(normalise(report)) }) || HANDOFF_NOTICE;
-    if (!upgrading && call.speak({ id: noticeId, text: notice, priority: 'urgent', deferDuringCallerTurn: notice !== HANDOFF_NOTICE }) === false) {
+    const malay = priority === 'urgent' && directMalayReport(normalise(report));
+    const notice = priority === 'urgent' && urgentNotice?.({ malay }) || HANDOFF_NOTICE;
+    if (!upgrading && call.speak({
+      id: noticeId, text: notice, priority: 'urgent', deferDuringCallerTurn: notice !== HANDOFF_NOTICE,
+      ...(malay && notice !== HANDOFF_NOTICE && { language: 'ms' }),
+    }) === false) {
       setNoticePlayback('unavailable');
     }
     if (transfer.status === 'waiting') waitForAnswer();

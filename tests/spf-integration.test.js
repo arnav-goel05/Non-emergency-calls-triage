@@ -1525,10 +1525,22 @@ test('a calm Malay report interrupts immediately without enrichment and a missed
   assert.deepEqual(urgent.handoff.evidenceIds, [first.event_id, last.event_id]);
   call.clock.tick(31);
   assert.equal((await call.speech()).text, 'Saya sedang menghubungi operator. Blok berapa?');
+  const request = async id => {
+    assert.equal((await call.caller('/media', { attempt: call.attempt, kind: 'live-speech', id })).status, 200);
+    return call.commands.at(-1);
+  };
+  const notice = await request('handoff-notice');
+  assert.match(notice.content, /Switch immediately to Malay only/);
+  assert.match(notice.content, /No thanks, acknowledgement/);
+  assert.ok(notice.content.endsWith('<say>Saya sedang menghubungi operator. Blok berapa?</say>'));
   await call.play('handoff-notice');
   call.clock.tick(90);
   assert.equal((await call.state()).handoff.status, 'missed');
-  assert.equal((await call.speech()).id, 'handoff-emergency-fallback');
+  const fallback = await call.speech();
+  assert.equal(fallback.id, 'handoff-emergency-fallback');
+  const command = await request(fallback.id);
+  assert.equal(command.type, 'session.instructions.append');
+  assert.ok(command.content.endsWith('<say>' + fallback.text + '</say>'));
 });
 
 test('negated, historical, quoted and hypothetical Malay statements do not establish current danger', async t => {

@@ -254,7 +254,14 @@ function renderOverview(data) {
   })[data.handoff.status] : conversationLabel || stateLabel(data.state, data.reason);
   const uncertain = conversationLabel && !recoveryWaiting.has(data.conversationStatus);
   const fields = [
-    ['Human handoff', requested ? 'Operator requested' : 'No handoff requested',
+    ['Human handoff', !requested ? 'No handoff requested' : ({
+      connecting: 'Connecting operator',
+      connected: 'Operator connected',
+      completed: 'Handoff completed',
+      missed: 'No answer',
+      failed: 'Connection failed',
+      disconnected: 'Disconnected',
+    })[data.handoff.status] ?? 'Operator requested',
       requested && (data.handoff.priority === 'urgent' ? 'red' : 'blue')],
     ['Urgency', urgency === 'uncertain' ? 'Uncertain' : urgency, urgencyTone || (active && 'amber')],
     ['Intent', label(data.intent, active ? 'Triaging…' : '—'), data.intent ? 'blue' : active && 'amber'],

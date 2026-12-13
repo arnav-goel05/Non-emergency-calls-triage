@@ -207,11 +207,19 @@ test('built-in view controls preserve live handoff audio and allow switching bef
     const isLive = state !== 'disconnected';
     snapshot = { ...snapshot, handoff: { ...snapshot.handoff, status: state } };
     Stream.current.dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) }));
+    assert.equal(document.getElementById('overview').children[0].children[1].textContent, {
+      connecting: 'Connecting operator', connected: 'Operator connected', disconnected: 'Disconnected',
+    }[state]);
     assert.equal(callerView.disabled, isLive, state);
     callerView.click();
     assert.equal(getRole(), isLive ? 'operator' : 'caller', state);
   }
   await flush();
+  operatorView.click();
+  await flush();
+  Stream.current.emit('snapshot', { ...snapshot, state: 'review', reason: 'hangup',
+    handoff: { transferId, status: 'completed', connectedOffsetMs: 45283, simulated: true } });
+  assert.equal(document.getElementById('overview').children[0].children[1].textContent, 'Handoff completed');
 });
 
 for (const view of ['caller', 'operator']) {
