@@ -70,15 +70,19 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         current.livePrompt = undefined;
         current.speechIds.add(prompt.id);
         const state = event.state === 'completed' ? 'completed' : event.state;
+        let confirmReply;
         if (state === 'completed' && prompt.firstCaption && prompt.lastCaption) {
-          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs, prompt.captionIds);
+          confirmReply = current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs, prompt.captionIds);
         }
         if (prompt.started || state === 'completed') {
           if (!prompt.started) void playback(current, {
             id: prompt.id, state: 'started', captionIds: prompt.captionIds,
           }, current.nativeText);
-          void playback(current, { id: prompt.id, state, reason: event.reason,
+          const completion = playback(current, { id: prompt.id, state, reason: event.reason,
             browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
+          // Keep replay timing synchronous, but only qualify the observation
+          // once the server has recorded this prompt's completed playback.
+          if (typeof confirmReply === 'function') void completion.then(ok => { if (ok) confirmReply(); });
         } else {
           void playback(current, { id: prompt.id, state, reason: event.reason }, current.nativeText);
         }
@@ -250,7 +254,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     // A scenario can hang up synchronously when it sees this completion.
     const report = queued(current, 'media', { kind: 'playback', ...values });
     scenarioOutput(current, values, text);
-    return report.catch(() => {});
+    return report.then(() => true, () => false);
   }
 
   function stopLocal(run) {
@@ -836,6 +840,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       current.microphone = microphone;
       const track = microphone.getAudioTracks()[0];
       track.enabled = false;
+      for (const name of ['mute', 'unmute']) {
+        track.addEventListener(name, () => current.replay?.interruptObservation(), { signal: current.abort.signal });
+      }
       track.addEventListener('ended', () => {
         if (run !== current) return;
         onError('The microphone disconnected.');

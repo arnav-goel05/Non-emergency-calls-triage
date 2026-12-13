@@ -72,3 +72,73 @@ test('reset cancels pending work and a failed or stalled measurement never queue
     if (sent.length) assert(sent[0].aborted);
   }
 });
+
+test('Atlas waits for successful prompt acknowledgement without holding up provider playback or caller observations', async t => {
+  const { createSpfReplayCapture } = await import('../public/spf-replay-capture.js');
+  const { createLivePlaybackTracker } = await import('../public/spf-voice.js');
+  const original = globalThis.AudioWorkletNode;
+  t.after(() => {
+    if (original) globalThis.AudioWorkletNode = original;
+    else delete globalThis.AudioWorkletNode;
+  });
+  globalThis.AudioWorkletNode = class {
+    port = {};
+    connect() {}
+    disconnect() {}
+  };
+  for (const outcome of ['completed', 'failed', 'reset']) {
+    const controller = new AbortController();
+    const sent = [];
+    const observer = createPauseObserver(value => sent.push(value), controller.signal);
+    const context = { currentTime: 0, audioWorklet: { addModule() {} } };
+    const replay = await createSpfReplayCapture(context, controller.signal, observer);
+    const batch = activity => replay.node.port.onmessage({ data: { activity, pcm: [0] } });
+    replay.node.port.onmessage({ data: { origin: 0, rate: 48000, windowSize: 480 } });
+    context.currentTime = 3.4;
+    replay.caption('caller', true);
+    const id = 'scam-check-transfer';
+    const prompt = { id, requested: true, captionIds: [] };
+    const current = { context, replay, livePrompt: prompt, nativeText: '', speechIds: new Set() };
+    const pending = Promise.withResolvers();
+    const events = [];
+    const tracker = createLivePlaybackTracker(current, (_, event) => {
+      events.push([event.id, event.state]);
+      return event.id === id && event.state === 'completed' ? pending.promise : Promise.resolve(true);
+    }, () => {});
+    context.currentTime = 5.7;
+    tracker.sample(true, 5700);
+    replay.caption('answer', false);
+    tracker.caption({ event_id: 'answer', delta: 'Did you transfer any money?' });
+    prompt.lastAudible = 8860;
+    tracker.sample(true, 8860);
+    tracker.sample(false, 10800);
+    assert.deepEqual(events.slice(-2), [[id, 'completed'], ['provider-1', 'completed']]);
+    batch(sample());
+    await flush();
+    batch(sample({ ai: true }));
+    await flush();
+    assert.deepEqual(sent.map(item => item.speaker), ['caller']);
+    if (outcome === 'reset') controller.abort();
+    pending.resolve(outcome !== 'failed');
+    await flush();
+    batch(new Uint8Array(100));
+    await flush();
+    assert.deepEqual(sent.map(item => item.speaker), outcome === 'completed' ? ['caller', 'assistant'] : ['caller']);
+    controller.abort();
+  }
+});
+
+test('a mic mute and unmute during a gap suppress that turn and allow a later natural pause', async () => {
+  const sent = [];
+  const observer = createPauseObserver(value => sent.push(value), new AbortController().signal);
+  observer.caller('muted', 3400);
+  observer.interrupt(1200);
+  observer.interrupt(2400);
+  observer.batch(sample(), 10);
+  await flush();
+  assert.deepEqual(sent, []);
+  observer.caller('clean', 8900);
+  observer.batch(sample(), 10);
+  await flush();
+  assert.deepEqual(sent.map(item => item.ids), [['clean']]);
+});

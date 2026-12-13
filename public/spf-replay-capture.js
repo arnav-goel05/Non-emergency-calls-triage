@@ -99,7 +99,9 @@ export async function createSpfReplayCapture(context, signal, observer) {
     providerTurn(first, last, start, end, ids) {
       if (!stopped && captions.has(first) && captions.has(last) && providerTurns.length < 600) {
         providerTurns.push([first, last, start, end]);
-        if (ids && origin !== undefined) observer?.reply(ids, elapsed(start), elapsed(end));
+        if (ids && origin !== undefined && observer) return () => {
+          if (!stopped && !signal.aborted) observer?.reply(ids, elapsed(start), elapsed(end));
+        };
       }
     },
     async finish() {
