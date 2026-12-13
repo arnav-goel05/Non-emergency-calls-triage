@@ -1,5 +1,12 @@
 const informationRequest = /\b(?:what (?:does|should|do|can|will|information|details|time)|(?:can|could|will) (?:i|you)|how (?:can|do|should)|where (?:can|do|should)|do i (?:have|need)|should i (?:keep|save)|who (?:do|should|can))\b/i;
 
+const recordsStatement = /\bi(?: (?:still have|have|saved|kept|took)|'ve got) (?:the |a |my |some )?(?:(?:whatsapp|transfer|transaction|payment) )?(?:chats?|screenshots?|messages?|records?)\b/i;
+const recordsFollowUp = /^\s*(?:and |so )?should i (?:keep|save) (?:both|it|them|those)[?.!\s]*$/i;
+
+export function mentionsScamRecords(assertions) {
+  return recordsStatement.test(assertions);
+}
+
 const guidance = [
   {
     domain: 'lost',
@@ -14,6 +21,7 @@ const guidance = [
   },
   {
     domain: 'scam',
+    followUp: recordsFollowUp,
     matches: /\b(?:what (?:evidence|details|records|screenshots)|(?:evidence|records|screenshots) (?:should|do|can) i|should i (?:keep|save) (?:(?:the|my|a) )?(?:(?:whatsapp|transfer|transaction|payment) )?(?:chats?|screenshots?|messages?|records?)|(?:chat|screenshot|transfer record).*\bshould i keep (?:both|it|them)|what should i (?:include|prepare|keep))\b/i,
     answer: () => ({
       source: 'https://www.scamshield.gov.sg/important-information-for-police-report/',
@@ -33,10 +41,11 @@ export function asksForVoiceGuidance(text) {
   return informationRequest.test(text);
 }
 
-export function voiceGuidanceForQuestion(text, domain, next) {
+export function voiceGuidanceForQuestion(text, domain, next, previousRecords = false) {
   if (!asksForVoiceGuidance(text)) return;
   for (const entry of guidance) {
-    if ((!entry.domain || entry.domain === domain) && entry.matches.test(text)) {
+    if (entry.domain && entry.domain !== domain) continue;
+    if (entry.matches.test(text) || previousRecords && entry.followUp?.test(text)) {
       const answer = entry.answer(next);
       if (answer) return answer;
     }

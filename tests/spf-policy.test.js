@@ -187,6 +187,55 @@ for (const interrupted of [true, false]) {
   });
 }
 
+for (const pause of [447, 1_100]) {
+  test(`live evidence question after a ${pause} ms hesitation supersedes the interrupted draft offer`, () => {
+    const run = fixture({ liveSpeech: true });
+    run.fragment('I was scammed. I transferred money by PayNow ten minutes ago.');
+    run.advance(850);
+    run.playback('scam-bank-first', 'started');
+    run.playback('scam-bank-first', 'completed');
+    run.playback('scam-offer-report-draft', 'started');
+    run.media('speech_started');
+    run.playback('scam-offer-report-draft', 'interrupted', undefined, 'local_interruption');
+    run.fragment('I have the WhatsApp messages and a screenshot of the transfer.');
+    run.media('speech_ended');
+    run.advance(850 + pause);
+    run.media('speech_started');
+    run.fragment(' Should I keep both?');
+    run.media('speech_ended');
+    run.advance(850 + pause + 950);
+    assert.match(run.speech.at(-1).id, /^scam-evidence-answer:/);
+    assert.equal(run.speech.filter(({ id }) => id.startsWith('scam-evidence-answer:')).length, 1);
+    if (pause === 1_100) assert.deepEqual(run.cancellations, ['superseded']);
+    assert.equal(run.state.outcome.status, 'guidance-given');
+  });
+}
+
+test('a bare follow-up cannot reuse quoted records, another call or an earlier topic', () => {
+  function start() {
+    const run = fixture({ liveSpeech: true });
+    run.fragment('I was scammed. I transferred money.');
+    run.advance(850);
+    run.playback('scam-bank-first', 'started');
+    run.playback('scam-bank-first', 'completed');
+    return run;
+  }
+  const first = start();
+  first.fragment('I have the WhatsApp messages and a screenshot.');
+  first.advance(1_700);
+  const second = start();
+  second.fragment('Should I keep both?');
+  second.advance(1_700);
+  second.fragment('The scammer said “I have the WhatsApp messages and a screenshot.”');
+  first.fragment('I have two phones.');
+  for (const run of [first, second]) {
+    run.advance(2_550);
+    run.fragment('Should I keep both?');
+    run.advance(3_400);
+    assert.equal(run.speech.some(({ id }) => id.startsWith('scam-evidence-answer:')), false);
+  }
+});
+
 test('an interruption without a new question still retries the live draft offer once', () => {
   const run = fixture({ liveSpeech: true });
   run.fragment('I was scammed. I transferred money.');

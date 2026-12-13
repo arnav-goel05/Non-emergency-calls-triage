@@ -9,7 +9,7 @@ import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
 import { createSpfRecovery, SPF_RECOVERY_PROMPTS } from './spf-recovery.js';
 import { createSpfLocationProjection } from './spf-triage-location.js';
 import { createSpfUrgentIntake } from './spf-urgent-intake.js';
-import { asksForVoiceGuidance, voiceGuidanceForQuestion } from './spf-voice-guidance.js';
+import { asksForVoiceGuidance, mentionsScamRecords, voiceGuidanceForQuestion } from './spf-voice-guidance.js';
 import { createScamIntake, isScamIntake } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
@@ -145,6 +145,7 @@ export function createSpfPolicy(call, {
   let neighbourResumptions = 0;
   let neighbourRetry = false;
   let awaitingAlightingStation;
+  let mentionedRecords = false;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -330,6 +331,9 @@ export function createSpfPolicy(call, {
     const micOnsetMs = speechActivity?.browserTimeMs;
     firstExcerptActivity = undefined;
     latestExcerptActivity = undefined;
+    // Only the next caller excerpt may refer back to records, including across a VAD pause.
+    const previousRecords = mentionedRecords;
+    mentionedRecords = false;
     const stale = last.offsetMs < latestOffset;
     const streamId = `caller:excerpt-${++utterance}`;
     // Confirmation uses the excerpt's first onset. Recovery matches each burst
@@ -421,8 +425,9 @@ export function createSpfPolicy(call, {
       urgentIntake.capture(current, { urgent: false, ...safety });
     }
     const next = call.liveSpeech && domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
-    const answer = call.liveSpeech && voiceGuidanceForQuestion(current.text, domain, next);
+    const answer = call.liveSpeech && voiceGuidanceForQuestion(current.text, domain, next, previousRecords);
     if (domain === 'scam') {
+      mentionedRecords = call.liveSpeech && !answer && mentionsScamRecords(callerAssertions(current.text, { omitReportedClaims: true }));
       const consumed = scam.receive(current, {
         question: afterQuestion ? question : undefined,
         canConfirmDraft: followsBrowserPlayback,
