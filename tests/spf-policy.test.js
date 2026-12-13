@@ -1115,10 +1115,29 @@ function afterTransferQuestion(statement) {
   return run;
 }
 
+test('Tamil money sent through an unclear provider retains timing without guessing the method', () => {
+  const timing = 'சுமார் பத்து நிமிடங்களுக்கு முன்பு';
+  const statement = 'ஆமாம், நான் பேநேங் மூலம் பணம் அனுப்பினேன் ' + timing;
+  const run = afterTransferQuestion(statement);
+  const rows = Object.fromEntries(scamRows(run.state).map(row => [row.label, row]));
+  assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  assert.equal(rows['Money transfer'].value, 'Transferred');
+  assert.equal(rows['Money transfer'].evidence[0].text, statement);
+  assert.equal(rows['Transfer timing'].value, 'about ten minutes ago');
+  assert.equal(rows['Transfer timing'].evidence[0].text, timing);
+  assert.equal(rows.Method, undefined);
+  for (const reply of ['நான் பேநேங் மூலம் ஸ்கிரீன்ஷாட் அனுப்பினேன்', 'நான் பேநேங் மூலம் அனுப்பினேன்']) {
+    assert.deepEqual(afterTransferQuestion(reply).state.nextSteps, [], reply);
+  }
+});
+
 test('a final Tamil denial supersedes an affirmative and its transfer details', () => {
   for (const [lead, denial] of [
     ['ஆமாம். ', 'ஆனால் நான் பணம் அனுப்பவில்லை'],
     ['ஆமாம். ', 'நான் பணம் அனுப்பவே இல்லை'],
+    ['ஆமாம். ', 'நான் பணம் அனுப்பவே இல்லைங்க'],
+    ['ஆமாம். ', 'பணம் எதையும் அனுப்பவில்லை'],
+    ['ஆமாம். ', 'நான் பேநேங் மூலம் பணம் அனுப்பவில்லை'],
     ['ஆமாம். ', 'நான் பணம் எதுவும் அனுப்பவில்லை'],
     ['ஆமாம். ', 'நான் எந்தப் பணமும் அனுப்பவில்லை'],
     ['Yes. PayNow மூலமா. ஒரு பத்து நிமிஷம் ஆச்சு. ', 'ஆனால் நான் எந்த பணமும் அனுப்பவேயில்லை'],

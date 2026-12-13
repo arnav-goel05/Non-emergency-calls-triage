@@ -10,8 +10,8 @@ const yesVia = new RegExp(String.raw`^\s*yes[,.!…;\s]+(${via.source})$`, 'iu')
 const numbers = { ஐந்து: 'five', அஞ்சு: 'five', பத்து: 'ten', பதினைந்து: 'fifteen', இருபது: 'twenty' };
 const elapsed = /(?<about>ஒரு\s+|சுமார்\s+|கிட்டத்தட்ட\s+)?(?<number>ஐந்து|அஞ்சு|பத்து|பதினைந்து|இருபது|\d{1,3})\s*நிமி(?:ஷ|ட)(?:ம்|ங்கள்|ங்களுக்கு|த்துக்கு|த்திற்குப்?)?\s*(?:ஆச்சு|ஆகிறது|ஆகுது|ஆகிவிட்டது|முன்னாடி|முன்பு|முன்)/u;
 const payment = /^(?:பணம்|பணத்தை|காசு|காசை)\s*/u;
-const anyPayment = /^(?:(?:எந்த(?:ப்)?\s*)?பணமும்|எந்த(?:க்)?\s*காசும்|(?:பணம்|காசு)\s+(?:எதுவும்|ஏதும்))\s+/u;
-const negative = /^(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)(?:வே(?:\s*இல்லை|யில்லை)|(?:வே)?(?:வில்லை|ல|லை|வில்லைங்க|லே|லங்க|லையே))$/u;
+const anyPayment = /^(?:(?:எந்த(?:ப்)?\s*)?பணமும்|எந்த(?:க்)?\s*காசும்|(?:பணம்|காசு)\s+(?:எதுவும்|எதையும்|ஏதும்))\s+/u;
+const negative = /^(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)(?:வே(?:\s*இல்லை|யில்லை)(?:ங்க)?|(?:வே)?(?:வில்லை|ல|லை|வில்லைங்க|லே|லங்க|லையே))$/u;
 const positive = /^(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
 const yes = /^(?:ஆமா(?:ம்|ங்க)?|ஆம்|yes)(?:[,.!…\s]+|$)/iu;
 const no = /^(?:இல்லை|இல்ல|இல்லங்க|no)(?:[,.!…\s]+|$)/iu;
@@ -26,12 +26,14 @@ function transferStatement(statement, answering) {
   const body = words.replace(yes, '').replace(no, '').replace(adverb, '')
     .replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '').replace(adverb, '');
   const method = via.exec(body);
-  const object = body.replace(via, '').trim();
+  // An unclear provider can precede explicit money, but cannot establish a method or imply money.
+  const object = method ? body.replace(via, '').trim()
+    : body.replace(/^[\p{L}\p{M}\d-]+\s+(?:மூலம்|மூலமா(?:க)?|வழியா(?:க)?)\s+/u, '');
   const anyMoney = anyPayment.test(object);
   const verb = object.replace(anyMoney ? anyPayment : payment, '').replace(adverb, '');
   // A bare verb can answer the transfer question, but an explicit object
   // such as a screenshot must never inherit "money" from the question.
-  if (anyMoney || payment.test(object) || method || answering) {
+  if (anyMoney || payment.test(object) || method || (answering && object === body)) {
     if (negative.test(verb)) return { status: 'not_transferred' };
     if (!anyMoney && positive.test(verb)) return { status: 'transferred', method };
   }
