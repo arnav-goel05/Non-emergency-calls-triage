@@ -112,12 +112,16 @@ const callerAnswers = [
 // A standalone “I understand,” can still introduce actual guidance.
 const callerRecap = /\b(?:i (?:hear you|understand|see|know)(?=\s+\w)|you(?:'re| are| were)? (?:asking|wondering|asked|said|mentioned|want to know))\b/i;
 
-function hasDelivery(text, matches) {
-  return text.replace(/[’‘]/g, "'").split(/[.!?…;]+|\bbut\b/i).some(sentence =>
-    !callerRecap.test(sentence) && sentence.split(/[,—:]+/).some(part => matches(withoutListeningCue(part))));
+function hasDelivery(text, matches, final = false) {
+  return text.replace(/[’‘]/g, "'").split(/[.!?…;]+|\bbut\b/i).some((sentence, index, sentences) => {
+    if (callerRecap.test(sentence)) return false;
+    const complete = final || index < sentences.length - 1;
+    return sentence.split(/[,—:]+/).some((part, i, parts) =>
+      matches(withoutListeningCue(part), complete && i === parts.length - 1));
+  });
 }
 
-function repeatRequest(clause) {
+function repeatRequest(clause, endsSentence) {
   // Match the caller's requested action from the start of the clause. Atlas
   // offering to repeat itself or excusing a repeat cannot advance recovery.
   const action = clause.replace(/^would you mind (repeat|say|try)ing\b/i, '$1')
@@ -126,7 +130,9 @@ function repeatRequest(clause) {
   if (/^repeat\b/i.test(action)) {
     return action !== clause || /^repeat (?:that|it|this|your|the|please|once|again)\b/i.test(action);
   }
-  if (/^try again\b/i.test(action)) return true;
+  // “Try again” can still become “Try again later” until the sentence ends.
+  if (/^try again$/i.test(action)) return endsSentence;
+  if (/^go over (?:it|that|this) (?:again|once more|one more time)\b/i.test(action)) return true;
   if (/^say (?:it|that|this) (?:again|once (?:more|again)|one more time|(?:a (?:bit|little) )?(?:slower|louder|more (?:clearly|slowly)))\b/i.test(action)) return true;
 
   const mandarin = clause.replace(/\s/g, '');
@@ -135,13 +141,13 @@ function repeatRequest(clause) {
   return /^(?:தயவு செய்து |தயவுசெய்து )?(?:நீங்கள் |நீங்க )?(?:மீண்டும்|மறுபடியும்|இன்னொரு முறை|மறுபடி|இன்னொரு தடவை|ஒரு முறை|திரும்ப) (?:சொல்ல(?:ுங்கள்|ுங்க| முடியுமா|லாமா)|கூற(?:ுங்கள்| முடியுமா))/u.test(clause);
 }
 
-function hasRepeatRequest(text) {
+function hasRepeatRequest(text, final) {
   // Keep the hesitation in “a bit more, once more” in the same clause.
   const caption = text.normalize('NFC').replace(/[。！？]/g, '.').replace(/，/g, ',')
     .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more');
   // “What you said” is the object here. Keep any preceding recap intact.
   const request = caption.replace(/\b(repeat(?:ing)?|say(?:ing)?) what you (?:just )?said\b/gi, '$1 that');
-  return hasDelivery(request, repeatRequest);
+  return hasDelivery(request, repeatRequest, final);
 }
 
 const promptChecks = [
@@ -156,7 +162,7 @@ const promptChecks = [
   [/^neighbour-intake/, /\b(?:happening|going on|happened|now)\b/i],
 ];
 
-export function matchesLivePrompt({ id }, text) {
+export function matchesLivePrompt({ id }, text, { final = false } = {}) {
   if (id === 'scam-check-transfer:clarify') return hasDelivery(text, tamilTransferQuestion);
   const route = id.split(':')[0].replace(/^(scam-report-(?:ready|correction))-\d+$/, '$1');
   if (Object.hasOwn(scamQuestions, route) || Object.hasOwn(scamAdvice, route)) {
@@ -164,7 +170,7 @@ export function matchesLivePrompt({ id }, text) {
   }
   // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
-  if (route === 'recovery-repeat-request') return hasRepeatRequest(text);
+  if (route === 'recovery-repeat-request') return hasRepeatRequest(text, final);
   if (route === 'caller-answer') {
     return hasDelivery(text, clause => callerAnswers.some(pattern => pattern.test(clause)));
   }

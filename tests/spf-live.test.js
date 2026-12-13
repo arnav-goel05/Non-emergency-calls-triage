@@ -630,6 +630,22 @@ test('repeat recovery requires a request directed at the caller in the establish
   ]) assert.equal(matchesLivePrompt(prompt, caption), false, caption);
 });
 
+test('repeat recovery distinguishes a request now from a deferred retry as captions stream', async () => {
+  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
+  const prompt = { id: 'recovery-repeat-request' };
+  for (const caption of ['Try again later.', 'Please try again tomorrow.', 'Could you try again, later?',
+    'I can go over that again.', 'Could you go over that']) {
+    for (let end = 1; end <= caption.length; end++) {
+      const prefix = caption.slice(0, end);
+      assert.equal(matchesLivePrompt(prompt, prefix), false, prefix);
+    }
+    assert.equal(matchesLivePrompt(prompt, caption, { final: true }), false, caption);
+  }
+  assert.equal(matchesLivePrompt(prompt, 'Please try again', { final: true }), true);
+  assert.equal(matchesLivePrompt(prompt, 'Could you go over that again?'), true);
+  assert.equal(matchesLivePrompt(prompt, 'I missed that. Could you go over that again'), true);
+});
+
 test('a description of repeat requests never releases recovery audio while streaming', async () => {
   const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
   const caption = 'Repeat requests are unnecessary.';

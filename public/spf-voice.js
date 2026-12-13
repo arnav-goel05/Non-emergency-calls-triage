@@ -90,7 +90,7 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
       prompt.firstAudible = prompt.lastAudible = current.context.currentTime * 1000;
     }
     if (prompt?.segment === event.id && event.state !== 'started') {
-      const matched = matchesLivePrompt(prompt, current.nativeText);
+      const matched = matchesLivePrompt(prompt, current.nativeText, { final: event.state === 'completed' });
       if (event.state !== 'completed' || matched) {
         current.livePrompt = undefined;
         current.speechIds.add(prompt.id);
