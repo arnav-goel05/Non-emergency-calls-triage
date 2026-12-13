@@ -1,3 +1,4 @@
+import { transcriptGroups } from '../public/spf-turns.js';
 import { createOperatorTranslations } from './spf-translations.js';
 import { createSpfReplay, maxReplayBytes } from './spf-replay.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -142,13 +143,47 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       observability.emit({ sessionId: id, category: event.split('.')[0], event, payload: safe, level });
     };
 
+    const pauses = new Map();
+
+    function pausedTurn(data, speaker, ids) {
+      const timed = new Map(data.replay?.intervals.map(item => [item.eventId, item.startMs]));
+      return transcriptGroups(data.transcript, timed, data.handoff).flat().find(group =>
+        group.streamId === speaker + ':provider' && group.fragments.length === ids.length &&
+        group.fragments.every((part, i) => part.eventId === ids[i] && !part.unrecorded) &&
+        (!data.replay || timed.has(ids[0]) && timed.has(ids.at(-1))));
+    }
+
+    function observePause({ speaker, ids, durationMs, pauseMs }) {
+      if (state !== 'active' || replayClosed || !['caller', 'assistant'].includes(speaker) || pauses.has(speaker) ||
+          !Array.isArray(ids) || !ids.length || ids.length > 256 || !ids.every(providerId) ||
+          !Number.isInteger(pauseMs) || pauseMs < 900 || pauseMs > 1550 ||
+          !Number.isInteger(durationMs) || durationMs < pauseMs + 1200 || durationMs > 20_000) return;
+      const group = pausedTurn(originalSnapshot('operator'), speaker, ids);
+      if (!group) return;
+      const span = group.fragments.at(-1).endMs - group.fragments[0].offsetMs;
+      if (!Number.isFinite(span) || Math.abs(durationMs - span) > 550) return;
+      if (speaker === 'assistant' && ![...spokenCaptions].some(([id, spoken]) =>
+        playout.get(id)?.state === 'completed' && spoken.ids.length === ids.length &&
+        spoken.ids.every((event, i) => event === ids[i]))) return;
+      pauses.set(speaker, ids);
+      sse.broadcast(id, 'snapshot', role => role === 'operator' ? snapshot(role) : null);
+    }
+
     const translations = createOperatorTranslations(provider.translate, () => {
       if (state !== 'reset') sse.broadcast(id, 'snapshot', role => role === 'operator' ? snapshot(role) : null);
     });
 
     function snapshot(role = 'operator') {
       const data = originalSnapshot(role);
-      return role === 'operator' && state !== 'reset' ? translations.project(data, attempt) : data;
+      if (role !== 'operator' || state === 'reset') return data;
+      const view = translations.project(data, attempt);
+      if (!pauses.size) return view;
+      // Recheck after late fragments, transfer boundaries and replay alignment.
+      const observations = {};
+      for (const [speaker, ids] of pauses) {
+        if (pausedTurn(view, speaker, ids)) observations[ids[0]] = 'Long pause';
+      }
+      return { ...view, observations };
     }
 
     function originalSnapshot(role = 'operator') {
@@ -514,6 +549,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       finish(cause);
       state = 'reset';
       translations.reset();
+      pauses.clear();
       notify({ type: 'call', state, reason: cause });
       sse.broadcast(id, 'reset', { id });
       sse.closeSession(id, cause);
@@ -790,6 +826,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     function media(body) {
       assertAttempt(body);
+      if (body.kind === 'pause') {
+        observePause(body);
+        return { ok: true };
+      }
       if (body.kind === 'playback') return playback(body);
       if (body.kind === 'live-speech') return requestLiveSpeech(body.id);
       if (body.kind === 'primary' && primaryMediaStates.has(body.state)) {

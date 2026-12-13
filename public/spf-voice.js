@@ -1,3 +1,4 @@
+import { createPauseObserver } from './spf-observations.js';
 import { ATLAS_DISCLOSURE, matchesLivePrompt, needsVerifiedLiveSpeech, verifiesLiveSpeech } from './spf-live-lines.js';
 import { createSpfReplayCapture } from './spf-replay-capture.js';
 
@@ -70,7 +71,7 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         current.speechIds.add(prompt.id);
         const state = event.state === 'completed' ? 'completed' : event.state;
         if (state === 'completed' && prompt.firstCaption && prompt.lastCaption) {
-          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs);
+          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs, prompt.captionIds);
         }
         if (prompt.started || state === 'completed') {
           if (!prompt.started) void playback(current, {
@@ -845,7 +846,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       current.micMeter = makeMeter(current.context, microphoneSource);
       if (current.transport && current.context.audioWorklet) {
         try {
-          current.replay = await createSpfReplayCapture(current.context, current.replayAbort.signal);
+          const observer = createPauseObserver((measurement, signal) =>
+            current.request('media', { kind: 'pause', attempt: current.attempt, ...measurement }, { signal }), current.abort.signal);
+          current.replay = await createSpfReplayCapture(current.context, current.replayAbort.signal, observer);
         } catch { /* Continue the call when this browser cannot capture replay. */ }
         if (run !== current) return;
       }
@@ -886,7 +889,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         }
         if (current.checkedCaption === undefined &&
             (event?.type === 'session.input_transcript.delta' || event?.type === 'session.output_transcript.delta')) {
-          current.replay?.caption(event.event_id);
+          current.replay?.caption(event.event_id, event.type === 'session.input_transcript.delta');
         }
       });
       peer.addEventListener('track', ({ track: audioTrack }) => {
@@ -933,6 +936,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           element.addEventListener(name, () => {
             if (!current.mediaReady || current.providerClosed || current.providerClosing || remoteAudio.paused) return;
             current.remoteStalled = true;
+            current.replay?.interruptObservation();
             const stopped = current.tracker.stalled();
             if (stopped) current.stalledProvider = stopped;
             muteProvider(current, true);
@@ -1050,6 +1054,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     try {
       await new Promise((resolve, reject) => {
         const cancel = () => {
+          current.replay?.interruptObservation();
           source.stop();
           reject(active.reason);
         };
@@ -1075,6 +1080,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
   function setMuted(next) {
     if (!run?.microphone) return;
+    if (run.muted !== next) run.replay?.interruptObservation();
     run.muted = next;
     for (const track of run.microphone.getAudioTracks()) track.enabled = run.mediaReady && !next;
     void media(run, next ? 'muted' : 'unmuted');

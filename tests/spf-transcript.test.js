@@ -233,6 +233,13 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   bubble.listeners.get('click')({ target: { closest: () => bubble.children[1] } });
   assert.deepEqual(seeks.slice(-2), [800, 975]);
 
+  view.render({ ...tamil, translations: { first: { language: 'ta', english: 'I’m scared.' } },
+    observations: { first: 'Long pause' } });
+  assert.deepEqual(container.children[0].children[1].children.map(tag => tag.textContent), ['Tamil', 'Long pause']);
+  view.render({ transcript: fragments, details: [current], observations: { corrected: 'Long pause' } });
+  assert.deepEqual(container.children[2].children[1].children.map(tag => tag.textContent), ['MRT line · Downtown Line', 'Long pause']);
+  assert.equal(container.children[1].children.length, 2);
+
   view.render({ transcript: fragments, reason: 'no_response' });
   const ending = container.children.at(-1).children[0];
   assert.equal(ending.textContent, 'No response · unresolved');

@@ -3254,3 +3254,80 @@ test('operator SSE finishes Tamil translations during review without changing ro
   assert.deepEqual(ready.nextSteps, pending.nextSteps);
   assert.equal((await call.caller()).data.translations, undefined);
 });
+
+test('pause observations require the active caller attempt and disappear on caption regrouping or reset', async t => {
+  const call = await scenario(t);
+  const event = call.fragment('I left my bag on a train.', 'input', 0, 3200);
+  const body = { attempt: call.attempt, kind: 'pause', speaker: 'caller', ids: [event.event_id], durationMs: 3200, pauseMs: 1200 };
+  assert.equal((await call.operator('/media', body)).status, 403);
+  assert.equal((await call.caller('/media', { ...body, attempt: 'b'.repeat(32) })).status, 409);
+  for (const invalid of [{ ids: ['unknown'] }, { speaker: 'assistant' }, { durationMs: 4300 }, { pauseMs: 500 }]) {
+    await call.caller('/media', { ...body, ...invalid });
+    assert.equal((await call.state()).observations, undefined);
+  }
+  const stream = await call.operatorEvents();
+  t.after(() => stream.close());
+  await call.caller('/media', body);
+  const tagged = await stream.until(state => state.observations);
+  assert.deepEqual(tagged.observations, { [event.event_id]: 'Long pause' });
+  await call.caller('/media', body);
+  assert.equal((await call.caller()).data.observations, undefined);
+  call.fragment(' Just now.', 'input', 3200, 3800);
+  assert.deepEqual((await call.state()).observations, {});
+  await call.operator('/reset', {});
+  assert.equal((await call.caller('/media', body)).status, 404);
+});
+
+test('absent and incorrect pause measurements leave routine speech and urgent takeover unchanged', async t => {
+  for (const enabled of [false, true]) {
+    const call = await scenario(t);
+    const event = call.fragment('My neighbour is making noise.', 'input', 0, 3200);
+    if (enabled) await call.caller('/media', {
+      attempt: call.attempt, kind: 'pause', speaker: 'caller', ids: [event.event_id],
+      durationMs: 3200, pauseMs: 1200, label: 'Danger',
+    });
+    call.clock.tick(31);
+    assert.equal((await call.speech()).id, 'neighbour-intake');
+    await call.play('neighbour-intake');
+    const danger = call.fragment('He is kicking my door right now.');
+    const state = await call.state();
+    assert.equal(state.handoff.priority, 'urgent');
+    assert.deepEqual(state.handoff.evidenceIds, [danger.event_id]);
+    assert.equal((await call.speech()).id, 'handoff-notice');
+  }
+});
+
+test('completed live reply and caller pause survive replay in transcript order even if the reply measurement arrives first', async t => {
+  const call = await scenario(t, { liveSpeech: true });
+  const send = body => call.caller('/media', { attempt: call.attempt, ...body });
+  const input = call.fragment('I think I was scammed on WhatsApp.', 'input', 1000, 4200).event_id;
+  call.clock.tick(4300);
+  const { id } = await call.speech();
+  assert.equal(id, 'scam-check-transfer');
+  await send({ kind: 'live-speech', id });
+  await call.playback('provider-1', 'started');
+  const output = call.fragment('Did you transfer any money?', 'output', 5000, 8200).event_id;
+  const report = (speaker, event) => send({ kind: 'pause', speaker, ids: [event], durationMs: 3200, pauseMs: 1200 });
+  const playback = state => send({ kind: 'playback', id, state, captionIds: [output] });
+  await playback('started');
+  await report('assistant', output);
+  assert.equal((await call.state()).observations, undefined);
+  call.clock.tick(3200);
+  await playback('completed');
+  await call.playback('provider-1', 'completed');
+  await report('assistant', output);
+  await report('caller', input);
+  const expected = { [input]: 'Long pause', [output]: 'Long pause' };
+  assert.deepEqual((await call.state()).observations, expected);
+  await call.hangup();
+  const provider = [[5000, 6000], [7200, 8200]];
+  const media = replayBody({
+    durationMs: 9000, offerOffsetMs: 0, waveform: Array(140).fill(20),
+    caller: [[1000, 2000], [3200, 4200]], provider, rawProvider: provider, application: [],
+    local: [], captions: [[input, 4300], [output, 8300]], providerTurns: [[output, output, 5000, 8200]],
+  });
+  assert.equal((await call.uploadReplay(media.body)).status, 201);
+  const review = await call.state();
+  assert.deepEqual(review.observations, expected);
+  assert.deepEqual(review.replay.intervals.map(item => item.eventId), [input, input, output, output]);
+});

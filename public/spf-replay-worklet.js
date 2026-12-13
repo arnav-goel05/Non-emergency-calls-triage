@@ -46,6 +46,7 @@ class SpfReplayCapture extends AudioWorkletProcessor {
       const ai = provider?.[index] ?? 0;
       const app = application?.[index] ?? 0;
       const raw = rawProvider?.[index] ?? 0;
+      if (Math.abs(mic) >= 0.999 || Math.abs(ai) >= 0.999) this.clipped = true;
       this.energy[0] += mic * mic;
       this.energy[1] += ai * ai;
       this.energy[2] += app * app;
@@ -67,6 +68,9 @@ class SpfReplayCapture extends AudioWorkletProcessor {
         if (this.energy[1] > samples * 0.002 ** 2) mask |= 2;
         if (this.energy[2] > samples * 0.002 ** 2) mask |= 4;
         if (this.energy[3] > samples * 0.002 ** 2) mask |= 8;
+        if (this.clipped) mask |= 16;
+        if (this.energy[0] > samples * 0.04 ** 2 || this.energy[1] > samples * 0.025 ** 2) mask |= 32;
+        this.clipped = false;
         this.activity[this.windows++] = mask;
         this.energy.fill(0);
       }

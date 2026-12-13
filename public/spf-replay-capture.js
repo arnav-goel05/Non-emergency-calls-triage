@@ -38,7 +38,7 @@ function wavHeader(rate, length) {
   return header;
 }
 
-export async function createSpfReplayCapture(context, signal) {
+export async function createSpfReplayCapture(context, signal, observer) {
   await context.audioWorklet.addModule('/spf-replay-worklet.js');
   if (signal.aborted) return;
   const node = new AudioWorkletNode(context, 'spf-replay-capture', {
@@ -65,6 +65,12 @@ export async function createSpfReplayCapture(context, signal) {
     if (data.pcm && data.pcm.length) {
       chunks.push(data.pcm);
       activity.push(data.activity);
+      if (!stopped && observer) {
+        try { observer.batch(data.activity, windowSize / rate * 1000); }
+        catch { observer = undefined; }
+      }
+      // Discard the observer-only quality bits before retaining replay activity.
+      for (let i = 0; i < data.activity.length; i++) data.activity[i] &= 15;
     }
     if (data.ended) close();
   };
@@ -77,23 +83,29 @@ export async function createSpfReplayCapture(context, signal) {
   const elapsed = time => Math.round(time - origin);
   return {
     node,
+    interruptObservation() {
+      if (!stopped && origin !== undefined) observer?.interrupt(elapsed(now()));
+    },
     noteUnrecordedApplicationAudio() { if (!stopped) missingApplicationAudio = true; },
     offered: () => { offerAt = now(); },
-    caption(id) {
+    caption(id, caller) {
       if (!stopped && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && captions.size < 6000 && !captions.has(id)) {
         captions.set(id, now());
+        if (caller && origin !== undefined) observer?.caller(id, elapsed(captions.get(id)));
       }
     },
     startLocal: (id, start = now()) => { if (!stopped) local.set(id, start); },
     endLocal: id => { if (!stopped && local.has(id)) localEnded.set(id, now()); },
-    providerTurn(first, last, start, end) {
+    providerTurn(first, last, start, end, ids) {
       if (!stopped && captions.has(first) && captions.has(last) && providerTurns.length < 600) {
         providerTurns.push([first, last, start, end]);
+        if (ids && origin !== undefined) observer?.reply(ids, elapsed(start), elapsed(end));
       }
     },
     async finish() {
       if (stopped || signal.aborted) return;
       stopped = true;
+      observer?.clear();
       cutoff = now();
       node.port.postMessage('stop');
       let timer;
