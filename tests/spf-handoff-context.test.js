@@ -137,3 +137,51 @@ test('reported requests and sentences inside quotes cannot change a caller prefe
     ], text);
   }
 });
+
+test('acknowledgements and auxiliary replies need meaningful content to signal a switch', () => {
+  for (const text of ['Oh, I see.', 'Yes, I can.', 'No, I can’t.', 'Yeah, I will.', 'Okay, I understand.']) {
+    assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay, turn(3, text)] }), [
+      { label: 'Language', value: 'Malay · observed', anchors: ['e2'] },
+    ], text);
+  }
+  assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay, turn(3, 'Yes, I can hear him.')] }), [
+    { label: 'Language', value: 'English · switched from Malay', anchors: ['e3', 'e2'] },
+  ]);
+});
+
+test('quoted caller speech stays masked across separate bubbles until the closing mark', () => {
+  const transcript = [turn(1, 'Tamil please.'), turn(2, 'He said “Wait.'), turn(3, 'English please.'), turn(4, 'Come here.”')];
+  for (const translations of [{}, { e3: { status: 'ready', language: 'ms', english: 'English please.' } }]) {
+    assert.deepEqual(handoffContext({ handoff, transcript, translations }), [
+      { label: 'Language', value: 'Tamil · caller preference', anchors: ['e1'] },
+    ]);
+  }
+  transcript.push(turn(5, 'Malay please.'));
+  assert.equal(handoffContext({ handoff, transcript })[0].value, 'Malay · caller preference');
+  assert.deepEqual(handoffContext({ handoff, translations, transcript: [malay,
+    turn(3, 'He said “Wait.'), turn(4, 'I need help now.'), turn(5, 'Come here.”')] }), [
+    { label: 'Language', value: 'Malay · observed', anchors: ['e2'] },
+  ]);
+});
+
+test('a direct language directive can lead into another clause without treating reported speech as a request', () => {
+  for (const [text, value] of [
+    ['Actually, English please, I’m scared.', 'English · caller preference'],
+    ['I don’t want Tamil anymore, my bag is gone.', 'English · observed'],
+    ['Please, speak Mandarin, I can’t hear.', 'Mandarin · caller preference'],
+    ['He said, English please, I’m scared.', 'Tamil · caller preference'],
+  ]) {
+    assert.equal(handoffContext({ handoff, transcript: [turn(1, 'Tamil please.'), turn(2, text)] })[0].value, value, text);
+  }
+});
+
+test('late translation can reveal a quote spanning several caller bubbles', () => {
+  const transcript = [turn(1, 'Tamil please.'), turn(2, 'Dia kata tunggu.'), turn(3, 'English please.'), turn(4, 'Mari sini.')];
+  const translations = {
+    e2: { language: 'ms', status: 'ready', english: 'He said “Wait.' },
+    e4: { language: 'ms', status: 'ready', english: 'Come here.”' },
+  };
+  assert.deepEqual(handoffContext({ handoff, transcript, translations }), [
+    { label: 'Language', value: 'Tamil · caller preference', anchors: ['e1'] },
+  ]);
+});

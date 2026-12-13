@@ -7,12 +7,14 @@ const languages = new Map([['en', 'English'], ['ms', 'Malay'], ['ta', 'Tamil'], 
 const requestLead = /^(?:i (?:prefer|would prefer|want|would like)|i['’]d (?:prefer|like)) /;
 const withdrawalLead = /^(?:i (?:do not|don['’]t|no longer) (?:want|prefer)|(?:please )?(?:do not|don['’]t)) /;
 const speechLead = /^(?:(?:can|could|would) (?:we|you|i) (?:please )?)?(?:speak|continue|switch|talk|reply)(?: (?:in|to))? /;
-const startsQuote = /^["'“‘「«]/;
 
 function languageRequest(text) {
   const sentence = text.trim().toLowerCase().replace(/[?.!]+$/, '').replace(/\s+/g, ' ')
-    .replace(/^actually,? /, '');
-  const polite = sentence.replace(/^please,? /, '').replace(/,? please$/, '');
+    .replace(/^actually,? /, '')
+    .replace(/^please, /, 'please ').replace(/, please\b/, ' please')
+    // Only the leading clause can be a directive. A later one may be reported speech.
+    .split(',', 1)[0].trim();
+  const polite = sentence.replace(/^please /, '').replace(/ please$/, '');
   const withdraw = withdrawalLead.test(polite);
   const lead = withdraw ? withdrawalLead : requestLead;
   let name = polite.replace(lead, '');
@@ -29,9 +31,8 @@ function languageRequest(text) {
 // become a request. Preserve the boundary after a completed quotation.
 const quoteEnd = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['«', '»'], ['"', '"'], ["'", "'"]]);
 
-function languageRequests(text) {
-  if (!text) return [];
-  let outside = '', closing;
+function maskQuotes(text, closing) {
+  let outside = '', quoted = Boolean(closing);
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
     const apostrophe = /['’]/.test(char) && /\p{L}/u.test(text[i - 1] ?? '') && /\p{L}/u.test(text[i + 1] ?? '');
@@ -41,24 +42,30 @@ function languageRequests(text) {
         closing = undefined;
       }
     } else if (!apostrophe && quoteEnd.has(char)) {
+      quoted = true;
       closing = quoteEnd.get(char);
       outside += '…';
     } else outside += char;
   }
+  return { outside, closing, quoted };
+}
+
+function languageRequests(outside) {
   return outside.split(/[.!?]+/).map(languageRequest).filter(Boolean);
 }
 
 // Missing translation metadata alone does not mean English. Require
 // sentence cues to avoid switching on a name, a number or a brief reply.
 const sentenceCue = /\b(?:i|my|we|he|she|they|it|there|someone|this|what|where|who|when|how|why|need|help|lost|threatened)\b/i;
-const shortReply = /^(?:yes|no|okay|ok|thanks|thank|you|please|sure|correct|right|lah|ah|um|yeah|that|it|is|s|i|see|understand|got|am|fine|m|do)$/i;
+const acknowledgement = /^(?:yes|no|okay|ok|thanks|thank|please|sure|correct|right|lah|oh|ah|um|yeah|see|understand|got|fine)$/i;
+const functionWord = /^(?:i|we|you|he|she|they|that|it|is|am|are|was|were|do|does|did|can|could|will|would|should|have|has|had|not|cannot|s|m|t|d|ll|ve|re)$/i;
 
-function observedLanguage(text, translation) {
+function observedLanguage(meaning, translation) {
   if (translation && translation.status !== 'ready') return;
-  const meaning = translation ? translation.english : text;
-  if (!meaning || !sentenceCue.test(meaning) || startsQuote.test(meaning.trim())) return;
-  const words = meaning.match(/\p{L}+/gu) ?? [];
-  if (words.every(word => shortReply.test(word))) return;
+  if (!meaning || !sentenceCue.test(meaning)) return;
+  const words = meaning.replace(/\b(?:can|won|shan)['’]t\b/gi, 'not')
+    .replace(/n['’]t\b/gi, ' not').match(/\p{L}+/gu) ?? [];
+  if (words.every(word => acknowledgement.test(word) || functionWord.test(word))) return;
   if (words.length < 3 && !/\b(?:help|lost|stop)\b/i.test(meaning)) return;
   return translation ? languages.get(translation.language) : 'English';
 }
@@ -69,6 +76,7 @@ export function handoffContext({ handoff, transcript = [], translations = {}, ob
   if (!handoff?.transferId || state === 'reset') return [];
   const timed = new Set(replay?.intervals?.map(interval => interval.eventId));
   let preference, previous, latest, pause;
+  let sourceClosing, translationClosing;
   for (const group of transcriptGroups(transcript, timed, handoff).flat()) {
     if (group.speaker !== 'caller') continue;
     if (!handoff.simulated && group.fragments[0].sequence > handoff.connectedAfterSequence) continue;
@@ -76,16 +84,21 @@ export function handoffContext({ handoff, transcript = [], translations = {}, ob
     const text = group.fragments.map(fragment => fragment.text).join('').trim();
     if (!text) continue;
     const translation = translations[anchors[0]];
-    const quoted = startsQuote.test(text);
-    let requests = languageRequests(text);
-    if (!quoted && !requests.length && translation?.status === 'ready') {
-      requests = languageRequests(translation.english);
-    }
+    const source = maskQuotes(text, sourceClosing);
+    sourceClosing = source.closing;
+    // A translation can drop quotation marks. Never restore quoted source
+    // words through the fallback, even when the quote began in another bubble.
+    const translated = maskQuotes(translation?.status === 'ready' ? translation.english ?? '' : '', translationClosing);
+    translationClosing = translated.closing;
+    const fallback = source.quoted ? '' : translated.outside;
+    const original = translated.quoted && !source.quoted ? '' : source.outside;
+    let requests = languageRequests(original);
+    if (!requests.length) requests = languageRequests(fallback);
     for (const { language, withdraw } of requests) {
       if (!withdraw) preference = { language, anchors };
       else if (preference?.language === language) preference = undefined;
     }
-    const language = !quoted && observedLanguage(text, translation);
+    const language = observedLanguage(translation ? fallback : original, translation);
     if (language) {
       if (latest?.language !== language) previous = latest;
       latest = { language, anchors };
