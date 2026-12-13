@@ -19,7 +19,7 @@ export function substantiveLiveSpeech(text) {
   return withoutListeningCue(text).split(/\s+/).filter(Boolean).length >= 4;
 }
 
-const exactMrt = /^(?:lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)|lost-form-(?:station|answer):\d+:zh|lost-close:\d+)$/;
+const exactMrt = /^(?:lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh|lost-close:\d+)$/;
 export function needsVerifiedLiveSpeech(id) {
   return exactMrt.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
     id === 'demo-disclosure' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');

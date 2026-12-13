@@ -38,7 +38,8 @@ export const mrtScenario = {
     },
     {
       expect: 'Atlas to finish asking in Mandarin where the caller got off',
-      until: ({ output }) => finished(output, /^lost-form-station:\d+:zh$/),
+      timeoutMs: 56_000,
+      until: ({ output }) => finished(output, /^lost-form-station:\d+:zh(?::retry-1)?$/),
       run: speak('bugis'),
     },
     {

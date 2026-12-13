@@ -599,7 +599,12 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           const interrupted = livePrompt.captureController?.signal.aborted;
           void playback(current, { id: livePrompt.id, state: interrupted ? 'interrupted' : 'stalled',
             reason: interrupted ? 'local_interruption' : 'audio_unavailable' });
-          if (!interrupted) onError('Atlas could not verify the spoken guidance.');
+          if (!interrupted) {
+            // Drain the failed response before another capture can begin.
+            current.providerNeedsDrain = true;
+            current.recoveryNotice = true;
+            onError('Atlas could not verify the spoken guidance.');
+          }
         });
       }
 
@@ -773,7 +778,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
   async function playVerifiedLiveLine(current, item, abortSignal) {
     const opening = item.id === 'demo-disclosure';
     const callSignal = AbortSignal.any([current.abort.signal, ...(abortSignal ? [abortSignal] : [])]);
-    const signal = AbortSignal.any([callSignal, AbortSignal.timeout(opening ? 24_000 : 32_000)]);
+    // Leave time for one fresh capture of the short station question.
+    const firstStation = /^lost-form-station:\d+:zh$/.test(item.id);
+    const timeoutMs = opening ? 24_000 : firstStation ? 12_000 : 32_000;
+    const signal = AbortSignal.any([callSignal, AbortSignal.timeout(timeoutMs)]);
     const pause = () => delay(sampleMs);
     while (!current.providerOutput || remoteAudio.paused) {
       signal.throwIfAborted();
@@ -818,6 +826,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     if (opening) onStatus('Playing the AI disclosure…');
     current.replay?.startLocal(item.id);
     const started = performance.now();
+    clearRecoveryNotice(current);
     source.start(0, Math.max(0, (firstVoiceAt - captureStartedAt - 300) / 1000));
     try {
       await playback(current, { id: item.id, state: 'started' }, caption);

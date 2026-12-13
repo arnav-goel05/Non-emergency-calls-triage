@@ -462,7 +462,7 @@ export function createSpfPolicy(call, {
       }
       if (domain === 'lost' && answer && next?.route === 'sbs-transit' && ledger.get('mrtAlightingStation')?.status !== 'confirmed') {
         const id = 'lost-form-station:' + utterance + (mandarin ? ':zh' : '');
-        awaitingAlightingStation = { ...answer, id };
+        awaitingAlightingStation = { ...answer, id, utterance };
         if (!call.speak({ id, text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true })) {
           awaitingAlightingStation = undefined;
         }
@@ -538,10 +538,20 @@ export function createSpfPolicy(call, {
         lastCompletedQuestion = undefined;
         awaitingAlightingStation.started = true;
       } else {
-        if (event.state === 'completed' && awaitingAlightingStation.started) {
-          lastCompletedQuestion = completedQuestion({ ...awaitingAlightingStation, route: 'form-station' }, event);
-        }
+        const station = awaitingAlightingStation;
         awaitingAlightingStation = undefined;
+        if (event.state === 'completed' && station.started) {
+          lastCompletedQuestion = completedQuestion({ ...station, route: 'form-station' }, event);
+        } else if (event.state === 'stalled' && event.reason === 'audio_unavailable' && !station.started &&
+            station.id.endsWith(':zh') && active && !handoff.ownsConversation() &&
+            station.utterance === utterance && !pending.size && callerStream === undefined && !firstExcerptActivity) {
+          // A failed capture was never audible. Use a fresh verified command once,
+          // and never let the original command's late completion authorize a reply.
+          const id = station.id + ':retry-1';
+          if (call.speak({ id, text: mandarinStation, deferDuringCallerTurn: true })) {
+            awaitingAlightingStation = { ...station, id };
+          }
+        }
       }
     }
     if (event.id === SPF_RECOVERY_PROMPTS.joke && event.state === 'completed') awaitingJokeAnswer = true;

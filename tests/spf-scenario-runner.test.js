@@ -58,7 +58,10 @@ test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh 
   assert.equal(names().at(-1), 'form-question.mp3');
   await output('lost-form-station:1');
   assert.equal(names().at(-1), 'form-question.mp3');
-  await output('lost-form-station:1:zh');
+  await output('lost-form-station:1:zh', 'stalled');
+  await output('lost-form-station:1:zh:retry-1', 'playing');
+  assert.equal(names().at(-1), 'form-question.mp3');
+  await output('lost-form-station:1:zh:retry-1');
   assert.equal(names().at(-1), 'bugis.mp3');
   const guidance = mrtScenario.steps.find(step => step.expect.includes('Bugis'));
   assert.ok(!guidance.until({ snapshot: { outcome }, output: [{ id: 'lost-form-answer:2:zh', state: 'ended' }] }));

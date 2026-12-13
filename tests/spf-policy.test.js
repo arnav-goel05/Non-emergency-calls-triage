@@ -1398,3 +1398,30 @@ test('a Mandarin correction and form question queue the verified referral before
   assert.match(run.speech.at(-2).text, /新捷运/);
   assert.match(run.speech.at(-1).id, /^lost-form-station:\d+:zh$/);
 });
+
+test('an unheard Mandarin station question retries once and only its actual playback permits a bare station answer', () => {
+  for (const mode of ['completed', 'stalled', 'started', 'interrupted', 'caller']) {
+    const run = correctedMandarinJourney();
+    run.fragment('那,填表的时候要写什么');
+    run.advance(5000);
+    const station = run.speech.at(-1);
+    assert.match(station.id, /^lost-form-station:\d+:zh$/);
+    if (mode === 'started') run.playback(station.id, 'started');
+    if (mode === 'caller') run.media('speech_started');
+    run.playback(station.id, mode === 'interrupted' ? 'interrupted' : 'stalled', undefined, 'audio_unavailable');
+    if (['started', 'interrupted', 'caller'].includes(mode)) {
+      assert.equal(run.speech.at(-1), station);
+      continue;
+    }
+    const retry = run.speech.at(-1);
+    assert.equal(retry.id, station.id + ':retry-1');
+    assert.equal(retry.text, station.text);
+    run.playback(station.id, 'completed');
+    if (mode === 'completed') run.playback(retry.id, 'started');
+    run.playback(retry.id, mode, undefined, 'audio_unavailable');
+    assert.equal(run.speech.at(-1), retry);
+    run.fragment('武吉士站。');
+    run.advance(6100);
+    assert.equal(scamRows(run.state).some(row => row.label === 'Alighting station'), mode === 'completed');
+  }
+});
