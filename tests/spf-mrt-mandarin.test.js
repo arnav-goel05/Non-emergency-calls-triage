@@ -23,6 +23,9 @@ function setup(text) {
 
 test('Mandarin denials, hearsay and guesses cannot establish a route from a narrow quote', () => {
   for (const text of ['我没有坐滨海市区线。', '他坐的是滨海市区线。', '我应该是坐滨海市区线吧。',
+    '我记错了，滨海市区线我没坐过。', '我记错了，滨海市区线不是我坐的。', '滨海市区线，我从来没搭过。',
+    '妈妈说是滨海市区线。', '妈妈坐的是滨海市区线。', '我同事搭的是滨海市区线。', '小明乘坐的是滨海市区线。', '滨海市区线是妈妈坐的。',
+    '滨海市区线，是小明坐的。', '妈妈坐的不是南北线而是滨海市区线。',
     '我不是坐的滨海市区线。', '她搭的是滨海市区线。', '我没搭滨海市区线。']) {
     const ledger = setup(text);
     assert.equal(apply(ledger, { field: 'mrtLine', value: 'downtown', quote: '滨海市区线', correction: true }).ok, false, text);
@@ -46,6 +49,8 @@ test('only the caller’s own alternatives create route uncertainty', () => {
 
 test('Mandarin corrections retain only the current line, even before an unrelated question', () => {
   for (const text of ['我说错了，是滨海市区线。', '南北线，说错了，滨海市区线。',
+    '我说错了，不是南北线而是滨海市区线。', '我搭的并非南北线而是滨海市区线。', '是滨海市区线，不是南北线。',
+    '我记错了我刚才坐的是滨海市区线。',
     '我记错了，我坐的是滨海市区线。那填表的时候要写什么？', '我坐的不是南北线，是滨海市区线。']) {
     const ledger = setup(text);
     const route = apply(ledger, { field: 'mrtLine', value: 'downtown', quote: '滨海市区线', correction: true });
@@ -56,7 +61,8 @@ test('Mandarin corrections retain only the current line, even before an unrelate
 });
 
 test('Bugis alighting needs an affirmative, unretracted statement', () => {
-  for (const text of ['我没有在武吉士站下车。', '我在武吉士站下车，不对，是在别的站下车。', '他在武吉士站下车。']) {
+  for (const text of ['武吉士站，我没在那里下车。', '妈妈在武吉士站下车。',
+    '我没有在武吉士站下车。', '我在武吉士站下车，不对，是在别的站下车。', '他在武吉士站下车。']) {
     assert.equal(apply(setup(text), { field: 'mrtAlightingStation', value: 'Bugis', quote: '武吉士站' },
       { questionRoute: 'form-station' }).ok, false, text);
   }

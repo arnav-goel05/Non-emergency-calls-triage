@@ -1,10 +1,31 @@
+import { findMrtLines, findMrtOperators } from './spf-mrt-directory.js';
+
 // These rules run on source captions only. Keep offsets in the original UTF-16
 // string so the evidence ledger can validate and highlight split captions.
-export const mrtCorrection = /(?:记错|記錯|搞错|搞錯|说错|說錯|更正|其实|其實|不是|不对|不對)/u;
+export const mrtCorrection = /(?:记错|記錯|搞错|搞錯|说错|說錯|更正|其实|其實|不是|而是|不对|不對)/u;
 const nonAssertion = /(?:如果|假如|假设|假設|例子|例如|听说|聽說|朋友|别人|別人|[他她你您]|是不是|吗|嗎|[?？])/u;
 const tentative = /(?:可能|好像|也许|也許|不确定|不確定|还是|還是|或者|应该|應該|大概|吧|猜)/u;
 const denied = /(?:不是|并非|並非|[没沒]|不在|不坐|不搭|别在|別在)/u;
 const retracted = /^(?:[^，,。！？]*[，,]\s*)?(?:我)?(?:不对|不對|说错|說錯|记错|記錯|搞错|搞錯)/u;
+
+// In topic-first replies the predicate may follow a pause. A denied
+// alternative ("Downtown, not North South") refers to the next mention.
+function deniedAfter(predicate) {
+  const negative = denied.exec(predicate);
+  if (!negative) return false;
+  const object = predicate.slice(negative.index + negative[0].length);
+  return ![...findMrtLines(object), ...findMrtOperators(object)].some(({ start }) => start === 0);
+}
+
+// Only infer the caller as the subject of a travel predicate when the
+// subject is omitted or first person. Names and kinship terms are open-ended.
+function otherTraveller(clause) {
+  const journey = clause.replace(/^(?:我)?(?:[记記搞说說][错錯]了?|更正一下)/u, '');
+  const verb = /(?:乘坐|搭乘|坐|搭|乘|在|下[车車]|出站|[说說])/u.exec(journey);
+  if (!verb) return false;
+  const subject = journey.slice(0, verb.index).replace(tentative, '');
+  return !/^(?:我[们們]?|是|的|就|才|也|都|还|還|刚才|剛才|刚刚|剛剛|当时|當時|今天|昨天|其实|其實|记得|記得|之前|原来|原來|刚|剛|当晚|當晚|那天|确定|確定)*$/u.test(subject);
+}
 
 // A question in a subsequent sentence must not disqualify the correction.
 // Keep genuine alternatives for the uncertainty field only.
@@ -13,7 +34,13 @@ export function mandarinClaim(text, { start, end }) {
   const after = text.slice(end).match(/^[^。！？.!?;；\n]*[?？]?/u)[0].replace(/\s/g, '');
   const sentence = before + text.slice(start, end) + after;
   if (!/\p{Script=Han}/u.test(sentence)) return 'asserted';
-  if (nonAssertion.test(sentence) || denied.test(before.split(/[，,]/u).at(-1)) || retracted.test(after)) return 'excluded';
+  // 而是 changes the polarity of the route, but keeps the traveller.
+  const contrast = before.split(/[，,]?而是/u);
+  const prefix = contrast.at(-1).split(/[，,]/u).at(-1);
+  const prior = contrast.at(-2)?.split(/[，,]/u).at(-1);
+  const suffix = after.replace(/^[，,]/u, '').split(/[，,]|而是/u)[0];
+  if (nonAssertion.test(sentence) || denied.test(prefix) || deniedAfter(suffix) || retracted.test(after) ||
+      (prior && otherTraveller(prior)) || otherTraveller(prefix) || otherTraveller(suffix)) return 'excluded';
   return tentative.test(sentence) ? 'tentative' : 'asserted';
 }
 
