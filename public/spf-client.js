@@ -2,7 +2,7 @@ import { handoffContext, renderHandoffContext } from './spf-handoff-context.js';
 import { createCallClock } from './call-clock.js';
 import { createSpfCallerVoice } from './spf-voice.js';
 import { installSpfHandoffView } from './spf-handoff-view.js';
-import { createSpfScenarioHandoff } from './spf-scenario-handoff.js';
+import { createSpfScenarioCaller, createSpfScenarioHandoff } from './spf-scenario-handoff.js';
 import { createSpfScenarios, renderScenarioStatus } from './spf-scenarios.js';
 import { createSpfScenarioRunner } from './spf-scenario-runner.js';
 import { mrtScenario } from './spf-scenario-mrt.js';
@@ -691,7 +691,7 @@ async function launchScenario(scenario) {
       currentView = 'operator';
       await startSession(scenario.id);
       const session = credentials;
-      const handoff = scenario.id === 'neighbour-turns-urgent' ? createSpfScenarioHandoff({
+      const handoffOptions = {
         callerVoice,
         onPlaybackReady: detail => scenarioRunner?.observeEvent('spf-scenario-handoff-ready', detail),
         request: (role, route, body, options) => requestAs(role, route, body, options, session),
@@ -699,14 +699,16 @@ async function launchScenario(scenario) {
           handoffSignals.set(role, callback);
           return () => handoffSignals.delete(role);
         },
-      }) : undefined;
+      };
+      const handoff = scenario.id === 'neighbour-turns-urgent' ? createSpfScenarioHandoff(handoffOptions)
+        : scenario.id === 'unclear-call' ? createSpfScenarioCaller(handoffOptions) : undefined;
       scenarioHandoff = handoff;
       if (handoff) handoff.update('operator', retainedDashboard);
       const runner = createSpfScenarioRunner({
         script: scriptsById[scenario.id],
         voice: callerVoice,
         autoResume: true,
-        answer: handoff && (async options => {
+        answer: handoff?.answer && (async options => {
           operatorAnswering = true;
           render();
           try {
@@ -792,7 +794,7 @@ setInterval(renderTimer, 250);
 for (const role of ['operator', 'caller']) {
   installSpfHandoffView({
     role, getRole, request, subscribe, callerVoice, highlightFragments,
-    displayOnly: () => Boolean(scenarioRunner || snapshot?.scenario),
+    hasScenarioCaller: () => Boolean(scenarioHandoff),
     onAnswering(value) {
       operatorAnswering = value;
       render();

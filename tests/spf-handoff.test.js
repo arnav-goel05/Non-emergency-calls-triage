@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfHandoff, SPF_EMERGENCY_SOURCE } from '../server/spf-handoff.js';
 import { createSpfHandoffPeer } from '../public/spf-handoff.js';
-import { createSpfScenarioHandoff } from '../public/spf-scenario-handoff.js';
+import { installSpfHandoffView } from '../public/spf-handoff-view.js';
+import { createSpfScenarioCaller, createSpfScenarioHandoff } from '../public/spf-scenario-handoff.js';
 import { createSpfScenarioRunner } from '../public/spf-scenario-runner.js';
 
 function fixture({ closeProvider } = {}) {
@@ -348,7 +349,7 @@ class FixtureStream {
   getAudioTracks() { return this.tracks; }
 }
 
-async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) {
+async function browserFixture(t, { simulated = false, manual = false, beforeSourceStart } = {}) {
   const intake = fixture();
   const callerMic = new FixtureStream([new FixtureTrack()]);
   const operatorMic = new FixtureStream([new FixtureTrack()]);
@@ -362,6 +363,9 @@ async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) 
   const sources = [];
   const ready = [];
   let scenario;
+  let micRequests = 0;
+  let releaseView;
+  t.after(() => releaseView?.());
 
   class FixturePeer extends EventTarget {
     iceGatheringState = 'complete';
@@ -416,8 +420,8 @@ async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) 
   for (const [name, value] of Object.entries({
     RTCPeerConnection: FixturePeer,
     MediaStream: FixtureStream,
-    navigator: { mediaDevices: { getUserMedia: async () => operatorMic } },
-    ...(simulated && { document: new EventTarget() }),
+    navigator: { mediaDevices: { getUserMedia: async () => { micRequests++; return operatorMic; } } },
+    ...((simulated || manual) && { document: new EventTarget(), window: new EventTarget() }),
   })) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { value, configurable: true });
@@ -428,6 +432,10 @@ async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) 
   }
 
   function deliver(role) {
+    if (manual && role === 'operator') {
+      document.dispatchEvent(new CustomEvent('spf-snapshot', { detail: { id: 'demo', state: 'active', ...intake.updates } }));
+      return;
+    }
     if (scenario) return scenario.update(role, { handoff: { ...intake.updates.handoff } });
     peers[role].update({ ...intake.updates.handoff });
   }
@@ -446,7 +454,7 @@ async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) 
 
   const roles = ['operator', 'caller'];
   const nextTask = () => new Promise(resolve => setImmediate(resolve));
-  intake.fragment('He is threatening to kill me.', 100);
+  intake.fragment(manual ? 'Can I talk with a person?' : 'He is threatening to kill me.', 100);
   for (const role of roles) {
     media[role] = {
       muted: true, paused: true, volume: 1, readyState: 4,
@@ -454,7 +462,7 @@ async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) 
       async play() { this.paused = false; },
       pause() { this.paused = true; },
     };
-    if (simulated) continue;
+    if (simulated || manual) continue;
     peers[role] = createSpfHandoffPeer({
       role,
       request: (route, body) => request(role, route, body),
@@ -491,17 +499,68 @@ async function browserFixture(t, { simulated = false, beforeSourceStart } = {}) 
     });
     t.after(() => scenario.close());
   }
-  for (const role of roles) deliver(role);
-  await (scenario ?? peers.operator).answer();
+  if (manual) {
+    const actions = {
+      after() {},
+      append(button) { this.button = button; },
+      replaceChildren() { this.button = undefined; },
+    };
+    document.getElementById = id => id === 'handoff-actions' ? actions : {};
+    const audioElements = [media.caller, media.operator];
+    document.createElement = tag => tag === 'audio' ? audioElements.shift() : new EventTarget();
+    intake.updates.scenario = { id: 'unclear-call', status: 'playing' };
+    scenario = createSpfScenarioCaller({
+      callerVoice: { microphone: () => callerMic, finishReplay: () => events.push('caller:frozen') },
+      request,
+      subscribeSignal: (role, listener) => { signals[role] = listener; },
+    });
+    t.after(() => scenario.close());
+    releaseView = installSpfHandoffView({
+      role: 'operator', hasScenarioCaller: () => true,
+      request: (route, body) => request('operator', route, body),
+      subscribe(_event, listener) { signals.operator = listener; },
+    });
+    for (const role of roles) deliver(role);
+    assert.equal(actions.hidden, true);
+    intake.playback('handoff-notice');
+    intake.updates.scenario = { id: 'unclear-call', status: 'completed' };
+    deliver('operator');
+    assert.equal(actions.hidden, false);
+    assert.equal(actions.button.textContent, 'Answer call');
+    assert.equal(intake.updates.handoff.status, 'waiting');
+    assert.equal(micRequests, 0);
+    actions.button.dispatchEvent(new Event('click'));
+    await nextTask();
+    assert.equal(micRequests, 1);
+    assert.equal(actions.hidden, true);
+  } else {
+    for (const role of roles) deliver(role);
+    await (scenario ?? peers.operator).answer();
+  }
   await nextTask();
   for (const rtc of fixtures) rtc.receive();
   await nextTask();
-  intake.playback('handoff-notice');
+  if (!manual) intake.playback('handoff-notice');
   await nextTask();
   assert.equal(intake.updates.handoff.cutoffPending, true);
 
-  return { intake, deliver, media, replaceGate, events, nextTask, scenario, captions, sources, ready };
+  return { intake, deliver, media, replaceGate, events, nextTask, scenario, captions, sources, ready, operatorMic };
 }
+
+test('unclear scenario waits for Answer, connects the real operator to the synthetic caller and releases the mic on reset', async t => {
+  const { intake, deliver, media, nextTask, operatorMic } = await browserFixture(t, { manual: true });
+  deliver('caller');
+  await nextTask();
+  deliver('operator');
+  deliver('caller');
+  await nextTask();
+  assert.equal(intake.updates.handoff.status, 'connected');
+  assert.equal(intake.updates.handoff.priority, 'ordinary');
+  assert.equal(intake.log.filter(entry => entry.event === 'cutoff_replay').length, 1);
+  assert.equal(media.caller.volume, 0);
+  document.dispatchEvent(new Event('spf-reset'));
+  assert.equal(operatorMic.getTracks()[0].readyState, 'ended');
+});
 
 test('Operator-first updates preserve the caller cutoff and hold both receivers muted through activation', async t => {
   const { intake, deliver, media, replaceGate, events, nextTask } = await browserFixture(t);

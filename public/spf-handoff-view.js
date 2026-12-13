@@ -18,7 +18,7 @@ function createNode(tag, text, className) {
 }
 
 export function installSpfHandoffView({
-  role, getRole = () => role, request, subscribe, callerVoice, onAnswering, displayOnly = () => false,
+  role, getRole = () => role, request, subscribe, callerVoice, onAnswering, hasScenarioCaller = () => false,
 }) {
   const callerMode = role === 'caller';
   const status = document.getElementById(callerMode ? 'caller-dispatch' : 'handoff-status');
@@ -41,6 +41,12 @@ export function installSpfHandoffView({
   let displayedKey;
   let answerError;
   let answering = false;
+
+  function displayOnly() {
+    if (!snapshot?.scenario) return false;
+    return callerMode || snapshot.scenario.id !== 'unclear-call' || snapshot.scenario.status !== 'completed' ||
+      snapshot.handoff?.priority !== 'ordinary' || !hasScenarioCaller();
+  }
 
   function render() {
     const label = handoff && statusLabels[handoff.status];
@@ -106,21 +112,22 @@ export function installSpfHandoffView({
     if (snapshot.id !== sessionId) {
       releasePeer();
       sessionId = snapshot.id;
-      if (sessionId && !displayOnly()) {
-        peer = createSpfHandoffPeer({
-          role, request, subscribe, audio,
-          microphone: () => callerVoice?.microphone(),
-          onCutoff: confirmation => callerVoice?.finishReplay(confirmation),
-          onDiagnostic: detail => document.dispatchEvent(new CustomEvent('spf-handoff-media', { detail })),
-          onState: state => {
-            handoff = state;
-            render();
-          },
-        });
-      }
+    }
+    // The unclear scenario becomes answerable only after the handoff notice.
+    const live = snapshot.state !== 'review' && snapshot.state !== 'reset';
+    if (live && sessionId && !peer && !displayOnly()) {
+      peer = createSpfHandoffPeer({
+        role, request, subscribe, audio,
+        microphone: () => callerVoice?.microphone(),
+        onCutoff: confirmation => callerVoice?.finishReplay(confirmation),
+        onDiagnostic: detail => document.dispatchEvent(new CustomEvent('spf-handoff-media', { detail })),
+        onState: state => {
+          handoff = state;
+          render();
+        },
+      });
     }
     const currentHandoff = snapshot.handoff?.transferId ? snapshot.handoff : null;
-    const live = snapshot.state !== 'review' && snapshot.state !== 'reset';
     if (live && peer && !displayOnly()) peer.update(currentHandoff);
     else {
       releasePeer();

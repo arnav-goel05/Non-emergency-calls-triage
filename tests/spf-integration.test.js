@@ -1291,6 +1291,20 @@ test('SPF keeps the completed unclear scenario at ordinary assistance with its r
   assert.equal(state.conversationStatus, 'unclear-after-repeat');
   assert.equal(state.transcript.filter(({ eventId }) => eventId === 'recovery-repeat-request').length, 1);
   assert.equal(state.replay.durationMs, 1000);
+
+  const transfer = { transferId: state.handoff.transferId };
+  assert.equal((await call.operator('/handoff/answer', { ...transfer, simulated: true })).status, 409);
+  assert.equal((await call.operator('/handoff/answer', transfer)).status, 200);
+  assert.equal((await call.operator('/handoff/signal', { ...transfer, description: { type: 'offer', sdp: 'v=0' } })).status, 200);
+  assert.equal((await call.caller('/handoff/signal', { ...transfer, description: { type: 'answer', sdp: 'v=0' } })).status, 200);
+  const report = (participant, state) => participant('/handoff/media', { ...transfer, state });
+  for (const participant of [call.operator, call.caller]) assert.equal((await report(participant, 'connected')).status, 200);
+  assert.equal((await call.media('provider_detached')).status, 200);
+  assert.equal((await report(call.caller, 'caller_cutoff')).status, 200);
+  for (const participant of [call.operator, call.caller]) assert.equal((await report(participant, 'tracks_active')).status, 200);
+  const connected = await call.state();
+  assert.equal(connected.handoff.status, 'connected');
+  assert.equal(connected.replay.durationMs, 1000);
 });
 
 test('SPF microphone activation failure keeps the sealed intake replay and gives urgent fallback', async t => {

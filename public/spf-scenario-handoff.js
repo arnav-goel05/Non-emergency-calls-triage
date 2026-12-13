@@ -53,6 +53,28 @@ async function waitForPlayout({ peer, transferId, signal, baseline, source }) {
   }
 }
 
+// The ordinary operator uses the dashboard's real Answer button and microphone.
+// Keep the synthetic caller connected in the background across view changes.
+export function createSpfScenarioCaller({ callerVoice, request, subscribeSignal }) {
+  const audio = document.createElement('audio');
+  audio.playsInline = true;
+  audio.volume = 0; // Avoid playing the operator's own microphone back in the same tab.
+  const peer = createSpfHandoffPeer({
+    role: 'caller', audio,
+    request: (route, body, options) => request('caller', route, body, options),
+    subscribe: (_event, callback) => subscribeSignal('caller', callback),
+    microphone: () => callerVoice.microphone(),
+    onCutoff: confirmation => callerVoice.finishReplay(confirmation),
+    onDiagnostic: detail => document.dispatchEvent(new CustomEvent('spf-handoff-media', { detail })),
+  });
+  return {
+    update(role, snapshot) {
+      if (role === 'caller') peer.update(snapshot.handoff?.transferId ? snapshot.handoff : null);
+    },
+    close: peer.close,
+  };
+}
+
 export function createSpfScenarioHandoff({ callerVoice, request, subscribeSignal, onPlaybackReady }) {
   const transfers = new Map();
   const playback = new Map();

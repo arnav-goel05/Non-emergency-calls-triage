@@ -354,6 +354,44 @@ for (const view of ['caller', 'operator']) {
   });
 }
 
+test('the unclear scenario offers Answer only after the notice and requests an operator mic only on click', async t => {
+  const scenario = { id: 'unclear-call', status: 'playing' };
+  const handoff = { transferId: 'ordinary-transfer', priority: 'ordinary', status: 'waiting' };
+  const snapshot = { id, state: 'active', scenario, handoff };
+  const requests = [];
+  const getUserMedia = t.mock.fn(async () => { throw new Error('Permission denied'); });
+  const { document, Stream } = browserFixture(t, { media: { navigator: { mediaDevices: { getUserMedia } } } });
+  const response = body => ({ ok: true, json: async () => body });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === '/api/spf/sessions') return response({ ...credentials, snapshot });
+    if (url.includes('/handoff/')) requests.push([url.split('/').at(-1), JSON.parse(options.body)]);
+    return response({});
+  });
+  const { callerVoice } = await import('../public/spf-client.js?ordinary-answer');
+  t.mock.method(callerVoice, 'start', async () => true);
+  t.mock.method(callerVoice, 'active', () => true);
+  t.mock.method(callerVoice, 'playScenarioClip', async () => 1000);
+  document.getElementById('home-scenario-options').children.find(button => button.dataset.scenarioId === scenario.id).click();
+  await flush();
+  const actions = document.getElementById('handoff-actions');
+  assert.equal(actions.hidden, true);
+  scenario.status = 'completed';
+  Stream.broadcast('operator', 'snapshot', snapshot);
+  assert.equal(actions.hidden, false);
+  assert.equal(actions.children[0].textContent, 'Answer call');
+  assert.equal(getUserMedia.mock.callCount(), 0);
+  assert.deepEqual(requests, []);
+  actions.children[0].click();
+  await flush();
+  assert.equal(getUserMedia.mock.callCount(), 1);
+  assert.deepEqual(requests, [
+    ['answer', { transferId: handoff.transferId }],
+    ['media', { transferId: handoff.transferId, state: 'failed' }],
+  ]);
+  document.getElementById('scenario-reset').click();
+  await flush();
+});
+
 test('operator can answer once with factual details while late handoff context changes independently', async t => {
   const { document, Stream } = browserFixture(t, { saved: credentials });
   const get = id => document.getElementById(id);
