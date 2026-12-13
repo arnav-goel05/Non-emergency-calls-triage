@@ -95,6 +95,19 @@ test('a missing bag does not negate alighting, but a denied journey still does',
   }
 });
 
+test('a later denial only retracts Bugis when it denies alighting or exiting at that location', () => {
+  const station = ending => apply(setup('武吉士站，出了站，我才发现背包没了。' + ending),
+    { field: 'mrtAlightingStation', value: 'Bugis', quote: '武吉士站' }, { questionRoute: 'form-station' });
+  for (const ending of ['其实我没有在那一站下车。', '我没在那站下车。', '其实我不是在那边下车的。',
+    '其實我並非在那個車站下車。', '我沒在這邊出站。', '我没有在那个地铁站下车。']) {
+    assert.equal(station(ending).ok, false, ending);
+  }
+  for (const ending of ['我没在那一站找到包。', '其实我不是在那边上车的。', '我没在下一站下车。',
+    '我没有在市政厅站下车。', '我没在那边联系下车的朋友。']) {
+    assert.equal(station(ending).fact?.status, 'confirmed', ending);
+  }
+});
+
 test('an explicit backpack description refines a generic bag without changing routing', () => {
   const ledger = createEvidenceLedger();
   function capture(eventId, text, offsetMs) {

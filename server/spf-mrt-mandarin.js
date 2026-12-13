@@ -8,7 +8,11 @@ const tentative = /(?:可能|好像|也许|也許|不确定|不確定|还是|還
 const denied = /(?:不是|并非|並非|[没沒]|不在|不坐|不搭|别在|別在)/u;
 const retraction = /(?:不对|不對|说错|說錯|记错|記錯|搞错|搞錯)/u;
 const retracted = new RegExp(`^(?:[^，,。！？]*[，,])?我?${retraction.source}`, 'u');
-const deniedAlighting = /(?:不是|并非|並非|[没沒]有?|不)(?:在(?:那[里裡儿兒]|武吉士站?)?)?(?:下的?[车車]|出了?站)/u;
+// Keep the location tied to Bugis. A different stop (下一站, 市政厅站)
+// or a different action (没在那边上车) leaves the original claim intact.
+const stationReference = /(?:武吉士站?|[那这這](?:[里裡裏儿兒边邊]|一?[个個]?(?:[车車]|地[铁鐵])?站))/u;
+const deniedAlighting = new RegExp(
+  `(?:不是|并非|並非|[没沒]有?|不)在?${stationReference.source}?(?:下的?[车車]|出了?站)`, 'u');
 
 // In topic-first replies the predicate may follow a pause. A denied
 // alternative ("Downtown, not North South") refers to the next mention.
