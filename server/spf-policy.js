@@ -268,7 +268,7 @@ export function createSpfPolicy(call, {
     }
     if (domain) lastQuestions.clear();
     if (domain === 'lost') {
-      pendingForm = undefined;
+      cancelForm();
       locations.clear();
       lostPlayback.deactivate();
     }
@@ -535,6 +535,14 @@ export function createSpfPolicy(call, {
     };
   }
 
+  function cancelForm() {
+    if (!pendingForm) return;
+    const { command } = pendingForm;
+    // Cancellation may report an interruption synchronously.
+    pendingForm = undefined;
+    call.cancelSpeech('superseded', command.id);
+  }
+
   function speakForm(command, question) {
     pendingForm = call.speak(command) ? { command, question, utterance } : undefined;
   }
@@ -632,6 +640,7 @@ export function createSpfPolicy(call, {
       }
       latestExcerptActivity = lastActivity = event;
       call.deferRoutineSpeech?.(true);
+      if (!pendingForm?.started) cancelForm();
       clock.clearTimeout(transcriptTimer);
       expiredTranscriptActivity = undefined;
       if (pendingRecoveryAssessment?.intent === 'unclear_speech') pendingRecoveryAssessment = undefined;
@@ -697,6 +706,7 @@ export function createSpfPolicy(call, {
       }
       if (event.offsetMs >= latestOffset) recovery.observeBufferedCaption(event);
       call.deferRoutineSpeech?.(true);
+      if (!pendingForm?.started) cancelForm();
       checkImmediateDanger();
       if (callerStream === undefined) settleCaption();
     }

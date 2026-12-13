@@ -31,12 +31,16 @@ function fixture({ liveSpeech = false } = {}) {
     now = to;
   }
   const cancellations = [];
+  const cancelledIds = [];
   const policy = createSpfPolicy({
     liveSpeech,
     snapshot: () => state,
     update: patch => Object.assign(state, patch),
     speak: next => speech.push(next),
-    cancelSpeech: reason => cancellations.push(reason),
+    cancelSpeech(reason, id) {
+      cancellations.push(reason);
+      cancelledIds.push(id);
+    },
     diagnostic() {},
     broadcast() {},
     end() {},
@@ -52,7 +56,7 @@ function fixture({ liveSpeech = false } = {}) {
     return eventId;
   }
   return {
-    advance, cancellations, fragment, speech, state,
+    advance, cancellations, cancelledIds, fragment, speech, state,
     reset: () => policy.onEvent({ type: 'call', state: 'reset' }),
     feed(deltas, start) {
       for (const [text, offsetMs, arrival] of deltas) {
@@ -1481,6 +1485,34 @@ test('unheard Mandarin form guidance retries once after the caller gives the sta
   assert.deepEqual(retry, { ...form, id: form.id + ':retry-1' });
   run.playback(retry.id, 'stalled', undefined, 'audio_unavailable');
   assert.equal(run.speech.at(-1), retry);
+});
+
+test('a new caller turn cancels only the unheard form command before corrected guidance', () => {
+  for (const retry of [false, true]) {
+    for (const withMedia of [false, true]) {
+      const run = pendingMandarinForm();
+      const form = run.speech.at(-1);
+      if (retry) run.playback(form.id, 'stalled', undefined, 'audio_unavailable');
+      const queued = run.speech.at(-1);
+      const before = run.cancelledIds.length;
+      if (withMedia) {
+        run.media('speech_started');
+        assert.deepEqual(run.cancelledIds.slice(before), [queued.id]);
+      }
+      run.fragment('Actually I was on the North South Line.');
+      if (withMedia) run.media('speech_ended');
+      run.advance(7500);
+      assert.equal(run.speech.at(-1).route, 'smrt');
+      for (const id of [form.id, queued.id]) {
+        run.playback(id, 'stalled', undefined, 'audio_unavailable');
+        run.playback(id, 'started');
+        run.playback(id, 'completed');
+      }
+      assert.deepEqual(run.cancelledIds.slice(before), [queued.id]);
+      assert.equal(run.speech.at(-1).route, 'smrt');
+      assert.ok(!run.state.outcome);
+    }
+  }
 });
 
 test('only actual playback of the one fresh Mandarin referral can deliver guidance', () => {
