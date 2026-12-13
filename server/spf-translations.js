@@ -41,7 +41,9 @@ const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Scrip
 // on the password path so that their letters are also hidden.
 const groupedStart = String.raw`(?=\p{Nd}+${numericGap}+\p{Nd})`;
 const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparator})(${groupedStart}${digits}|\p{Nd}+(?=\p{Cf}*\p{P}))`;
-const ordinaryValue = String.raw`(${credentialPrefix}(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
+// A postfix label can precede a fresh disclosure ("987654 is my OTP. PIN: 5678").
+const nextDisclosure = String.raw`${separator}${credentialPrefix}${numericSeparator}\p{Nd}`;
+const ordinaryValue = String.raw`(${credentialPrefix}(?!${nextDisclosure})(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
 const secretValue = new RegExp(`${joinedNumber}|${ordinaryValue}`, 'giu');
 const beforeCredential = new RegExp(String.raw`(?<!\S)(?:["'“‘「『«]?${groupedDigits}[\p{P}\p{Cf}]*|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\p{Nd}))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
 const unfinishedCredential = new RegExp(String.raw`${credentialPrefix}${numericSeparator}(?:${digits}${numericSeparator})?$`, 'iu');
@@ -57,13 +59,12 @@ function maskNumbers(text, numbers) {
   // A single mask may contain multiple codes. Search normalized spans
   // directly to cover every substring without storing quadratic indexes.
   const keys = [...numbers];
-  const hidden = key => keys.some(number => number.includes(key));
-  return text.replace(numberGroups, (group, index) => {
-    if (hidden(digitKey(group))) return '•'.repeat(group.length);
-    // A thousands separator or decimal point does not split an amount
-    // into standalone excerpts (e.g. the 4 in 4,800.50 dollars).
-    const amount = /^(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?$/u.test(group) &&
-        (currencySuffix.test(text.slice(index + group.length)) || /(?:\$|SGD|USD|AUD)\s*$/i.test(text.slice(0, index)));
+  // A short run counts only when it was itself a complete numeric secret.
+  const eligible = key => numbers.has(key) || [...key].length >= 3;
+  const contained = key => keys.some(number => number.includes(key));
+  return text.replace(numberGroups, group => {
+    const whole = digitKey(group);
+    if (eligible(whole) && contained(whole)) return '•'.repeat(group.length);
     const runs = [...group.matchAll(/\p{Nd}+/gu)];
     let result = '', offset = 0;
     for (let i = 0; i < runs.length; i++) {
@@ -71,8 +72,8 @@ function maskNumbers(text, numbers) {
       let key = '', last = -1;
       for (let j = i; j < runs.length; j++) {
         key += digitKey(runs[j][0]);
-        if (!hidden(key)) break;
-        if (!amount || key.length >= 3 || numbers.has(key)) last = j;
+        if (!contained(key)) break;
+        if (eligible(key)) last = j;
       }
       if (last < 0) continue;
       const end = runs[last].index + runs[last][0].length;
@@ -145,10 +146,11 @@ function englishFields(value, translate, display, field, source = '') {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, englishFields(item, translate, display, key, context)]));
   }
   if (typeof value !== 'string' || !fields.has(field)) return value;
-  let text = maskNumbers(display.captions.get(value) ?? redact(value), display.numbers);
+  let text = display.captions.get(value) ?? redact(value);
   for (const secret of display.secrets) {
     if (secret.length >= 3 || text === secret) text = text.replaceAll(secret, '•'.repeat(secret.length));
   }
+  text = maskNumbers(text, display.numbers);
   // A provider-confirmed Malay turn may have no local language hint.
   if (display.english.has(text)) return display.english.get(text);
   const language = displayLanguage(text);
@@ -233,7 +235,11 @@ export function createOperatorTranslations(translate, publish) {
     const fragments = transcript.map(fragment => ({ ...fragment }));
     const display = { captions: new Map(), masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
     const pendingCredential = new Map();
-    for (const group of transcriptGroups(fragments, timed, dashboard.handoff).flat()) {
+    // Replay can split a number from a following label. Mask the speech
+    // before assigning translations to the original replay bubbles.
+    const bubbles = transcriptGroups(fragments, timed, dashboard.handoff).flat();
+    const speech = timed.size ? transcriptGroups(fragments, new Set(), dashboard.handoff).flat() : bubbles;
+    for (const group of speech) {
       const original = group.fragments.map(fragment => fragment.text).join('');
       // Visual breaks and other speakers do not end a credential disclosure.
       const prefix = /^\s*(?:S\$|SGD)\s*\d[\d,.]*(?:\s|$)/i.test(original) ? '' : pendingCredential.get(group.speaker) ?? '';
@@ -262,6 +268,10 @@ export function createOperatorTranslations(translate, publish) {
             display.numbers.add(digitKey(secret));
             continue;
           }
+          for (const [sequence] of secret.matchAll(numberGroups)) {
+            const key = digitKey(sequence);
+            if ([...key].length >= 3) display.numbers.add(key);
+          }
           if (split > 0 && split < secret.length) display.secrets.add(secret.slice(split).trim());
           // Fields can omit sentence punctuation and quotes around a value.
           display.secrets.add(secret);
@@ -281,6 +291,9 @@ export function createOperatorTranslations(translate, publish) {
           offset += fragment.text.length;
         }
       }
+    }
+    for (const group of bubbles) {
+      const text = group.fragments.map(fragment => fragment.text).join('');
       const language = displayLanguage(text);
       // Latin-script Malay can share every token with a name or a loanword.
       // Keep unclassified speech single until the provider confirms a switch.

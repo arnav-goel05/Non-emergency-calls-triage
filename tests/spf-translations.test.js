@@ -473,3 +473,58 @@ test('redaction preserves assistant bubble boundaries across a replay timing cha
     assert.doesNotMatch(view.transcript.map(item => item.text).join(''), /\d/);
   }
 });
+
+test('all label orders protect both values across any replay split, including translation inputs', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const first of ['987654 is my OTP', 'OTP:987654']) {
+    for (const second of ['5678 is my PIN.', 'PIN:5678', 'PIN: 5678', 'PIN is 5678']) {
+      const caption = first + '. ' + second;
+      for (let split = 1; split < caption.length; split++) {
+        for (const eventId of ['f0', 'f1']) {
+          const transcript = [fragment(caption.slice(0, split), 0, 'assistant'), fragment(caption.slice(split), 1, 'assistant')];
+          const replay = { intervals: [{ eventId }] };
+          const start = f.requests.length;
+          const view = f.service.project({
+            transcript, replay, details: [{ value: '987654' }, { value: '5678' }, { summary: 'Saya shared 5678' }],
+          }, caption + split + eventId);
+          await f.settle();
+          const expected = transcriptGroups(transcript, new Set([eventId])).flat().map(group =>
+            group.fragments.map(item => item.eventId));
+          const actual = transcriptGroups(view.transcript, new Set([eventId])).flat().map(group =>
+            group.fragments.map(item => item.eventId));
+          assert.deepEqual(actual, expected);
+          assert.doesNotMatch(view.transcript.map(item => item.text).join(''), /\d/, caption + split);
+          assert.deepEqual(view.details.slice(0, 2), [{ value: '••••••' }, { value: '••••' }]);
+          const sent = f.requests.slice(start).map(request => request.text);
+          assert(sent.includes('Saya shared ••••'));
+          assert.doesNotMatch(sent.join(''), /\d/);
+        }
+      }
+    }
+  }
+});
+
+test('numbers inside masked passwords stay hidden without exposing the rest of the password', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  const view = f.service.project({
+    transcript: [fragment('My password is Example5678!')],
+    details: [{ value: 'Example5678' }, { value: '5678' }, { summary: 'Saya shared 5678' }],
+  });
+  await f.settle();
+  assert.equal(view.details[0].value, '•••••••••••');
+  assert.equal(view.details[1].value, '••••');
+  assert(f.requests.some(request => request.text === 'Saya shared ••••'));
+});
+
+test('incidental short digit matches preserve amounts and times in summaries and translation inputs', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const suffix of ['I sent S$98, 4 minutes ago.', 'I sent 98 dollars 5 minutes ago.', 'I sent S$98.54.']) {
+    const caption = 'My OTP is 987654. ' + suffix;
+    const view = f.service.project({
+      transcript: [fragment(caption)], details: [{ summary: caption }, { summary: 'Saya ' + suffix }],
+    }, caption);
+    await f.settle();
+    assert.equal(view.details[0].summary, 'My OTP is ••••••. ' + suffix);
+    assert(f.requests.some(request => request.text === 'Saya ' + suffix));
+  }
+});
