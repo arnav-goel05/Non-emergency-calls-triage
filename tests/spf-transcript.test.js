@@ -134,6 +134,23 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(suppressed.children[0].listeners.has('click'), false);
   assert.equal(suppressed.children[1].children.at(-1), ' · No matched audio');
 
+  const interrupted = [' Could you', ' tell', ' me', " what's", ' happening'].map((text, index) => ({
+    ...provider[0], text, eventId: 'q' + index, offsetMs: 21200 + index * 200,
+    endMs: 21400 + index * 200, playbackState: 'interrupted',
+  }));
+  view.render({ transcript: interrupted, replay: { intervals: [
+    { eventId: 'q0', startMs: 23360, endMs: 23560 },
+    { eventId: 'q1', startMs: 23560, endMs: 23760 },
+    { eventId: 'q2', startMs: 23760, endMs: 23920 },
+  ] } });
+  assert.equal(container.children.length, 1);
+  const [cutBubble, cutMeta] = container.children[0].children;
+  assert.equal(cutMeta.children.at(-1), ' · Playback cut short');
+  cutBubble.listeners.get('click')({ target: { closest: () => cutBubble.children[4] } });
+  assert.deepEqual(seeks, [2000]);
+  cutBubble.listeners.get('click')({ target: { closest: () => cutBubble.children[0] } });
+  assert.equal(seeks.pop(), 23360);
+
   const smrtGuidance = [
     { ...provider[0], eventId: 'smrt', text: 'Report it through SMRT Lost and Found.', offsetMs: 47200, endMs: 49800 },
     { ...provider[0], eventId: 'when', text: ' When', offsetMs: 50100, endMs: 50300 },

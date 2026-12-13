@@ -698,3 +698,25 @@ test('hangup drains measured native playback for both scenario and manual calls'
     });
   }
 });
+
+test('a scheduled caller clip mutes ongoing provider speech at launch, before microphone sampling', async t => {
+  const state = browser(t);
+  const context = new AudioContext();
+  context.destination = {};
+  context.decodeAudioData = async () => ({ duration: 5 });
+  let source;
+  context.createBufferSource = () => source = { connect() {}, disconnect() {}, start() {} };
+  t.mock.method(globalThis, 'fetch', async () => new Response('clip'));
+  await state.voice.start({ synthetic: true, audioContext: context });
+  state.tick(720, { provider: 0.025 });
+  assert(state.heard.at(-1) > 0);
+  const clip = state.voice.playScenarioClip('caller');
+  await state.flush();
+  assert.equal(state.audio.srcObject.gated(), true);
+  state.tick(1280);
+  await state.flush();
+  assert.deepEqual(state.posts.filter(item => item.reason === 'local_interruption').map(item => item.id), ['provider-1']);
+  source.onended();
+  await clip;
+  state.voice.finish();
+});

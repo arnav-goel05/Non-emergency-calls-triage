@@ -25,8 +25,10 @@ function groupFragments(fragments, timedEvents) {
     const prior = previous?.fragments.at(-1);
     const joinsWord = prior && start - previous.end <= 600 &&
       (prior.wordEdges ?? wordEdges(prior.text)).end && (fragment.wordEdges ?? wordEdges(fragment.text)).start;
+    const interruptedTail = prior?.playbackState === 'interrupted' &&
+      fragment.playbackState === 'interrupted' && start - previous.end <= 600;
     if (previous && previous.streamId === fragment.streamId &&
-        (previous.matched === matched || briefGap || joinsWord) && start - previous.end <= 1550) {
+        (previous.matched === matched || briefGap || joinsWord || interruptedTail) && start - previous.end <= 1550) {
       previous.fragments.push(fragment);
       if (matched) previous.matched = true;
       previous.end = Math.max(previous.end, end);
@@ -49,6 +51,20 @@ export function transcriptGroups(fragments, timedEvents, handoff) {
     else if (failure && fragment.sequence > failure.afterSequence) failed.push(fragment);
     else if (connected !== undefined && fragment.sequence > connected) transferred.push(fragment);
     else waiting.push(fragment);
+  }
+  // An urgent request can arrive mid-sentence. Keep the triggering
+  // caller's uninterrupted words together up to a pause or speaker change.
+  // The actual request sequence and connection boundary stay unchanged.
+  if (handoff?.priority === 'urgent') {
+    let continuation = 0;
+    let prior = before.at(-1);
+    for (const fragment of waiting) {
+      if (prior?.streamId !== 'caller:provider' || fragment.streamId !== prior.streamId ||
+          fragment.sequence !== prior.sequence + 1 || fragment.offsetMs - (prior.endMs ?? prior.offsetMs) > 600) break;
+      continuation++;
+      prior = fragment;
+    }
+    before.push(...waiting.splice(0, continuation));
   }
   return [before, waiting, transferred, failed].map(section => groupFragments(section, timedEvents));
 }

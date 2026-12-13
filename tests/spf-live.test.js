@@ -583,3 +583,18 @@ test('verified MRT guidance rejects altered line, station, prefix and incomplete
     }
   }
 });
+
+test('a matched interrupted question records only its audible prefix without confirming delivery', () => {
+  const turns = [];
+  const current = { nativeText: '', context: { currentTime: 1 }, speechIds: new Set(),
+    livePrompt: { id: 'neighbour-intake', requested: true, captionIds: [] },
+    replay: { providerTurn: (...args) => turns.push(args) } };
+  const tracker = createLivePlaybackTracker(current, () => {}, () => {});
+  tracker.caption({ event_id: 'first', delta: ' Could you' });
+  tracker.sample(true, 1000);
+  current.context.currentTime = 1.56;
+  tracker.sample(true, 1560);
+  tracker.caption({ event_id: 'last', delta: " tell me what's happening" });
+  tracker.interrupt('local_interruption');
+  assert.deepEqual(turns, [['first', 'last', 1000, 1560, undefined, true]]);
+});

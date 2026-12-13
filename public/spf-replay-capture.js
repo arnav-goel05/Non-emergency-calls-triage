@@ -96,9 +96,9 @@ export async function createSpfReplayCapture(context, signal, observer) {
     },
     startLocal: (id, start = now()) => { if (!stopped) local.set(id, start); },
     endLocal: id => { if (!stopped && local.has(id)) localEnded.set(id, now()); },
-    providerTurn(first, last, start, end, ids) {
+    providerTurn(first, last, start, end, ids, interrupted = false) {
       if (!stopped && captions.has(first) && captions.has(last) && providerTurns.length < 600) {
-        providerTurns.push([first, last, start, end]);
+        providerTurns.push([first, last, start, end, ...(interrupted ? ['interrupted'] : [])]);
         if (ids && origin !== undefined && observer) return () => {
           if (!stopped && !signal.aborted) observer?.reply(ids, elapsed(start), elapsed(end));
         };
@@ -144,8 +144,8 @@ export async function createSpfReplayCapture(context, signal, observer) {
         application: clip(timeline(activity, 4, windowMs)),
         rawProvider: clip(timeline(activity, 8, windowMs)),
         captions: [...captions].map(([id, time]) => [id, elapsed(time)]),
-        ...(providerTurns.length && { providerTurns: providerTurns.map(([first, last, start, end]) => [
-          first, last, Math.max(0, elapsed(start)), Math.min(durationMs, elapsed(end)),
+        ...(providerTurns.length && { providerTurns: providerTurns.map(([first, last, start, end, ...status]) => [
+          first, last, Math.max(0, elapsed(start)), Math.min(durationMs, elapsed(end)), ...status,
         ]).filter(([, , start, end]) => end > start) }),
         local: [...local].map(([id, start]) => [
           id, Math.max(0, elapsed(start)), Math.min(durationMs, elapsed(localEnded.get(id) ?? cutoff)),

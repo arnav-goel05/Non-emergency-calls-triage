@@ -96,6 +96,12 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         current.speechIds.add(prompt.id);
         const state = event.state === 'completed' ? 'completed' : event.state;
         let confirmReply;
+        // A caption can lead the audio. Record just the measured prefix,
+        // without confirming a completed reply or a voice observation.
+        if (state === 'interrupted' && prompt.started && prompt.firstCaption && prompt.lastCaption) {
+          const cutoff = Math.min(current.context.currentTime * 1000, prompt.lastAudible + sampleMs);
+          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, cutoff, undefined, true);
+        }
         if (state === 'completed' && prompt.firstCaption && prompt.lastCaption) {
           confirmReply = current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs, prompt.captionIds);
         }
@@ -152,6 +158,7 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
   }
   function sample(audible, time) {
     tracker.sample(audible, time);
+    if (audible && current.livePrompt?.segment) current.livePrompt.lastAudible = current.context.currentTime * 1000;
     if (audible && spontaneous) spontaneous.end = current.context.currentTime * 1000 + sampleMs;
   }
   return { ...tracker, caption, sample };
@@ -559,7 +566,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           Boolean(current.interruption || applicationHasFloor || waitingToSpeak || current.providerNeedsDrain || verificationOwnsOutput));
         if (!current.providerMuted && !remoteAudio.paused) {
           const outputSignal = outputLevel > 0.003;
-          if (outputSignal && livePrompt?.segment) livePrompt.lastAudible = current.context.currentTime * 1000;
           current.tracker.sample(outputSignal, now);
           if (outputSignal) {
             current.stalledProvider = undefined;
@@ -1121,6 +1127,11 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         };
         if (id) current.replay?.startLocal(id);
         source.start();
+        // A scheduled caller clip takes the floor immediately. Only real
+        // microphone input needs the sustained-speech check for backchannels.
+        if (speaker !== 'operator' && current.tracker.playing() && !current.providerClosed && !current.providerClosing) {
+          current.barged = cutProvider(current, Math.round(performance.now()));
+        }
       });
       if (id) current.replay?.endLocal(id);
       return Math.round(buffer.duration * 1000);

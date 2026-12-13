@@ -324,3 +324,14 @@ test('the Operator replay restores its partial audio warning after a failed star
   await Promise.resolve();
   view.reset();
 });
+
+test('interrupted question deltas leading playback receive seeks only for recorded prefix samples', () => {
+  const provider = [[1000, 1330], [1410, 1560], [1800, 2000]];
+  const activity = { provider, rawProvider: [[1000, 2000]], providerTurns: [['f0', 'f4', 1020, 1560, 'interrupted']] };
+  const captions = Array.from({ length: 5 }, (_, i) => ['f' + i, 21200 + i * 200, 21400 + i * 200, 750 + i * 200]);
+  assert.deepEqual(replayIntervals(activity, captions), [
+    { eventId: 'f0', startMs: 1000, endMs: 1200 },
+    { eventId: 'f1', startMs: 1200, endMs: 1330 },
+    { eventId: 'f2', startMs: 1410, endMs: 1560 },
+  ]);
+});

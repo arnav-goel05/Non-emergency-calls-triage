@@ -53,9 +53,9 @@ function parseReplay(body) {
     inputSpan(entry.slice(1), duration))) invalid();
   if (data.providerTurns !== undefined &&
       (!Array.isArray(data.providerTurns) || data.providerTurns.length > 600 || !data.providerTurns.every(entry =>
-        Array.isArray(entry) && entry.length === 4 &&
+        Array.isArray(entry) && (entry.length === 4 || entry.length === 5 && entry[4] === 'interrupted') &&
         entry.slice(0, 2).every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) &&
-        inputSpan(entry.slice(2), duration)))) invalid();
+        inputSpan(entry.slice(2, 4), duration)))) invalid();
   return { data, wav };
 }
 
@@ -453,7 +453,7 @@ function matchAssistantRows(rows, matches, startRow, endRow, requireCoverage = f
 function promptedAssistantIntervals(captions, data) {
   const byId = new Map(captions.map((caption, index) => [caption.eventId, index]));
   const anchored = new Map();
-  for (const [first, last, onset, end] of data.providerTurns ?? []) {
+  for (const [first, last, onset, end, status] of data.providerTurns ?? []) {
     const from = byId.get(first);
     const to = byId.get(last);
     if (from === undefined || to === undefined || to < from) continue;
@@ -461,13 +461,18 @@ function promptedAssistantIntervals(captions, data) {
     if (!initial || initial[0] > onset + 60 || initial[1] < onset - 60) continue;
     const start = Math.max(initial[0], onset - 60);
     const origin = captions[from].offset;
-    if (captions[to].offset - origin >= end - start ||
+    const interrupted = status === 'interrupted';
+    if ((!interrupted && captions[to].offset - origin >= end - start) ||
         captions[from].receipt < start - 1000 || captions[to].receipt > end + 1100) continue;
     for (let index = from; index <= to; index++) {
       const { eventId, offset, duration } = captions[index];
       const fragmentStart = start + offset - origin;
       const next = index < to ? start + captions[index + 1].offset - origin : end;
-      if (fragmentStart < start || fragmentStart >= end || anchored.has(eventId)) continue;
+      if (anchored.has(eventId)) continue;
+      // Even when the delta was already received, an unheard suffix
+      // cannot be assigned to another burst by the fallback alignment.
+      if (interrupted) anchored.set(eventId, []);
+      if (fragmentStart < start || fragmentStart >= end) continue;
       const fragmentEnd = Math.min(end, Math.max(next, fragmentStart + (duration ?? 0)));
       const intervals = overlap(data.provider, fragmentStart, fragmentEnd, eventId);
       if (intervals.length) anchored.set(eventId, intervals);

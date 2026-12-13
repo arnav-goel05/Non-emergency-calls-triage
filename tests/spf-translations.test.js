@@ -627,3 +627,17 @@ test('a later label masks earlier evidence across pauses without changing anothe
   assert(f.requests.some(request => request.text === 'S$4800 sent.'));
   assert(f.requests.every(request => !/987|654|5678/.test(request.text)));
 });
+
+test('urgent request during contiguous caller speech keeps the sentence together until a pause', () => {
+  const handoff = { priority: 'urgent', requestedAfterSequence: 39 };
+  const fragments = [' sekarang', '. Dia', ' ugut', ' nak', ' cederakan', ' saya'].map((text, index) => {
+    const offsetMs = [26400, 27000, 27400, 27800, 28400, 28600][index];
+    return { ...fragment(text, 38 + index), offsetMs, endMs: offsetMs + 200 };
+  });
+  fragments.push({ ...fragment(' Hello?', 44), offsetMs: 30800 });
+  const [before, waiting] = transcriptGroups(fragments, new Set(), handoff);
+  assert.equal(before.length, 1);
+  assert.equal(before[0].fragments.map(f => f.text).join(''), ' sekarang. Dia ugut nak cederakan saya');
+  assert.deepEqual(waiting[0].fragments, [fragments.at(-1)]);
+  assert.equal(handoff.requestedAfterSequence, 39);
+});
