@@ -18,11 +18,16 @@ function displayLanguage(text) {
   if (text.toLowerCase().split(/[^a-z]+/).some(word => malay.has(word))) return 'ms';
 }
 
-const credential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|code|pin)|pin|pass(?:word|code)|(?:verification|authentication|security) code|cvv|(?:account|card) number|kata laluan|kod rahsia)\b|密码|验证码|கடவுச்சொல்|ரகசிய எண்/iu;
-const secretValue = /((?:\b(?:password|passcode|pin|o[. -]?t[. -]?p|cvv|kata laluan|kod rahsia)\b|密码|验证码|கடவுச்சொல்|ரகசிய எண்)\s*(?:(?:is\b|was\b|code\b|number\b|ialah\b|是)\s*){0,3}[:=：]?\s*)([^\s,;，。]+)/giu;
-
-const beforeCredential = new RegExp(String.raw`(?<!\S)(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=[^\s,;]*\d))[^\s,;]+(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
-const unfinishedCredential = new RegExp(String.raw`(?:${credential.source})(?:\s+(?:is|was|code|number|ialah|是)){0,3}[\s:=：,.]*(?:\d[ -]?){0,3}$`, 'iu');
+const credential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|passcode|code|pin)|pin|pass(?:word|code)|(?:verification|authentication|security) code|cvv|(?:account|card) number|kata laluan|kod rahsia)\b|密码|验证码|கடவுச்சொல்|ரகசிய எண்/iu;
+// Share the same label and separators between complete and partial captions.
+// Keep grouped digits together without masking unrelated numbers in the turn.
+const separator = String.raw`[\s.,:=：，;；–—-]*`;
+const credentialPrefix = String.raw`(?:${credential.source})${separator}(?:(?:is\b|was\b|code\b|number\b|ialah\b|是)${separator}){0,3}`;
+const digits = String.raw`\d(?:[\s.,，–—-]*\d)*`;
+const groupedDigits = String.raw`${digits}(?=[.!?]*(?:$|[\s,;，。]))`;
+const secretValue = new RegExp(String.raw`(${credentialPrefix})(${groupedDigits}|[^\s,;，。]+)`, 'giu');
+const beforeCredential = new RegExp(String.raw`(?<!\S)(?:${groupedDigits}|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=[^\s,;]*\d))[^\s,;]+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
+const unfinishedCredential = new RegExp(String.raw`${credentialPrefix}(?:${digits}[\s,，–—-]*)?$`, 'iu');
 
 function sameUtterance(source, english) {
   const words = text => text.toLowerCase().replace(/\b(?:lah|lor|leh|ah|meh|sia)\b/g, '').replace(/[^\p{L}\p{N}]/gu, '');
@@ -33,12 +38,11 @@ function redact(text) {
   if (!credential.test(text)) return text;
   // Preserve UTF-16 offsets, including when a value spans caption deltas.
   return text.replace(beforeCredential, value =>
-    /^(?:bank|banking|one-time)$/i.test(value)
+    /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
       ? value : '•'.repeat(value.length))
     .replace(secretValue, (match, prefix, value) =>
-      /^(?:[.!?]+|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
-        ? match : prefix + '•'.repeat(value.length))
-    .replace(/(?<![\p{L}\d])(?:\d[ -]?){3,}\d|\d{3,}(?=\s*(?:is|was|as)\b)/gu, digits => '•'.repeat(digits.length));
+      /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
+        ? match : prefix + '•'.repeat(value.length));
 }
 
 const fields = new Set(['intent', 'title', 'label', 'displayLabel', 'value', 'displayValue', 'text', 'instruction',
@@ -104,7 +108,10 @@ export function createOperatorTranslations(translate, publish) {
         const english = result.english?.trim();
         if (!['ta', 'ms', 'zh'].includes(result.language) || !english || english.length > 5000 ||
             /[\p{Script=Han}\p{Script=Tamil}]/u.test(english)) continue;
-        if (text.includes('•') && (!english.includes('•') || /\d{4,}/.test(english))) continue;
+        if (text.includes('•')) {
+          const visible = new Set(text.match(/\d+/g));
+          if (!english.includes('•') || english.match(/\d+/g)?.some(number => !visible.has(number))) continue;
+        }
         job.result = { language: result.language, status: 'ready', english: redact(english) };
         break;
       } catch {
@@ -148,16 +155,23 @@ export function createOperatorTranslations(translate, publish) {
       // Visual breaks and other speakers do not end a credential disclosure.
       const prefix = pendingCredential.get(group.speaker) ?? '';
       const combined = prefix + original;
-      const text = redact(combined).slice(prefix.length);
+      const masked = redact(combined);
+      const text = masked.slice(prefix.length);
       const unfinished = unfinishedCredential.exec(combined);
       if (unfinished) {
         const lead = unfinished[0].replace(/[.,\s]+$/, '');
         pendingCredential.set(group.speaker, /\d$/.test(lead) ? lead : lead + ' ');
       } else pendingCredential.delete(group.speaker);
       if (original !== text) {
-        for (const match of text.matchAll(/•+/g)) {
-          const secret = original.slice(match.index, match.index + match[0].length);
-          if (secret !== match[0]) display.secrets.add(secret.replace(/[.!?]+$/, '') || secret);
+        // A dashboard field can reassemble a code across pauses or omit
+        // the separators that appeared in the caption.
+        for (const match of masked.matchAll(/•+/g)) {
+          const secret = combined.slice(match.index, match.index + match[0].length);
+          if (secret === match[0]) continue;
+          const split = prefix.length - match.index;
+          if (split > 0 && split < secret.length) display.secrets.add(secret.slice(split).trim());
+          display.secrets.add(secret.replace(/[.!?]+$/, '') || secret);
+          if (/^\d[\d\s.,，–—-]+$/.test(secret)) display.secrets.add(secret.replace(/\D/g, ''));
         }
         let offset = 0;
         for (const fragment of group.fragments) {
@@ -177,6 +191,8 @@ export function createOperatorTranslations(translate, publish) {
       if (!language && result.english) display.english.set(text, result.english);
       if (result.language) translations.push([group.fragments[0].eventId, result]);
     }
+    // Match complete codes before replacing any shorter caption fragments.
+    display.secrets = [...display.secrets].sort((a, b) => b.length - a.length);
     const view = englishFields(dashboard, lookup, display);
     for (const job of work.values()) if (!current.has(job.key)) discard(job);
     return { ...view, transcript: fragments, replay, ...(translations.length && { translations: Object.fromEntries(translations) }) };

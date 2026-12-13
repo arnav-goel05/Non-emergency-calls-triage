@@ -180,3 +180,63 @@ test('an excerpt of a provider-confirmed Malay turn gets its own English renderi
   assert.equal(view().details[0].value, 'Run!');
   assert.equal(view().details[0].evidence[0].text, 'Run!');
 });
+
+test('credential separators preserve source offsets and hide values before translation', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const [label, separator] of [['password', ', '], ['passcode', ' — '], ['verification code', ': '], ['密码', '，']]) {
+    const prefix = 'I shared my ' + label + separator;
+    const secret = 'FictionalExample';
+    const text = prefix + secret + '.';
+    const source = {
+      transcript: [fragment(text)],
+      details: [{ value: secret, evidence: [{ eventId: 'f0', start: prefix.length, end: text.length - 1, text: secret }] }],
+    };
+    const view = f.service.project(source, 'a');
+    await f.settle();
+    assert(!JSON.stringify(view).includes(secret));
+    assert.equal(view.transcript[0].text.length, text.length);
+    assert.equal(view.details[0].evidence[0].text, '•'.repeat(secret.length));
+    assert(!f.requests.at(-1).text.includes(secret));
+  }
+});
+
+test('numeric secrets continue across multiple pauses and other speakers without masking independent numbers', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  const source = { transcript: [fragment('My OTP is 9876')] };
+  f.service.project(source, 'a');
+  await f.settle();
+  source.transcript.push(fragment('Okay.', 10, 'assistant'), fragment('54 thanks', 20),
+    fragment('My card number is 1234', 40), fragment(' 5678-9012', 60), fragment('3456 thanks', 80));
+  source.details = [{ value: '987654' }, { value: '1234567890123456' }];
+  const view = f.service.project(source, 'a');
+  await f.settle();
+  assert.deepEqual(view.details, [{ value: '••••••' }, { value: '••••••••••••••••' }]);
+  assert.deepEqual(view.transcript.map(item => item.text),
+    ['My OTP is ••••', 'Okay.', '•• thanks', 'My card number is ••••', '••••••••••', '•••• thanks']);
+  assert(f.requests.some(request => request.text === '•• thanks'));
+  assert(f.requests.every(request => !/\d/.test(request.text)));
+});
+
+test('a payment and postal code survive credential redaction and translation', async t => {
+  const f = fixture(t, text => ({ language: 'ms', english: text.replace('Saya', 'I') }));
+  const text = 'Saya sent S$4800 and my OTP is 987 654 at postal code 123456.';
+  const safe = text.replace('987 654', '•••••••');
+  const source = { transcript: [fragment(text)], details: [{ value: 'S$4800' }] };
+  assert.equal(f.service.project(source, 'a').transcript[0].text, safe);
+  await f.settle();
+  const view = f.service.project(source, 'a');
+  assert.deepEqual(f.requests.map(request => request.text), [safe]);
+  assert.equal(view.translations.f0.english, safe.replace('Saya', 'I'));
+  assert.equal(view.details[0].value, 'S$4800');
+});
+
+test('a numeric prefix does not expose the rest of a password', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const secret of ['1234!Example', '$123Example', '1234.Example']) {
+    const source = { transcript: [fragment('My password is ' + secret)] };
+    const view = f.service.project(source, 'a');
+    await f.settle();
+    assert.equal(view.transcript[0].text, 'My password is ' + '•'.repeat(secret.length));
+    assert(!f.requests.at(-1).text.includes('Example'));
+  }
+});
