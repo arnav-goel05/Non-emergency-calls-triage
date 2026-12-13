@@ -1553,6 +1553,28 @@ test('negated, historical, quoted and hypothetical Malay statements do not estab
   assert.equal((await call.state()).handoff.priority, 'urgent');
 });
 
+test('a Malay qualifier carries into the next settled excerpt only, including during live captions', async t => {
+  for (const qualifier of ['Semalam dia kata…', 'Mungkin…', 'Tidak…', 'Kalau…', 'Dia kata...', 'Mungkin']) {
+    const call = await scenario(t);
+    call.say(qualifier);
+    call.fragment('Dia ugut nak cederakan saya!');
+    assert.equal((await call.state()).handoff, null, qualifier);
+    call.clock.tick(31);
+    assert.equal((await call.state()).handoff, null, qualifier);
+    const fresh = call.fragment('Dia ugut nak cederakan saya!');
+    const { handoff } = await call.state();
+    assert.equal(handoff.priority, 'urgent');
+    assert.deepEqual(handoff.evidenceIds, [fresh.event_id]);
+  }
+});
+
+test('a finished sentence clears Malay framing before a new direct danger report', async t => {
+  const call = await scenario(t);
+  call.say('Tidak.');
+  call.fragment('Dia ugut nak cederakan saya!');
+  assert.equal((await call.state()).handoff.priority, 'urgent');
+});
+
 test('accepted Malay reports with lead-ins and coordinated claims ask for the block in Malay', async t => {
   for (const report of [
     'Wait, wait, dia tengah tendang pintu saya sekarang! Dia ugut nak cederakan saya!',
@@ -1604,6 +1626,19 @@ test('Malay locked-door evidence spans only consecutive direct caller excerpts',
   assert.deepEqual(row.evidence.map(entry => entry.eventId), [inside.event_id, door.event_id]);
   assert.deepEqual(row.evidence.map(({ start, end }, index) => [inside, door][index].delta.slice(start, end)),
     ['Saya di dalam.', 'Pintu dah berkunci']);
+  assert.equal(row.uncertain, false);
+});
+
+test('a settled Malay comma preserves both original locked-door evidence spans', async t => {
+  const call = await scenario(t);
+  call.say('Dia tengah tendang pintu saya sekarang!');
+  const [inside] = call.say('Saya di dalam,');
+  const [door] = call.say('pintu dah berkunci.');
+  const row = (await call.state()).details.find(row => row.label === 'Current danger')
+    .rows.find(row => row.label === 'Caller safety');
+  assert.deepEqual(row?.evidence.map(entry => entry.eventId), [inside.event_id, door.event_id]);
+  assert.deepEqual(row.evidence.map(({ start, end }, index) => [inside, door][index].delta.slice(start, end)),
+    ['Saya di dalam,', 'pintu dah berkunci']);
   assert.equal(row.uncertain, false);
 });
 

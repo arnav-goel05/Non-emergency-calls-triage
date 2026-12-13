@@ -1,7 +1,7 @@
 import { asksMandarinForm, mandarinForm, mandarinReferral, mandarinStation, mrtCorrection } from './spf-mrt-mandarin.js';
 import { createEvidenceLedger } from './spf-evidence.js';
 import { callerAssertions, callerClauses } from './spf-caller-text.js';
-import { createSpfHandoff, findImmediateDangerClause } from './spf-handoff.js';
+import { createSpfHandoff } from './spf-handoff.js';
 import {
   applyLostPropertyProposal, captureLostItem, captureLostJourney, captureLostTheft, createLostPropertyPlayback,
   evaluateLostProperty, identifiesMrtLoss, projectLostProperty,
@@ -329,7 +329,7 @@ export function createSpfPolicy(call, {
     const fragments = orderedFragments();
     if (fragments.at(-1).offsetMs < latestOffset) return;
     const current = excerpt(fragments);
-    const clause = findImmediateDangerClause(current.text);
+    const clause = handoff.findImmediateDangerClause(current.text);
     if (!clause) return;
     urgentRequested = handoff.requestImmediateDanger(current.evidence(clause.start, clause.end));
   }

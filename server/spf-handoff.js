@@ -114,7 +114,13 @@ function directMalayReport(text) {
   });
 }
 
-function dangerAssertion(value) {
+// Use only the last settled excerpt for context. Evidence offsets stay local
+// to the current excerpt even when the speaker paused after a qualifier.
+function unfinishedAttribution(fragment) {
+  return fragment?.completeExcerpt && malayAttribution.test(fragment.text.trimEnd().replace(/(?:…+|\.{2,})$/, ''));
+}
+
+function dangerAssertion(value, attributed = false) {
   // Keep corrections local and prefer the most recent grounded assertion.
   const visible = omitQuotedSpeech(value, { preserveSentenceBoundary: true, speechIntroduction: fictionalQuoteIntroduction });
   const clauses = [];
@@ -159,7 +165,6 @@ function dangerAssertion(value) {
     assertions.push({ ...assertion, kind });
   };
   let priorImpact;
-  let attributed = false;
   for (const clause of clauses) {
     const original = visible.slice(clause.start, clause.end);
     const text = normalise(original);
@@ -247,10 +252,10 @@ function dangerAssertion(value) {
   return assertions.findLast(assertion => assertion.level === 'urgent') ?? assertions.at(-1) ?? null;
 }
 
-export function findImmediateDangerClause(value) {
+export function findImmediateDangerClause(value, attributed) {
   // Live captions are deltas. A sentence boundary is needed before an
   // irreversible handoff, even when the caller continues the same turn.
-  const assertion = dangerAssertion(value);
+  const assertion = dangerAssertion(value, attributed);
   return assertion?.level === 'urgent' && assertion.bounded && assertion.explicit
     ? { start: assertion.start, end: assertion.end }
     : null;
@@ -504,7 +509,7 @@ export function createSpfHandoff(call, {
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
     const combined = nearby ? prior.text + ' ' + fragment.text : fragment.text;
     const joined = nearby ? normalise(omitQuotedSpeech(combined, { preserveSentenceBoundary: true })) : text;
-    const ownAssertion = dangerAssertion(fragment.text);
+    const ownAssertion = dangerAssertion(fragment.text, unfinishedAttribution(prior));
     const ownDanger = (nearby && !dangerAssertion(prior.text) ? dangerAssertion(combined) : ownAssertion)?.level;
     const joinedDanger = ownDanger && nearby && !ownAssertion ? ownDanger : null;
     const currentIds = fragment.evidenceIds ?? [fragment.eventId];
@@ -698,6 +703,7 @@ export function createSpfHandoff(call, {
     onRequest,
     setPlaybackPaused: answerDeadline.setPaused,
     request,
+    findImmediateDangerClause: text => findImmediateDangerClause(text, unfinishedAttribution(lastFragment)),
     requestImmediateDanger(evidence) {
       return request({
         priority: 'urgent', reason: 'Caller disclosed credible immediate danger',
