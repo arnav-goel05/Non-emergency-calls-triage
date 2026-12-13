@@ -193,16 +193,24 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       };
       if (role === 'operator') {
         const fragments = transcript();
-        if (!spokenCaptions.size || !dashboard.nextSteps.length) {
-          return { ...base, ...dashboard, transcript: fragments, replay: replay?.summary };
-        }
+        if (!spokenCaptions.size) return { ...base, ...dashboard, transcript: fragments, replay: replay?.summary };
         const captions = new Map(fragments.filter(fragment => fragment.streamId === 'assistant:provider')
-          .map(fragment => [fragment.eventId, fragment.sequence]));
+          .map(fragment => [fragment.eventId, fragment]));
+        // Interrupted guidance can disappear from nextSteps after a correction.
+        // Preserve its playback state on the original provider captions only.
+        for (const [id, spoken] of spokenCaptions) {
+          const status = playout.get(id)?.state;
+          if (status !== 'interrupted' && status !== 'stalled') continue;
+          for (const eventId of spoken.ids) {
+            const caption = captions.get(eventId);
+            if (caption?.sequence >= spoken.firstSequence) caption.playbackState = status;
+          }
+        }
         const nextSteps = dashboard.nextSteps.map(step => {
           const spoken = spokenCaptions.get(step.speechId ?? step.transcriptFlag?.speechId);
           if (!spoken) return step;
           const spokenEvidence = spoken.ids
-            .filter(eventId => captions.get(eventId) >= spoken.firstSequence)
+            .filter(eventId => captions.get(eventId)?.sequence >= spoken.firstSequence)
             .map(eventId => ({ eventId }));
           return spokenEvidence.length ? { ...step, spokenEvidence } : step;
         });

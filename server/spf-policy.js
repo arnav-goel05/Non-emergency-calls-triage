@@ -170,8 +170,9 @@ export function createSpfPolicy(call, {
       currentSpeech = undefined;
     }
     if (!next || currentSpeech) return;
+    let localized = false;
     if (domain === 'lost') {
-      const localized = call.liveSpeech && mandarin && next.route === 'sbs-transit' && ledger.get('mrtLine')?.value === 'downtown';
+      localized = call.liveSpeech && mandarin && next.route === 'sbs-transit' && ledger.get('mrtLine')?.value === 'downtown';
       next = lostPlayback.claim(next, localized ? 'zh' : undefined);
       if (!next) return;
     } else if (spoken.has(next.id) || next.kind === 'question' && !next.retry && lastQuestions.has(next.text)) return;
@@ -180,7 +181,7 @@ export function createSpfPolicy(call, {
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
-    call.speak({ ...next, ...(next.id.endsWith(':zh') && { text: mandarinReferral }), deferDuringCallerTurn: true });
+    call.speak({ ...next, text: localized ? mandarinReferral : next.text, deferDuringCallerTurn: true });
   }
 
   function project() {
@@ -261,6 +262,7 @@ export function createSpfPolicy(call, {
     }
     if (domain) lastQuestions.clear();
     if (domain === 'lost') {
+      awaitingAlightingStation = undefined;
       locations.clear();
       lostPlayback.deactivate();
     }
@@ -421,11 +423,16 @@ export function createSpfPolicy(call, {
       }) &&
       (browserTiming || speechStart !== undefined ? followsAudibleEnd && speechStart !== question.overlappingSpeechStart
         : fragments[0].offsetMs >= question.offsetMs);
+    const stationReply = domain === 'lost' && afterQuestion && question.route === 'form-station';
     if (domain === 'lost') {
-      const questionRoute = afterQuestion && lostPlayback.relevantQuestion(question) ? question.route : undefined;
-      if (asksMandarinForm(text) || /(?:记错|記錯|搞错|搞錯|更正|不是|我坐|我搭|我在|下车|下車|中文|华语|華語)/u.test(text)) mandarin = true;
+      const questionRoute = stationReply || (afterQuestion && lostPlayback.relevantQuestion(question)) ? question.route : undefined;
+      lostCapture(ledger, current, assertions, questionRoute);
+      const line = ledger.get('mrtLine');
+      const chineseLine = line?.status === 'confirmed' && findMrtLines(text).some(mention =>
+        mention.id === line.value && /\p{Script=Han}/u.test(text.slice(mention.start, mention.end)));
+      if (chineseLine || asksMandarinForm(text) || mrtCorrection.test(text) || /(?:我坐|我搭|我在|下车|下車|中文|华语|華語)/u.test(text)) mandarin = true;
       if (/\bin English\b|\b(?:I|we|please|what|how|thanks for)\b/i.test(text) && !/\p{Script=Han}/u.test(text)) mandarin = false;
-      lostCapture(ledger, current, assertions, awaitingAlightingStation?.heard ? 'form-station' : questionRoute);
+      if (stationReply) lastCompletedQuestion = undefined;
     } else if (domain === 'neighbour') {
       urgentIntake.capture(current, { urgent: false, ...safety });
     }
@@ -443,15 +450,13 @@ export function createSpfPolicy(call, {
     }
     if (domain) project();
     if (call.liveSpeech) {
-      if (awaitingAlightingStation?.heard) {
-        const form = awaitingAlightingStation;
-        awaitingAlightingStation = undefined;
-        if (domain === 'lost' && next?.route === 'sbs-transit') {
-          const station = ledger.get('mrtAlightingStation');
-          const journey = station?.status === 'confirmed' ? ` The caller got off at ${station.value}. Explain that they can include it as their exit station.` : '';
+      if (domain === 'lost' && next?.route === 'sbs-transit' && (stationReply || answer)) {
+        const station = ledger.get('mrtAlightingStation');
+        const exit = station?.status === 'confirmed' ? station.value : null;
+        if (stationReply || (mandarin && exit && asksMandarinForm(text))) {
+          const journey = exit ? ` The caller got off at ${exit}. Explain that they can include it as their exit station.` : '';
           call.speak({ id: 'lost-form-answer:' + utterance + (mandarin ? ':zh' : ''),
-            text: mandarin ? mandarinForm(station?.status === 'confirmed' ? station.value : null) : form.text + journey,
-            deferDuringCallerTurn: true });
+            text: mandarin ? mandarinForm(exit) : question.text + journey, deferDuringCallerTurn: true });
           return;
         }
       }
@@ -519,11 +524,25 @@ export function createSpfPolicy(call, {
     if (callerStream === undefined) settleCaption();
   }
 
+  function completedQuestion(next, event) {
+    return {
+      ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs,
+      providerStartBoundary: latestOffset, providerRangeBoundary: latestProviderBoundary,
+      pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
+    };
+  }
+
   function onPlayback(event) {
     if (awaitingAlightingStation?.id === event.id) {
-      if (event.state === 'started') awaitingAlightingStation.started = true;
-      else if (event.state === 'completed' && awaitingAlightingStation.started) awaitingAlightingStation.heard = true;
-      else awaitingAlightingStation = undefined;
+      if (event.state === 'started') {
+        lastCompletedQuestion = undefined;
+        awaitingAlightingStation.started = true;
+      } else {
+        if (event.state === 'completed' && awaitingAlightingStation.started) {
+          lastCompletedQuestion = completedQuestion({ ...awaitingAlightingStation, route: 'form-station' }, event);
+        }
+        awaitingAlightingStation = undefined;
+      }
     }
     if (event.id === SPF_RECOVERY_PROMPTS.joke && event.state === 'completed') awaitingJokeAnswer = true;
     if (event.state === 'started' && Object.values(SPF_RECOVERY_PROMPTS).includes(event.id)) lastCompletedQuestion = undefined;
@@ -546,11 +565,7 @@ export function createSpfPolicy(call, {
     if (event.state === 'completed') {
       next.completed = next.started;
       const delivered = domain === 'lost' ? lostPlayback.finish(next.id) : next.started;
-      if (next.kind === 'question' && delivered) lastCompletedQuestion = {
-        ...next, offsetMs: event.offsetMs, browserTimeMs: event.browserTimeMs,
-        providerStartBoundary: latestOffset, providerRangeBoundary: latestProviderBoundary,
-        pendingIds: new Set(pending.keys()), overlappingSpeechStart: callerStream,
-      };
+      if (next.kind === 'question' && delivered) lastCompletedQuestion = completedQuestion(next, event);
       if (domain === 'lost' && delivered && lostPlayback.getOutcome()) recovery.stopSilence();
       if (domain === 'scam' && delivered) scam.playback({ ...event, questionId: next.questionId });
       if (domain === 'neighbour' && next.kind === 'guidance' && delivered) {

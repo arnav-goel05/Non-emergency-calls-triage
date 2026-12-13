@@ -3368,3 +3368,22 @@ test('a Mandarin correction supersedes an in-flight alighting lookup without dis
   assert.equal((await journey()).rows[0].location.label, 'Bugis MRT');
   assert.equal((await call.state()).outcome.route, 'sbs-transit');
 });
+
+test('interrupted live SMRT captions stay marked after the operator changes', async t => {
+  const call = await scenario(t, { liveSpeech: true });
+  const send = body => call.caller('/media', { attempt: call.attempt, ...body });
+  call.say('I left my bag on the North South Line MRT. Nobody took it.');
+  const { id } = await call.speech();
+  assert.match(id, /:smrt$/);
+  await send({ kind: 'live-speech', id });
+  await call.playback('provider-1', 'started');
+  const output = call.fragment('Contact SMRT Lost and Found.', 'output', 5000, 8200).event_id;
+  const playback = state => send({ kind: 'playback', id, state, captionIds: [output] });
+  await playback('started');
+  await playback('interrupted');
+  await call.playback('provider-1', 'interrupted');
+  call.say('我说错了，是滨海市区线。');
+  assert.match((await call.speech()).id, /:sbs-transit:zh$/);
+  const marked = (await call.state()).transcript.filter(item => item.playbackState === 'interrupted');
+  assert.deepEqual(marked.map(item => item.eventId), [output]);
+});

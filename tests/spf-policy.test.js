@@ -1337,3 +1337,64 @@ test('Mandarin interrupts SMRT, preserves separate evidence and maps an answer o
   play(form);
   assert.match(say("Okay, I'll do that. Thanks for helping me sort out which line it was.").id, /^lost-close:/);
 });
+
+function correctedMandarinJourney(correction = '我说错了，是滨海市区线。') {
+  const run = fixture({ liveSpeech: true });
+  run.fragment('I left my bag on the North South Line MRT. Nobody took it.');
+  run.advance(1000);
+  const smrt = run.speech.at(-1);
+  assert.equal(smrt.route, 'smrt');
+  run.playback(smrt.id, 'started');
+  run.fragment(correction);
+  run.advance(2000);
+  const sbs = run.speech.find(item => item.route === 'sbs-transit');
+  assert.match(sbs.id, /:zh$/);
+  assert.match(sbs.text, /新捷运/);
+  run.playback(sbs.id, 'started');
+  run.playback(sbs.id, 'completed');
+  return run;
+}
+
+test('a pending caption or overlapping mic onset cannot answer the alighting question', () => {
+  for (const late of [false, true]) {
+    const run = correctedMandarinJourney();
+    run.fragment('那填表的时候要写什么？');
+    run.advance(5000);
+    const station = run.speech.at(-1);
+    assert.match(station.id, /^lost-form-station:\d+:zh$/);
+    run.playback(station.id, 'started');
+    run.advance(5100);
+    if (!late) run.fragment('武吉士站。');
+    run.advance(5250);
+    run.playback(station.id, 'completed', late ? 250 : undefined);
+    if (late) {
+      run.media('speech_started', 200);
+      run.fragment('武吉士站。');
+      run.media('speech_ended');
+    }
+    run.advance(6350);
+    assert.equal(scamRows(run.state).some(row => row.label === 'Alighting station'), false);
+    assert.equal(run.speech.at(-1), station);
+    if (late) run.media('speech_started', 400);
+    run.fragment('武吉士站。');
+    if (late) run.media('speech_ended');
+    run.advance(7500);
+    assert.match(run.speech.at(-1).text, /武吉士站下车/);
+  }
+});
+
+test('an explicit alighting station skips the station prompt and keeps the form answer in verified Mandarin', () => {
+  const run = correctedMandarinJourney();
+  run.fragment('我在武吉士站下车。');
+  run.advance(3000);
+  run.fragment('那填表的时候要写什么？');
+  run.advance(4000);
+  assert.match(run.speech.at(-1).id, /^lost-form-answer:\d+:zh$/);
+  assert.match(run.speech.at(-1).text, /武吉士站下车/);
+});
+
+test('a Mandarin correction and form question queue the verified referral before the station prompt', () => {
+  const run = correctedMandarinJourney('我说错了，是滨海市区线。那填表的时候要写什么？');
+  assert.match(run.speech.at(-2).text, /新捷运/);
+  assert.match(run.speech.at(-1).id, /^lost-form-station:\d+:zh$/);
+});
