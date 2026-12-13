@@ -16,12 +16,20 @@ const EMERGENCY_GUIDANCE = Object.freeze({
 const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
 const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:me )?(?:a |an |the )(?:human|operator|officer)\b/gi;
-const refusal = /\b(?:not|don'?t|never|no longer|no need|refuse|decline)(?: (?:really|actually|even|necessarily|please))?(?: (?:want|need|wish|have|like))?(?: to)? $/i;
+const refusal = /\b(?:not|don'?t|never|no longer|no need|refuse|decline)(?: (?:really|actually|even|necessarily|please))*(?: (?:think|believe|feel)(?: that)? (?:i|we))?(?: (?:want|need|wish|have|like|to|and|or|nor))*$/i;
+const instruction = /\b(?:told|asked|advised|instructed) (?:me|us) to(?: (?:have|need) to)?$/i;
+const coordinated = /^,? *(?:and|or|nor)(?: to)?$/i;
 
 function asksForOperator(text) {
-  // Apply a refusal only to the phrase it governs, allowing a later correction.
-  for (const match of text.matchAll(ordinaryRequest)) {
-    if (!refusal.test(text.slice(0, match.index))) return true;
+  const speech = text.replace(/,? *\b(?:um+|uh+|erm+|er+)\b,? */gi, ' ').replace(/ +/g, ' ');
+  let previousEnd = 0;
+  for (const match of speech.matchAll(ordinaryRequest)) {
+    const before = speech.slice(previousEnd, match.index).trim();
+    // Only a bare conjunction inherits the previous rejected request.
+    // A fresh subject or correction starts a new request.
+    const sharesScope = previousEnd > 0 && coordinated.test(before);
+    previousEnd = match.index + match[0].length;
+    if (!sharesScope && !refusal.test(before) && !instruction.test(before)) return true;
   }
   return false;
 }

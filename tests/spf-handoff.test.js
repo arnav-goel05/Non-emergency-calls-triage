@@ -87,6 +87,13 @@ test('declining an operator does not start an ordinary handoff', () => {
     'No need to speak to a human.',
     'I no longer want an operator.',
     'I don’t really need to talk to an operator.',
+    "I don't want or need an operator.",
+    "I don't want to speak to an operator or talk to a human.",
+    'I don’t, um, need an operator.',
+    "I don't want to have to talk to an operator.",
+    "I don't think I need an operator.",
+    'I do not believe that we need to talk to an officer.',
+    'I do not, uh, want an officer, or, um, need a human.',
   ]) {
     const intake = fixture();
     intake.fragment(line, 100);
@@ -100,10 +107,26 @@ test('declining an operator does not start an ordinary handoff', () => {
   assert.equal(intake.updates.handoff.priority, 'ordinary');
 });
 
+test('reported instructions alone do not request a handoff', () => {
+  for (const line of ['He told me to speak to an operator.', 'They advised us to get an officer.']) {
+    const intake = fixture();
+    intake.fragment(line, 100);
+    assert.equal(intake.updates.handoff, undefined, line);
+  }
+});
+
 test('operator refusals leave separate requests and urgent disclosures actionable', () => {
-  const ordinary = fixture();
-  ordinary.fragment("I don't need an officer, but I want an operator.", 100);
-  assert.equal(ordinary.updates.handoff.priority, 'ordinary');
+  for (const line of [
+    "I don't need an officer, but I want an operator.",
+    "I don't need an operator but I do want to speak to a human.",
+    "I don't want or need an operator. Actually, get me an officer.",
+    'He told me to speak to an operator, and I want an operator.',
+    "I don't think I need a human. Actually, please get me a human.",
+  ]) {
+    const ordinary = fixture();
+    ordinary.fragment(line, 100);
+    assert.equal(ordinary.updates.handoff?.priority, 'ordinary', line);
+  }
   const urgent = fixture();
   urgent.fragment('I do not need an operator. He is trying to break in now.', 100);
   assert.equal(urgent.updates.handoff.priority, 'urgent');
