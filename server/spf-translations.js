@@ -24,10 +24,13 @@ const credential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|passcode|code|p
 const separator = String.raw`[\s.,:=：，;；–—-]*`;
 const credentialPrefix = String.raw`(?:${credential.source})${separator}(?:(?:is\b|was\b|code\b|number\b|ialah\b|是)${separator}){0,3}`;
 const digits = String.raw`\d(?:[\s.,，–—-]*\d)*`;
-const groupedDigits = String.raw`${digits}(?=[.!?]*(?:$|[\s,;，。]))`;
-const secretValue = new RegExp(String.raw`(${credentialPrefix})(${groupedDigits}|[^\s,;，。]+)`, 'giu');
-const beforeCredential = new RegExp(String.raw`(?<!\S)(?:${groupedDigits}|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=[^\s,;]*\d))[^\s,;]+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
-const unfinishedCredential = new RegExp(String.raw`${credentialPrefix}(?:${digits}[\s,，–—-]*)?$`, 'iu');
+// Punctuation inside a password belongs to the token. Only treat it as
+// sentence punctuation at whitespace or the end of a caption.
+const ending = String.raw`\p{P}*`;
+const groupedDigits = String.raw`${digits}(?=${ending}(?:$|\s))`;
+const secretValue = new RegExp(String.raw`(${credentialPrefix})(${groupedDigits}|\S+)`, 'giu');
+const beforeCredential = new RegExp(String.raw`(?<!\S)(?:${groupedDigits}|(?:(?<=\b(?:my|our|the|your|their|his|her)\s)|(?=\S*\d))\S+)(?=\s+(?:(?:is|was|as)\s+)?(?:(?:my|our|the)\s+)?(?:bank(?:ing)?\s+)?(?:${credential.source}))`, 'giu');
+const unfinishedCredential = new RegExp(String.raw`(${credentialPrefix}(?:${digits})?)${ending}\s*$`, 'iu');
 
 function sameUtterance(source, english) {
   const words = text => text.toLowerCase().replace(/\b(?:lah|lor|leh|ah|meh|sia)\b/g, '').replace(/[^\p{L}\p{N}]/gu, '');
@@ -159,8 +162,8 @@ export function createOperatorTranslations(translate, publish) {
       const text = masked.slice(prefix.length);
       const unfinished = unfinishedCredential.exec(combined);
       if (unfinished) {
-        const lead = unfinished[0].replace(/[.,\s]+$/, '');
-        pendingCredential.set(group.speaker, /\d$/.test(lead) ? lead : lead + ' ');
+        const lead = unfinished[1].trimEnd();
+        pendingCredential.set(group.speaker, /\d$/.test(unfinished[0]) ? lead : lead + ' ');
       } else pendingCredential.delete(group.speaker);
       if (original !== text) {
         // A dashboard field can reassemble a code across pauses or omit
@@ -170,7 +173,12 @@ export function createOperatorTranslations(translate, publish) {
           if (secret === match[0]) continue;
           const split = prefix.length - match.index;
           if (split > 0 && split < secret.length) display.secrets.add(secret.slice(split).trim());
-          display.secrets.add(secret.replace(/[.!?]+$/, '') || secret);
+          // Fields can omit sentence punctuation and quotes around a value.
+          display.secrets.add(secret);
+          const token = secret.replace(/[.,;!?，。；！？…]+$/u, '');
+          if (token) display.secrets.add(token);
+          const quoted = /^["'“‘「『«](.+)["'”’」』»]$/u.exec(token);
+          if (quoted) display.secrets.add(quoted[1]);
           if (/^\d[\d\s.,，–—-]+$/.test(secret)) display.secrets.add(secret.replace(/\D/g, ''));
         }
         let offset = 0;

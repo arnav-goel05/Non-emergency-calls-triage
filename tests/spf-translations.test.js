@@ -121,7 +121,7 @@ test('the Tamil transfer question requires both money and a completed question',
 
 test('a password before its label stays out of operator fields and translation requests', async t => {
   const f = fixture(t);
-  const secret = 'Fictional123abc';
+  const secret = 'Fictional123,abc';
   const text = `I shared my ${secret} banking password.`;
   const start = text.indexOf(secret);
   const source = {
@@ -230,13 +230,44 @@ test('a payment and postal code survive credential redaction and translation', a
   assert.equal(view.details[0].value, 'S$4800');
 });
 
-test('a numeric prefix does not expose the rest of a password', async t => {
+test('punctuation does not expose the rest of a password', async t => {
   const f = fixture(t, () => ({ language: 'en' }));
-  for (const secret of ['1234!Example', '$123Example', '1234.Example']) {
+  for (const secret of ['1234!Example', '$123Example', '1234.Example', '1234,Example', '1234;Example', 'abc,Example', '1234，Example']) {
     const source = { transcript: [fragment('My password is ' + secret)] };
     const view = f.service.project(source, 'a');
     await f.settle();
     assert.equal(view.transcript[0].text, 'My password is ' + '•'.repeat(secret.length));
     assert(!f.requests.at(-1).text.includes('Example'));
+  }
+});
+
+test('caption punctuation does not end a paused OTP or hide a later payment', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const ending of ['.', '?!', '。', '…', '，']) {
+    const suffix = ending === '.' ? ' thanks' : '.';
+    const source = {
+      transcript: [fragment('My OTP is 987' + ending), fragment('654' + suffix, 20), fragment('S$4800 sent', 40)],
+      details: [{ value: '987654' }, { value: 'S$4800' }],
+    };
+    const view = f.service.project(source, ending);
+    await f.settle();
+    assert.deepEqual(view.transcript.map(item => item.text), ['My OTP is •••' + ending, '•••' + suffix, 'S$4800 sent']);
+    assert.deepEqual(view.details, [{ value: '••••••' }, { value: 'S$4800' }]);
+    assert(f.requests.every(request => !/987|654/.test(request.text)));
+  }
+});
+
+test('quoted credentials stay masked in unquoted fields and translation requests', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const quoted of ['"Example123"', '“Example123”', "'Example123'"]) {
+    const source = {
+      transcript: [fragment('My password is ' + quoted + '.')],
+      details: [{ value: 'Example123' }, { summary: 'Saya shared Example123.' }],
+    };
+    const view = f.service.project(source, quoted);
+    await f.settle();
+    assert.equal(view.details[0].value, '••••••••••');
+    assert(!JSON.stringify(view).includes('Example123'));
+    assert(f.requests.every(request => !request.text.includes('Example123')));
   }
 });
