@@ -417,3 +417,29 @@ test('ambiguous numeric continuations stay masked even with an unknown attached 
     assert.equal(view.details[0].value, '••••');
   }
 });
+
+test('adjacent labelled codes are indexed separately for dashboard fields and translation', async t => {
+  const f = fixture(t, () => ({ language: 'en' }));
+  for (const caption of [
+    'OTP:987654. PIN:5678',
+    'My OTP:987654, PIN:5678',
+    'OTP:987 654; PIN:5678',
+    '验证码是987654。 PIN:5678',
+    'OTP:987654—PIN:5678',
+    'OTP:987654! PIN:5678? CVV:321',
+    'My OTP:987654.PIN:5678 CVV:321',
+  ]) {
+    const view = f.service.project({
+      transcript: [fragment(caption)],
+      details: [{ value: '987654' }, { value: '5678' }, { summary: 'Saya shared 987654' }],
+    }, caption);
+    const start = f.requests.length;
+    await f.settle();
+    assert.equal(view.details[0].value, '••••••', caption);
+    assert.equal(view.details[1].value, '••••', caption);
+    assert.equal(view.transcript[0].text, caption.replace(/987 ?654|5678|321/g, code => '•'.repeat(code.length)));
+    const sent = f.requests.slice(start).map(request => request.text);
+    assert(sent.includes('Saya shared ••••••'));
+    assert.doesNotMatch(sent.join(''), /\d/);
+  }
+});

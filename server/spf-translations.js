@@ -100,9 +100,9 @@ function paymentBoundary(value, start, breaks) {
 function redact(text, breaks) {
   if (!credential.test(text)) return text;
   // Preserve UTF-16 offsets, including when a value spans caption deltas.
-  return text.replace(beforeCredential, value =>
-    /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
-      ? value : '•'.repeat(value.length))
+  // Resolve explicit labels first so "OTP:1234. PIN:5678" cannot be
+  // indexed as a single password token preceding the PIN label.
+  return text
     .replace(secretValue, (match, numericPrefix, number, prefix, value, offset, input) => {
       if (number) {
         prefix = numericPrefix;
@@ -114,7 +114,11 @@ function redact(text, breaks) {
       }
       return /^(?:[.!?]+|i|we|they|and|or|to|aloud|with|was|is|code|number|for|on|in|by|out|from|over|that|of|but|details|shared|password)[.!?]?$/i.test(value)
         ? match : prefix + '•'.repeat(value.length);
-    });
+    })
+    .replace(beforeCredential, (value, offset) =>
+      value !== text.slice(offset, offset + value.length) ||
+      /^(?:bank|banking|one-time)$/i.test(value) || /^(?:S?\$|SGD)\d[\d,.]*$/i.test(value)
+        ? value : '•'.repeat(value.length));
 }
 
 const fields = new Set(['intent', 'title', 'label', 'displayLabel', 'value', 'displayValue', 'text', 'instruction',
