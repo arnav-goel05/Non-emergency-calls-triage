@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createSpfDeadline } from './spf-deadline.js';
-import { callerClauses, omitQuotedSpeech } from './spf-caller-text.js';
+import { callerClauses, malayAttribution, omitQuotedSpeech } from './spf-caller-text.js';
 
 export const SPF_EMERGENCY_SOURCE = Object.freeze({
   name: 'Singapore Police Force emergency contact numbers',
@@ -101,7 +101,6 @@ function clearDangerCue(text) {
 const malayLeadIn = /^(?:(?:wait|tunggu|tolong|sekarang)[, ]+)*/i;
 const malayDanger = /^(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) )?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan)|(?<intent>nak|mahu|akan)) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
 
-const malayAttribution = /\b(?:kata|berkata|cakap|beritahu|katanya|semalam|dulu|tadi|mungkin|kalau|jika|tak pasti|tidak pasti|bukan|tak|tidak|said|says|yesterday|maybe)[:, ]*$/i;
 const malayHistoricalQualifier = /^(?:itu|tu) (?:berlaku )?(?:semalam|tadi|dulu|malam tadi)\b/i;
 
 function directMalayReport(text) {
@@ -456,7 +455,7 @@ export function createSpfHandoff(call, {
     // The same notification survives an ordinary-to-urgent update.
     const report = supportedEvidence.map(({ eventId, start, end }) =>
       fragments.find(fragment => fragment.eventId === eventId)?.text.slice(start, end)).join('');
-    const notice = priority === 'urgent' && urgentNotice?.({ malay: malayDanger.test(normalise(report)) }) || HANDOFF_NOTICE;
+    const notice = priority === 'urgent' && urgentNotice?.({ malay: directMalayReport(normalise(report)) }) || HANDOFF_NOTICE;
     if (!upgrading && call.speak({ id: noticeId, text: notice, priority: 'urgent', deferDuringCallerTurn: notice !== HANDOFF_NOTICE }) === false) {
       setNoticePlayback('unavailable');
     }

@@ -1,4 +1,4 @@
-import { callerAssertions, callerClauses } from './spf-caller-text.js';
+import { callerAssertions, callerClauses, malayAttribution } from './spf-caller-text.js';
 import { isCuratedSingaporeLandmark, isPurePlanningAreaText } from './sg-geocoder.js';
 import { normalizeSpokenAddress, spokenAddressNumber } from './spf-triage-location.js';
 import { checklistQuestion, projectChecklistFields } from './spf-triage-checklist.js';
@@ -52,7 +52,9 @@ const urgentBlockAddress = /^(?:\s*(?:actually[, ]+)?(?:(?:at|near|in)\s+)?|.*\b
 const qualifiedSafety = /\b(?:as far as i (?:can tell|know)|i (?:think|guess|believe|assume)|seems?|sounds like|apparently|might|maybe|possibly|probably|not sure|can't tell|cannot tell)\b/i;
 const outside = /\b(?:the door|my door|outside my flat|inside my flat)\b/i;
 const injury = /\b(?:(?:someone|(?:no|every) ?one|nobody|everybody|he|she|they|i|we|my \w+) (?:is|are|am|was|were|got|has been|have been) (?:not )?(?:hurt|injured|bleeding|at risk)|there (?:are|were) no injuries)\b/i;
-const lockedInside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?(?:[, ]+|[.!;]\s*)pintu(?: rumah)? (?:dah |sudah )?(?:berkunci|dikunci)\s*$/i;
+const malayUncertainty = /\b(?:mungkin|tak pasti|tidak pasti|maybe)[:, ]*$/i;
+const inside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?\s*$/i;
+const lockedInside = /^\s*(?:saya|kami) (?:masih )?(?:di )?dalam(?: rumah)?[,\s.!;…]+pintu(?: rumah)? (?:dah |sudah )?(?:berkunci|dikunci)\s*$/i;
 const safety = /\b(?:(?:i|we) (?:am|are)|i'm|we're)\s+(?:not safe|unsafe|safe|inside(?: with (?:the|my) door locked)?|behind a locked door|locked inside(?: my flat)?)\b/i;
 const noise = /\b(?:noise|noisy|(?:making|made) a racket|shouting|loud music|banging|quarrelling|disturbance)\b/i;
 const currentTime = /\b(?:right now|at (?:the|this) moment|currently)\b/i;
@@ -65,6 +67,8 @@ const compare = value => normalizeSpokenAddress(value).toLowerCase().replace(/\b
 
 export function createSpfUrgentIntake(ledger, locations) {
   const conflicts = new Map();
+  let pendingInside;
+  let pendingQualifier;
 
   function propose(field, current, match, start, { corrected = false, uncertain = false } = {}) {
     const evidence = current.evidence(start, start + match.length);
@@ -72,7 +76,7 @@ export function createSpfUrgentIntake(ledger, locations) {
       ({ text }) => text === match ? { value: match, affectsRouting: false } : null);
   }
 
-  function captureLocations(current, clause, urgent) {
+  function captureLocations(current, clause, urgent, qualified) {
     const text = clause.text.replace(/[’‘]/g, "'");
     for (const [field, pattern] of locationPatterns) {
       // A role-specific prefix at the start of a subsequent phrase must remain visible.
@@ -97,7 +101,7 @@ export function createSpfUrgentIntake(ledger, locations) {
         if (!place || outside.test(place) || !(specificPlace.test(lookup) ||
           isCuratedSingaporeLandmark(lookup) || isPurePlanningAreaText(place) || place.split(/\s+or\s+/i).some(isPurePlanningAreaText))) continue;
         const corrected = correction.test(text.slice(0, index + match.index));
-        const uncertain = explicitUncertainty.test(candidate);
+        const uncertain = qualified || explicitUncertainty.test(candidate);
         const previous = ledger.get(field);
         const samePlace = previous && compare(previous.value) === compare(place);
         const morePrecise = previous && isPurePlanningAreaText(previous.value) && compare(place).includes(compare(previous.value));
@@ -120,23 +124,42 @@ export function createSpfUrgentIntake(ledger, locations) {
   function capture(current, { urgent, safetyPending, safetyConcern, safetyAnswer }) {
     const text = callerAssertions(current.text, { omitReportedClaims: true });
     const clauses = callerClauses(text);
+    const priorInside = pendingInside;
+    pendingInside = undefined;
     for (const [index, clause] of clauses.entries()) {
-      if (clause.question) continue;
-      const previous = clauses[index - 1];
-      if (urgent && previous && !previous.question) {
-        const pair = text.slice(previous.start, clause.end);
-        if (lockedInside.test(pair)) {
-          const start = previous.start + pair.search(/\S/);
-          propose('callerSafety', current, current.text.slice(start, start + pair.trim().length), start);
+      const statement = clause.text.trim().replace(/[’‘]/g, "'");
+      if (!statement) continue;
+      const previous = pendingInside;
+      pendingInside = undefined;
+      const qualifier = pendingQualifier;
+      const boundary = text.slice(clause.end, clauses[index + 1]?.start);
+      // Only a pause or unfinished excerpt carries the speaker's framing forward.
+      const paused = !boundary || /^(?:…+|\.{2,}|\n+)$/.test(boundary);
+      pendingQualifier = urgent && paused && !clause.question && malayAttribution.test(statement)
+        ? statement : undefined;
+      if (clause.question || qualifier && !malayUncertainty.test(qualifier)) continue;
+      const qualified = Boolean(qualifier);
+      const start = clause.start + clause.text.search(/\S/);
+      if (urgent && !qualified) {
+        // Keep a single contiguous span within an excerpt. Across excerpts
+        // the ledger joins the original evidence spans with a newline.
+        if (previous) {
+          const pair = current.text.slice(previous.start, start + statement.length);
+          if (lockedInside.test(pair)) propose('callerSafety', current, pair, previous.start);
+        } else if (index === 0 && priorInside) {
+          const evidence = [...priorInside.evidence, ...current.evidence(start, start + statement.length)];
+          ledger.propose({ field: 'callerSafety', evidence }, ({ text }) =>
+            lockedInside.test(text) ? { value: text, affectsRouting: false } : null);
+        }
+        if (inside.test(statement)) {
+          pendingInside = { start, evidence: current.evidence(start, clause.end + boundary.length) };
         }
       }
-      captureLocations(current, clause, urgent);
+      captureLocations(current, clause, urgent, qualified);
       const fields = urgent ? [['injury', injury], ['callerSafety', safety], ['callerSafety', lockedInside]]
         : [['complaint', noise], ['complaintTiming', timing]];
-      const statement = clause.text.trim().replace(/[’‘]/g, "'");
-      const uncertain = qualifiedSafety.test(statement);
+      const uncertain = qualified || qualifiedSafety.test(statement);
       if (!urgent) {
-        const start = clause.start + clause.text.search(/\S/);
         const literal = current.text.slice(start, start + statement.length);
         if (currentTime.test(statement) && (noise.test(statement) || noCurrentNoise.test(statement))) {
           propose('complaintCurrent', current, literal, start, { uncertain });

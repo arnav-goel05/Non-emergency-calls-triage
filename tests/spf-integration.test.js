@@ -1553,6 +1553,60 @@ test('negated, historical, quoted and hypothetical Malay statements do not estab
   assert.equal((await call.state()).handoff.priority, 'urgent');
 });
 
+test('accepted Malay reports with lead-ins and coordinated claims ask for the block in Malay', async t => {
+  for (const report of [
+    'Wait, wait, dia tengah tendang pintu saya sekarang! Dia ugut nak cederakan saya!',
+    'Dia tengah tendang pintu saya sekarang, dia ugut nak cederakan saya!',
+  ]) {
+    const call = await scenario(t, { liveSpeech: true });
+    call.say(report);
+    assert.equal((await call.state()).handoff.priority, 'urgent');
+    assert.equal((await call.speech()).text, 'Saya sedang menghubungi operator. Blok berapa?');
+  }
+});
+
+test('Malay hesitation preserves uncertainty and excludes historical or reported safety', async t => {
+  const lookups = [];
+  const call = await scenario(t, { resolveLocation: async value => lookups.push(value) });
+  call.say('Dia tengah tendang pintu saya sekarang!');
+  call.say('Mungkin… Blok 183, Toa Payoh Central.');
+  const place = (await call.state()).details.find(row => row.label === 'Incident location');
+  assert.equal(place.uncertain, true);
+  assert.equal(place.location, undefined);
+  assert.deepEqual(lookups, []);
+  for (const statement of [
+    'Semalam… saya di dalam, pintu dah berkunci.',
+    'Dia kata… saya di dalam, pintu dah berkunci.',
+    'Dia kata... saya di dalam. Pintu dah berkunci.',
+  ]) {
+    call.say(statement);
+    const danger = (await call.state()).details.find(row => row.label === 'Current danger');
+    assert.equal(danger.rows.find(row => row.label === 'Caller safety'), undefined, statement);
+  }
+});
+
+test('Malay locked-door evidence spans only consecutive direct caller excerpts', async t => {
+  const call = await scenario(t);
+  call.say('Dia tengah tendang pintu saya sekarang!');
+  const safety = async () => (await call.state()).details.find(row => row.label === 'Current danger')
+    .rows.find(row => row.label === 'Caller safety');
+  call.say('Dia kata…');
+  call.say('Saya di dalam.');
+  call.say('Pintu dah berkunci.');
+  assert.equal(await safety(), undefined);
+  call.say('Saya di dalam.');
+  call.say('Saya di luar.');
+  call.say('Pintu dah berkunci.');
+  assert.equal(await safety(), undefined);
+  const [inside] = call.say('Saya di dalam.');
+  const [door] = call.say('Pintu dah berkunci.');
+  const row = await safety();
+  assert.deepEqual(row.evidence.map(entry => entry.eventId), [inside.event_id, door.event_id]);
+  assert.deepEqual(row.evidence.map(({ start, end }, index) => [inside, door][index].delta.slice(start, end)),
+    ['Saya di dalam.', 'Pintu dah berkunci']);
+  assert.equal(row.uncertain, false);
+});
+
 test('Malay locked-door evidence retains the original sentence break', async t => {
   const call = await scenario(t);
   call.say('Dia tengah tendang pintu saya sekarang!');

@@ -12,6 +12,8 @@ export function omitQuotedSpeech(text, { preserveSentenceBoundary = false, speec
     });
 }
 
+export const malayAttribution = /\b(?:kata|berkata|cakap|beritahu|katanya|semalam|dulu|tadi|mungkin|kalau|jika|tak pasti|tidak pasti|bukan|tak|tidak|said|says|yesterday|maybe)[:, ]*$/i;
+
 const reportedExample = /\b(?:(?:the|a|this|that) (?:training (?:video|scenario|example|exercise)|video|movie|film|script|story|example|actor|character) (?:says?|said|reads?|read|shows?|showed)|(?:in|from) (?:a|the|this|that) (?:training (?:video|scenario|example|exercise)|movie|film|script|fictional story)|hypothetically|imagine if|suppose)\b/i;
 
 const reportedClaim = /\b(?:(?:the|a|this|that|my) (?:message|text(?: message)?|e-?mail|notification|letter|scammer|caller|sender) (?:says?|said|claims?|claimed|reads?|read|told (?:me|us))|(?:tell (?:them|him|her)|say) that)\b/i;
