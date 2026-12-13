@@ -454,8 +454,7 @@ function renderDetails(data) {
   const visiblePins = neighbour && exact
     ? pins.filter(pin => pin.id !== 'callerLocation' || pin.precision !== 'area') : pins;
   map?.setLocations(visiblePins, {
-    initialFocus: neighbour ? visiblePins[0]?.id
-      : data.scenario?.id === 'mrt-lost-item' ? 'mrtAlightingStation' : undefined,
+    initialFocus: neighbour ? visiblePins[0]?.id : 'mrtAlightingStation',
   });
 }
 

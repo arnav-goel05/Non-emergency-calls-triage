@@ -102,6 +102,31 @@ test('home offers each scenario and waits for a selection before starting a sess
   assert.equal(starts.length, 0);
 });
 
+test('microphone calls bring a resolved alighting station into the operator map', async t => {
+  let draw;
+  const { document, Stream } = browserFixture(t, {
+    saved: credentials, media: { requestAnimationFrame(callback) { draw = callback; return 1; } },
+  });
+  const tiles = document.getElementById('spf-map-tiles');
+  Object.assign(tiles, { clientWidth: 672, clientHeight: 255 });
+  const snapshot = { id, state: 'active' };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/basemap')) return new Promise(() => {});
+    return { ok: true, json: async () => snapshot };
+  });
+  await import('../public/spf-client.js?microphone-map');
+  await flush();
+  const location = { id: 'mrtAlightingStation', label: 'Bugis MRT', precision: 'point',
+    latitude: 1.29991437, longitude: 103.8565619 };
+  Stream.current.emit('snapshot', { ...snapshot, details: [{ label: 'MRT', value: 'Downtown Line',
+    rows: [{ label: 'Alighting station', value: 'Bugis station', location }] }] });
+  const pin = tiles.children[0].children[0];
+  Object.assign(pin, { style: {}, classList: { toggle() {} } });
+  draw();
+  assert.equal(pin.textContent, 'Bugis MRT · Alighting station');
+  assert.equal(pin.hidden, false);
+});
+
 test('late dashboard translations retain keyboard focus on evidence and source links', async t => {
   const { document, Stream } = browserFixture(t, { saved: credentials });
   const get = id => document.getElementById(id);
