@@ -481,20 +481,20 @@ export function createSpfPolicy(call, {
         speakForm({ id, text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true }, answer);
         return;
       }
-      if (domain === 'lost' && !currentSpeech && lostPlayback.getOutcome() && !mandarin &&
+      // A native reply may already have finished while caller captions were pending.
+      const canClose = !currentSpeech && nativeReplyUtterance !== utterance;
+      if (domain === 'lost' && canClose && lostPlayback.getOutcome() && !mandarin &&
           /\b(?:thanks for|thank you for|(?:thank you|thanks)[, ]+goodbye|i(?:'| wi)ll do that)\b/i.test(text) && !text.includes('?')) {
         call.speak({ id: 'lost-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }
-      if (domain === 'scam' && !currentSpeech && !answer && !recovery.hasActivePlayback() && scam.snapshot().bank.status === 'advice-delivered' &&
+      if (domain === 'scam' && canClose && !answer && !recovery.hasActivePlayback() && scam.snapshot().bank.status === 'advice-delivered' &&
           /\b(?:i(?:’|'| wi)ll|i am going to|i['’]m going to) (?:keep (?:them|both|it) and )?(?:call|contact|ring|phone) (?:them|(?:my |the )?bank)\b/i.test(callerAssertions(current.text, { omitReportedClaims: true }))) {
         call.speak({ id: 'scam-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }
-      // The provider can begin a farewell while caller captions still hold its audio.
-      // Request a fresh line only if the browser did not play a native reply.
-      if (domain === 'neighbour' && !currentSpeech && !answer && !recovery.hasActivePlayback() &&
-          nativeReplyUtterance !== utterance && call.snapshot().outcome?.status === 'guidance-given' &&
+      if (domain === 'neighbour' && canClose && !answer && !recovery.hasActivePlayback() &&
+          call.snapshot().outcome?.status === 'guidance-given' &&
           /^(?:(?:thanks|thank you)(?: for explaining)?[,.!\s]+)?(?:goodbye|bye)[.!]*$/i.test(current.text.trim())) {
         call.speak({ id: 'neighbour-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;

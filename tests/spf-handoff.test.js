@@ -78,6 +78,37 @@ function signalBoth(testCall) {
   testCall.request('signal', 'caller', { description: { type: 'answer', sdp: 'v=0\r\n' } });
 }
 
+test('declining an operator does not start an ordinary handoff', () => {
+  for (const line of [
+    'I don’t want to speak to an operator.',
+    'I do not need an operator.',
+    "Please don't get me an officer.",
+    'I would rather not talk with a person.',
+    'No need to speak to a human.',
+    'I no longer want an operator.',
+    'I don’t really need to talk to an operator.',
+  ]) {
+    const intake = fixture();
+    intake.fragment(line, 100);
+    assert.equal(intake.updates.handoff, undefined, line);
+  }
+  const intake = fixture();
+  intake.fragment('I do not want to', 100);
+  intake.fragment('speak to an operator.', 200);
+  assert.equal(intake.updates.handoff, undefined);
+  intake.fragment('Actually, can I speak to an operator?', 400);
+  assert.equal(intake.updates.handoff.priority, 'ordinary');
+});
+
+test('operator refusals leave separate requests and urgent disclosures actionable', () => {
+  const ordinary = fixture();
+  ordinary.fragment("I don't need an officer, but I want an operator.", 100);
+  assert.equal(ordinary.updates.handoff.priority, 'ordinary');
+  const urgent = fixture();
+  urgent.fragment('I do not need an operator. He is trying to break in now.', 100);
+  assert.equal(urgent.updates.handoff.priority, 'urgent');
+});
+
 test('an ordinary request becomes urgent once and retains the supporting caller evidence', () => {
   const intake = fixture();
   intake.fragment('I think my neighbour is playing music too late.', 100);

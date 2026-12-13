@@ -15,7 +15,17 @@ const EMERGENCY_GUIDANCE = Object.freeze({
 });
 const HANDOFF_NOTICE = 'An operator will take over. Please stay on the line.';
 const SAFETY_QUESTION = 'Is anyone in immediate danger right now?';
-const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:(?:me|to speak to) )?(?:a |an |the )(?:human|operator|officer)\b/i;
+const ordinaryRequest = /\b(?:speak|talk) (?:to|with) (?:a |an |the )?(?:human|person|operator|officer)\b|\b(?:get|want|need) (?:me )?(?:a |an |the )(?:human|operator|officer)\b/gi;
+const refusal = /\b(?:not|don'?t|never|no longer|no need|refuse|decline)(?: (?:really|actually|even|necessarily|please))?(?: (?:want|need|wish|have|like))?(?: to)? $/i;
+
+function asksForOperator(text) {
+  // Apply a refusal only to the phrase it governs, allowing a later correction.
+  for (const match of text.matchAll(ordinaryRequest)) {
+    if (!refusal.test(text.slice(0, match.index))) return true;
+  }
+  return false;
+}
+
 // Limit nominal modifiers to a few words and stop at clause and verb markers.
 const nounWord = String.raw`(?!(?:and|or|but|nor|that|who|am|is|are|was|were|has|have|do|does|did)\b)[a-z]+(?:[-'][a-z]+)*`;
 const nounPhrase = `${nounWord}(?: ${nounWord}){0,3}`;
@@ -558,8 +568,8 @@ export function createSpfHandoff(call, {
       return;
     }
     if (ownDanger === 'unclear' || joinedDanger === 'unclear') return escalate(ids, 'Plausible immediate danger disclosed during handoff');
-    if (ordinaryRequest.test(joined)) {
-      request({ priority: 'ordinary', reason: 'Caller asked to speak with a person', evidenceIds: nearby && !ordinaryRequest.test(text) ? joinedIds : ids });
+    if (asksForOperator(joined)) {
+      request({ priority: 'ordinary', reason: 'Caller asked to speak with a person', evidenceIds: nearby && !asksForOperator(text) ? joinedIds : ids });
     }
   }
 

@@ -1348,9 +1348,27 @@ test('a comma before the Tamil retention question preserves the records assertio
   }
 });
 
+test('SMRT sign-off only queues a closing when the provider has not replied to this turn', () => {
+  for (const native of ['none', 'started', 'completed']) {
+    const run = fixture({ liveSpeech: true });
+    run.fragment('I left my bag on the North South Line MRT. Nobody took it.');
+    run.advance(900);
+    const guidance = run.speech.at(-1).id;
+    assert.match(guidance, /:smrt$/);
+    run.playback(guidance, 'started');
+    run.playback(guidance, 'completed');
+    run.fragment('Thank you, goodbye.');
+    if (native !== 'none') run.playback('provider-3', 'started');
+    if (native === 'completed') run.playback('provider-3', 'completed');
+    run.advance(1800);
+    const closings = run.speech.filter(item => item.id.startsWith('lost-close:'));
+    assert.equal(closings.length, native === 'none' ? 1 : 0, native);
+  }
+});
+
 test('mic records survive an unpunctuated Tamil question and a coordinated English bank commitment', () => {
   const statement = 'என்னிடம் WhatsApp செய்தியும் screenshot-உம் இருக்கு';
-  for (const nativeReply of [false, true]) {
+  for (const nativeReply of ['none', 'started', 'completed']) {
     const run = afterTransferQuestion('ஆமாம், நான் PayNow மூலம் பணம் அனுப்பினேன் சுமார் பத்து நிமிடங்களுக்கு முன்பு');
     run.playback('scam-bank-first', 'started');
     run.playback('scam-bank-first', 'completed');
@@ -1361,12 +1379,13 @@ test('mic records survive an unpunctuated Tamil question and a coordinated Engli
     run.playback(answer, 'started');
     run.playback(answer, 'completed');
     run.fragment(' Thanks, I’ll keep them and phone my bank right away. Goodbye');
-    if (nativeReply) run.playback('provider-3', 'started');
+    if (nativeReply !== 'none') run.playback('provider-3', 'started');
+    if (nativeReply === 'completed') run.playback('provider-3', 'completed');
     run.advance(3400);
     const row = scamRows(run.state).find(row => row.label === 'Supporting records');
     assert.equal(row?.value, 'Chat and screenshot');
     assert.equal(row.evidence[0].text, statement);
-    assert.equal(run.speech.filter(item => item.id.startsWith('scam-close:')).length, nativeReply ? 0 : 1);
+    assert.equal(run.speech.filter(item => item.id.startsWith('scam-close:')).length, nativeReply === 'none' ? 1 : 0, nativeReply);
   }
 });
 
