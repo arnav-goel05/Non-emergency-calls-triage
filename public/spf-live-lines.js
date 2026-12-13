@@ -131,7 +131,7 @@ function repeatRequest(clause, endsSentence) {
     return action !== clause || /^repeat (?:that|it|this|your|the|please|once|again)\b/i.test(action);
   }
   // “Try again” can still become “Try again later” until the sentence ends.
-  if (/^try again$/i.test(action)) return endsSentence;
+  if (/^try again(?: (?:please|now))?$/i.test(action)) return endsSentence;
   if (/^go over (?:it|that|this) (?:again|once more|one more time)\b/i.test(action)) return true;
   if (/^say (?:it|that|this) (?:again|once (?:more|again)|one more time|(?:a (?:bit|little) )?(?:slower|louder|more (?:clearly|slowly)))\b/i.test(action)) return true;
 
@@ -142,9 +142,10 @@ function repeatRequest(clause, endsSentence) {
 }
 
 function hasRepeatRequest(text, final) {
-  // Keep the hesitation in “a bit more, once more” in the same clause.
+  // Keep hesitations and retry modifiers in the same clause as the request.
   const caption = text.normalize('NFC').replace(/[。！？]/g, '.').replace(/，/g, ',')
-    .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more');
+    .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more')
+    .replace(/\btry again\s*,\s*(please|now)\b/gi, 'try again $1');
   // “What you said” is the object here. Keep any preceding recap intact.
   const request = caption.replace(/\b(repeat(?:ing)?|say(?:ing)?) what you (?:just )?said\b/gi, '$1 that');
   return hasDelivery(request, repeatRequest, final);

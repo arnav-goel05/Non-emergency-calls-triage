@@ -634,6 +634,7 @@ test('repeat recovery distinguishes a request now from a deferred retry as capti
   const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
   const prompt = { id: 'recovery-repeat-request' };
   for (const caption of ['Try again later.', 'Please try again tomorrow.', 'Could you try again, later?',
+    'Could you try again, please, tomorrow?', 'Could you try again please later?',
     'I can go over that again.', 'Could you go over that']) {
     for (let end = 1; end <= caption.length; end++) {
       const prefix = caption.slice(0, end);
@@ -641,7 +642,12 @@ test('repeat recovery distinguishes a request now from a deferred retry as capti
     }
     assert.equal(matchesLivePrompt(prompt, caption, { final: true }), false, caption);
   }
-  assert.equal(matchesLivePrompt(prompt, 'Please try again', { final: true }), true);
+  for (const caption of ['Please try again', 'Could you try again, please', 'Could you try again please',
+    'Could you try again now', 'Could you try again, now']) {
+    assert.equal(matchesLivePrompt(prompt, caption), false, caption);
+    assert.equal(matchesLivePrompt(prompt, caption + '?'), true, caption);
+    assert.equal(matchesLivePrompt(prompt, caption, { final: true }), true, caption);
+  }
   assert.equal(matchesLivePrompt(prompt, 'Could you go over that again?'), true);
   assert.equal(matchesLivePrompt(prompt, 'I missed that. Could you go over that again'), true);
 });
