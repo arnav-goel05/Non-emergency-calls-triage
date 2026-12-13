@@ -167,6 +167,16 @@ export function createSpfUrgentIntake(ledger, locations) {
       }
       const attributed = malayQualifier.test(statement);
       captureLocations(current, clause, urgent, qualified);
+      // A block address and the locked-door statement may share a single caption.
+      // Only strip an address the location parser confirmed, never arbitrary speech.
+      if (urgent && !qualified && !attributed) {
+        const address = ledger.get('incidentLocation');
+        if (address?.status === 'confirmed' && statement.startsWith(address.value + ',') &&
+            !malayAttribution.test(address.value)) {
+          const tail = statement.slice(address.value.length + 1).trimStart();
+          if (lockedInside.test(tail)) propose('callerSafety', current, tail, start + statement.length - tail.length);
+        }
+      }
       const fields = urgent ? [['injury', injury], ['callerSafety', safety], ['callerSafety', lockedInside]]
         : [['complaint', noise], ['complaintTiming', timing]];
       const uncertain = qualified || qualifiedSafety.test(statement);
