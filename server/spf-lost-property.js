@@ -216,7 +216,7 @@ function validateDirectoryFact(context, ranges, value, discover) {
 // conditional or conflicting claims out of the theft decision.
 function mandarinTheft(text) {
   const match = /(?:^|[。！;；])\s*((?:我的?(?:背包|包|钱包|手機|手机))?(?:[没沒]有?被偷|不是被偷的?|被偷了?|被人偷了?))(?=\s*(?:[，,。！;；]|$))/u.exec(text);
-  if (!match || qualifiedMandarinTheft(text) ||
+  if (!match || qualifiedMandarinTheft(text, match[1]) ||
       text.split('偷').length !== 2 || THEFT.test(text)) return;
   const start = match.index + match[0].length - match[1].length;
   return { start, end: start + match[1].length, value: /[没沒不]/u.test(match[1]) ? 'no' : 'yes' };

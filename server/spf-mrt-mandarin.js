@@ -62,10 +62,16 @@ export function mandarinClaim(text, { start, end }) {
   return tentative.test(sentence) ? 'tentative' : 'asserted';
 }
 
-// A separate guess about the line qualifies the journey only.
-export function qualifiedMandarinTheft(text) {
-  return nonAssertion.test(text) || /(?:[说說]|告[诉訴]|但是|可是|不[过過])/u.test(text) ||
-    text.split(/[，,。！;；]/u).some(part => tentative.test(part) && !findMrtLines(part).length);
+// Only ignore complete, independent journey statements. A line name
+// anywhere in an unknown clause cannot rule out doubt about the theft.
+export function qualifiedMandarinTheft(text, assertion) {
+  return text.split(/[，,。！;；]/u).some(part => {
+    const clause = part.trim();
+    if (!clause || clause === assertion || /^我?忘了拿了?$/u.test(clause)) return false;
+    const line = findMrtLines(clause)[0];
+    return !line || line.end !== clause.length ||
+      !/^我?(?:[应應][该該]|可能|好像|大概)?(?:是|坐的是|搭的是)?$/u.test(clause.slice(0, line.start));
+  });
 }
 
 export const asksMandarinForm = text => /(?:表格?|申请|申請).*(?:什么|什麼|哪些|怎么|怎麼)|(?:什么|什麼|哪些|怎么|怎麼).*(?:表格?|填写|填寫)/u.test(text);

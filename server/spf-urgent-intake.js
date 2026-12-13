@@ -77,6 +77,30 @@ const safetyContext = /\b(?:danger|threats?|(?:everyone|everybody) is safe)\b/i;
 const negatedNoise = /\b(?:no (?:more |current )?(?:noise|loud music|shouting)|(?:isn't|aren't|not) (?:playing loud music|shouting|banging|quarrelling|making noise))\b/i;
 const compare = value => normalizeSpokenAddress(value).toLowerCase().replace(/\bblock\b/g, 'blk').replace(/\s+/g, ' ').trim();
 
+// An unfamiliar clause can qualify or retract a safety answer across
+// punctuation. Accept only complete, independent facts alongside it.
+const noiseStatement = new RegExp(malayNoise.source + '(?: sangat)?(?: ' + malayTiming.source + ')?$', 'i');
+const timingStatement = new RegExp('^' + malayTiming.source + '$', 'i');
+function directMalaySafety(text) {
+  const parts = text.split(/[,;.!…\n]/).map(part => part.trim());
+  for (let index = 0; index < parts.length; index++) {
+    const phrase = parts[index];
+    if (!phrase || malaySafe.test(phrase) || noiseStatement.test(phrase) || timingStatement.test(phrase) ||
+        /^anak (?:saya|kami) (?:tak|tidak) boleh tidur$/i.test(phrase)) continue;
+    const address = /^(?:kami|saya) (?:tinggal |berada )?di (.+)$/i.exec(phrase);
+    if (!address) return false;
+    // Spoken block numbers need the following street for disambiguation.
+    const block = /^(?:block|blk) \d+[a-z]? (.+)$/i;
+    let place = normalizeSpokenAddress(address[1]);
+    if (!block.test(place) && parts[index + 1]) {
+      place = normalizeSpokenAddress(address[1] + ', ' + parts[++index]);
+    }
+    const area = block.exec(place)?.[1];
+    if (!area || !isPurePlanningAreaText(area.replace(/ (?:central|street \d+|avenue \d+)$/i, ''))) return false;
+  }
+  return true;
+}
+
 export function createSpfUrgentIntake(ledger, locations) {
   const conflicts = new Map();
   let pendingInside;
@@ -194,7 +218,7 @@ export function createSpfUrgentIntake(ledger, locations) {
           for (const part of clause.text.matchAll(/[^,]+/g)) {
             const phrase = part[0].trim();
             const at = clause.start + part.index + part[0].indexOf(phrase);
-            if (malaySafe.test(phrase) && !qualifiedSafetyReply && !safetyPending && !safetyConcern && !safetyAnswer) {
+            if (malaySafe.test(phrase) && directMalaySafety(text) && !qualifiedSafetyReply && !safetyPending && !safetyConcern && !safetyAnswer) {
               propose('complaintSafety', current, phrase, at);
             }
             if (malayNoise.test(phrase)) propose('complaint', current, phrase, at);

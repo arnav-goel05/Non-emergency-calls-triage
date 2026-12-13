@@ -1684,7 +1684,9 @@ test('original Mandarin theft evidence and line correction survive the English f
 test('MRT switches reject hypothetical items and reported, uncertain or conflicting Mandarin theft', () => {
   assert.equal(liveTurns().say('If I got off the train without my wallet, who would I call?'), undefined);
   for (const claim of ['“没有被偷”', '朋友说没有被偷', '没有被偷吗？', '可能没有被偷', '没有被偷，但是可能被偷了',
-    '没有被偷，应该吧。', '没有被偷，我不確定。', '没有被偷，是朋友告诉我的。']) {
+    '没有被偷，应该吧。', '没有被偷，我不確定。', '没有被偷，是朋友告诉我的。',
+    '没有被偷，我不太确定。', '没有被偷，我不知道。', '没有被偷，我也不知道。', '没有被偷，我不敢肯定。',
+    '没有被偷，我不确定，东西线。', '被偷了。我也不知道。', '没有被偷，我不敢肯定是东西线。']) {
     const { say, row } = liveTurns();
     say('I exited the train without my red wallet.');
     say(claim);
@@ -1724,7 +1726,10 @@ test('Malay safety and home address retain their own spans through English noise
 test('Malay quoted or qualified safety does not unlock mediation or misplace the caller', async () => {
   for (const claim of ['“Kami semua selamat”', 'Mungkin kami semua selamat', 'Kami semua selamat?', 'Dia kata, kami semua selamat', 'Kami semua tidak selamat',
     'Kami semua selamat, tapi anak saya tidak selamat.', 'Dia beritahu saya, kami semua selamat.',
-    'Kami semua selamat. Kami tidak selamat.', 'Dia beritahu saya. Kami semua selamat.']) {
+    'Kami semua selamat. Kami tidak selamat.', 'Dia beritahu saya. Kami semua selamat.',
+    'Kami semua selamat. Saya tak pasti.', 'Kami semua selamat. Saya tidak pasti.', 'Dia cakap. Kami semua selamat.',
+    'Kami semua selamat, tapi saya rasa tidak begitu selamat.', 'Kami semua selamat. Sebenarnya tidak.',
+    'Mungkin. Kami semua selamat.', 'Kami semua selamat. Jiran saya bising tapi saya kurang yakin.']) {
     const { say, row, state } = liveTurns();
     say('Jiran saya bising setiap malam.');
     say(claim);
