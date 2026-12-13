@@ -5,7 +5,7 @@ import { createSpfPolicy } from '../server/spf-policy.js';
 
 const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
-function fixture() {
+function fixture({ liveSpeech = false } = {}) {
   const timers = new Map();
   const transcript = [];
   const state = { transcript };
@@ -32,6 +32,7 @@ function fixture() {
   }
   const cancellations = [];
   const policy = createSpfPolicy({
+    liveSpeech,
     snapshot: () => state,
     update: patch => Object.assign(state, patch),
     speak: next => speech.push(next),
@@ -59,7 +60,7 @@ function fixture() {
       }
     },
     media: (state, browserTimeMs) => policy.onEvent({ type: 'media', state, offsetMs: now, browserTimeMs }),
-    playback: (id, state, browserTimeMs) => policy.onEvent({ type: 'playback', id, state, offsetMs: now, browserTimeMs }),
+    playback: (id, state, browserTimeMs, reason) => policy.onEvent({ type: 'playback', id, state, reason, offsetMs: now, browserTimeMs }),
   };
 }
 
@@ -153,6 +154,53 @@ test('the live scam-caption pacing and a 762 ms mid-turn pause preserve the tran
   assert.equal(run.speech.length, 2);
   assert.equal(run.speech[1].id, 'scam-offer-report-draft');
   assert.notEqual(run.state.outcome.status, 'draft-ready');
+});
+
+for (const interrupted of [true, false]) {
+  test(`live evidence question takes priority over the ${interrupted ? 'interrupted' : 'pending'} draft offer`, () => {
+    const run = fixture({ liveSpeech: true });
+    run.fragment('I was scammed. I transferred money by PayNow ten minutes ago.');
+    run.advance(850);
+    run.playback('scam-bank-first', 'started');
+    if (!interrupted) run.media('speech_started');
+    run.playback('scam-bank-first', 'completed');
+    if (interrupted) {
+      run.playback('scam-offer-report-draft', 'started');
+      run.media('speech_started');
+      run.playback('scam-offer-report-draft', 'interrupted', undefined, 'local_interruption');
+    }
+    run.fragment('I have the WhatsApp messages and a screenshot of the transfer.');
+    run.media('speech_ended');
+    run.advance(1_600);
+    run.fragment(' Should I keep both?');
+    run.advance(2_450);
+    assert.deepEqual(run.speech.map(item => item.id), [
+      'scam-bank-first', ...(interrupted ? ['scam-offer-report-draft'] : []), 'scam-evidence-answer:2',
+    ]);
+    assert.equal(run.state.outcome.status, 'guidance-given');
+    run.fragment('Thank you.');
+    run.advance(3_300);
+    assert.equal(run.speech.at(-1).id, 'scam-evidence-answer:2');
+    run.fragment('Please help me prepare a police report draft.');
+    run.advance(4_150);
+    assert.equal(run.speech.at(-1).id, 'scam-report-amount');
+  });
+}
+
+test('an interruption without a new question still retries the live draft offer once', () => {
+  const run = fixture({ liveSpeech: true });
+  run.fragment('I was scammed. I transferred money.');
+  run.advance(850);
+  run.playback('scam-bank-first', 'started');
+  run.playback('scam-bank-first', 'completed');
+  for (const id of ['scam-offer-report-draft', 'scam-offer-report-draft:fallback']) {
+    assert.equal(run.speech.at(-1).id, id);
+    run.playback(id, 'started');
+    run.playback(id, 'interrupted', undefined, 'local_interruption');
+    run.fragment('Wait.');
+    run.advance(id.endsWith(':fallback') ? 2_550 : 1_700);
+  }
+  assert.equal(run.speech.length, 3);
 });
 
 test('late word-by-word MRT denial supports operator guidance and a later Downtown Line correction', () => {

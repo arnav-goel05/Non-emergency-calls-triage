@@ -414,25 +414,25 @@ export function createSpfPolicy(call, {
       }) &&
       (browserTiming || speechStart !== undefined ? followsAudibleEnd && speechStart !== question.overlappingSpeechStart
         : fragments[0].offsetMs >= question.offsetMs);
+    if (domain === 'lost') {
+      const questionRoute = afterQuestion && lostPlayback.relevantQuestion(question) ? question.route : undefined;
+      lostCapture(ledger, current, assertions, questionRoute);
+    } else if (domain === 'neighbour') {
+      urgentIntake.capture(current, { urgent: false, ...safety });
+    }
+    const next = call.liveSpeech && domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
+    const answer = call.liveSpeech && voiceGuidanceForQuestion(current.text, domain, next);
     if (domain === 'scam') {
       const consumed = scam.receive(current, {
         question: afterQuestion ? question : undefined,
         canConfirmDraft: followsBrowserPlayback,
+        answeringQuestion: Boolean(answer),
         speechStartMs: speechStart,
       });
       if (consumed) lastCompletedQuestion = undefined;
-      project();
-    } else if (domain === 'lost') {
-      const questionRoute = afterQuestion && lostPlayback.relevantQuestion(question) ? question.route : undefined;
-      lostCapture(ledger, current, assertions, questionRoute);
-      project();
-    } else if (domain === 'neighbour') {
-      urgentIntake.capture(current, { urgent: false, ...safety });
-      project();
     }
+    if (domain) project();
     if (call.liveSpeech) {
-      const next = domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
-      const answer = voiceGuidanceForQuestion(current.text, domain, next);
       if (awaitingAlightingStation) {
         const form = awaitingAlightingStation;
         awaitingAlightingStation = undefined;

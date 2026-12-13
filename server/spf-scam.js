@@ -565,6 +565,7 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
   let bankAttempt = 1;
   let bankInterruption;
   let bankEvidence = [];
+  let offerSuperseded = false;
   let consent;
   let consentEvidence = [];
   let draft = null;
@@ -668,6 +669,7 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
 
     if (shouldContactBank) {
       if (!offerDraft || consent === 'declined') return null;
+      if (!consent && offerSuperseded) return null;
       if (!consent) return question(offerId, 'Would you like help preparing a police report draft?', bankEvidence, revision);
       return reportQuestion ? question(reportQuestion.route, reportQuestion.text, consentEvidence, revision) : null;
     }
@@ -746,7 +748,7 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
     return true;
   }
 
-  function receive(current, { question: delivered, canConfirmDraft, speechStartMs } = {}) {
+  function receive(current, { question: delivered, canConfirmDraft, speechStartMs, answeringQuestion } = {}) {
     const questionId = delivered?.questionId;
     const before = decision();
     const text = normalise(callerAssertions(current.text));
@@ -759,6 +761,9 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
       (negativeDraft.test(clause) || !uncertainWords.test(clause) && requestDraft.test(clause)));
     const firstRequest = request && (negativeDraft.test(request) ? 'declined' : 'accepted');
     const currentOffer = questionId === offerId && before?.id === delivered.id;
+    // An optional prompt must yield to the caller's own question, including
+    // on later projections. This neither accepts nor declines a draft.
+    if (answeringQuestion && !currentOffer && before?.questionId === offerId) offerSuperseded = true;
     const optedIn = firstRequest ?? (currentOffer && reply && reply !== 'unknown'
       ? reply.groups.yes ? 'accepted' : 'declined' : undefined);
     if (optedIn) {
@@ -848,6 +853,7 @@ export function createScamIntake(ledger, { offerDraft = true } = {}) {
   function deactivate(speech) {
     intentResumptions += 1;
     questionRetries.clear();
+    offerSuperseded = false;
     if (speech?.id === bankSpeechId() && bankStatus === 'pending') {
       bankAttempt += 1;
       bankInterruption = undefined;
