@@ -601,6 +601,7 @@ test('verified multilingual speech rejects altered words, prefixes and incomplet
     ['lost-property:5:sbs-transit:resume-1:zh:retry-1', '请联系新捷运。', '请联系SMRT。'],
     ['lost-form-answer:5:zh:retry-1', '您在武吉士站下车。', '您在武吉士站遗失。'],
     ['lost-form-answer:5:zh', '您在武吉士站下车。', '您在武吉士站遗失。'],
+    ['neighbour-close:5', 'You’re welcome. Take care.', 'You’re welcome.'],
     ['lost-close:6', 'You’re welcome. Take care.', 'You’re welcome.'],
   ]) {
     assert.equal(needsVerifiedLiveSpeech(id), true);

@@ -30,6 +30,7 @@ function fixture({ liveSpeech = false, resolveLocation } = {}) {
     }
     now = to;
   }
+  const endings = [];
   const cancellations = [];
   const cancelledIds = [];
   const policy = createSpfPolicy({
@@ -43,7 +44,7 @@ function fixture({ liveSpeech = false, resolveLocation } = {}) {
     },
     diagnostic() {},
     broadcast() {},
-    end() {},
+    end(reason) { endings.push(reason); },
   }, { clock, resolveLocation, handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout } });
   policy.onEvent({ type: 'call', state: 'active' });
   policy.onEvent({ type: 'media', state: 'connected', offsetMs: now });
@@ -56,7 +57,7 @@ function fixture({ liveSpeech = false, resolveLocation } = {}) {
     return eventId;
   }
   return {
-    advance, cancellations, cancelledIds, fragment, speech, state,
+    advance, cancellations, cancelledIds, endings, fragment, speech, state,
     reset: () => policy.onEvent({ type: 'call', state: 'reset' }),
     feed(deltas, start) {
       for (const [text, offsetMs, arrival] of deltas) {
@@ -1721,6 +1722,61 @@ test('Malay safety and home address retain their own spans through English noise
   assert.match(say(' English please, we are safe here, what can I do about the noise tomorrow').text, /Community Mediation Centre/);
   assert.equal(row('Complaint').value, 'Jiran saya selalu buat bising pada waktu malam');
   assert.equal(state.handoff, undefined);
+});
+
+test('an explicit goodbye after played neighbour guidance gets one reply and leaves the mic open', () => {
+  for (const native of ['none', 'started', 'completed']) {
+    const run = fixture({ liveSpeech: true });
+    run.fragment('Jiran saya bising setiap malam.');
+    run.advance(900);
+    run.playback('neighbour-safety:ms', 'started');
+    run.playback('neighbour-safety:ms', 'completed');
+    run.fragment('Tiada sesiapa dalam bahaya.');
+    run.advance(1800);
+    run.playback('neighbour-community-resolution', 'started');
+    run.playback('neighbour-community-resolution', 'completed');
+    assert.equal(run.state.outcome.status, 'guidance-given');
+    // Two speech bursts with the last caption arriving 844 ms after speech ended.
+    run.media('speech_started');
+    run.advance(2801);
+    run.fragment(' Thanks');
+    run.advance(2968);
+    run.fragment(' for');
+    run.advance(3041);
+    run.media('speech_ended');
+    run.advance(3242);
+    run.media('speech_started');
+    run.advance(3640);
+    run.media('speech_ended');
+    run.advance(3776);
+    run.fragment(' explaining');
+    run.advance(4484);
+    run.fragment('. Bye');
+    if (native !== 'none') run.playback('provider-3', 'started');
+    if (native === 'completed') run.playback('provider-3', 'completed');
+    run.advance(5400);
+    const replies = run.speech.filter(item => item.id.startsWith('neighbour-close:'));
+    assert.equal(replies.length, native === 'none' ? 1 : 0, native);
+    assert.equal(run.state.outcome.status, 'guidance-given');
+    if (replies.length) {
+      run.playback(replies[0].id, 'started');
+      run.playback(replies[0].id, 'completed');
+    }
+    assert.deepEqual(run.endings, []);
+    run.fragment('Can I speak to an operator?');
+    run.advance(6300);
+    assert.equal(run.state.handoff.priority, 'ordinary');
+  }
+});
+
+test('neighbour closings require played guidance and a standalone sign-off', () => {
+  const { say } = liveTurns();
+  say('Jiran saya bising setiap malam.');
+  assert.equal(say('Thanks for explaining. Bye.'), undefined);
+  assert.equal(say('Tiada sesiapa dalam bahaya.').id, 'neighbour-community-resolution');
+  for (const line of ['Thanks for explaining.', 'He said goodbye.', 'Goodbye?', '“Thanks, bye.”']) {
+    assert.equal(say(line), undefined, line);
+  }
 });
 
 test('Malay quoted or qualified safety does not unlock mediation or misplace the caller', async () => {

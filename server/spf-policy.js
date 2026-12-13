@@ -150,6 +150,7 @@ export function createSpfPolicy(call, {
   let urgentRequested = false;
   let neighbourResumptions = 0;
   let neighbourRetry = false;
+  let nativeReplyUtterance;
   let pendingForm;
   let referralUtterance;
   let mandarin = false;
@@ -490,6 +491,14 @@ export function createSpfPolicy(call, {
         call.speak({ id: 'scam-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
         return;
       }
+      // The provider can begin a farewell while caller captions still hold its audio.
+      // Request a fresh line only if the browser did not play a native reply.
+      if (domain === 'neighbour' && !currentSpeech && !answer && !recovery.hasActivePlayback() &&
+          nativeReplyUtterance !== utterance && call.snapshot().outcome?.status === 'guidance-given' &&
+          /^(?:(?:thanks|thank you)(?: for explaining)?[,.!\s]+)?(?:goodbye|bye)[.!]*$/i.test(current.text.trim())) {
+        call.speak({ id: 'neighbour-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
+        return;
+      }
       if (answer && domain === 'neighbour' && currentSpeech?.id === answer.id) return;
       if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
       const reply = answer?.text ??
@@ -565,6 +574,9 @@ export function createSpfPolicy(call, {
   }
 
   function onPlayback(event) {
+    if (event.state === 'started' && event.id?.startsWith('provider-') && (pending.size || firstExcerptActivity)) {
+      nativeReplyUtterance = utterance + 1;
+    }
     if (pendingForm?.command.id === event.id) {
       if (event.state === 'started') {
         lastCompletedQuestion = undefined;

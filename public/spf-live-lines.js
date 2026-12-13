@@ -19,7 +19,7 @@ export function substantiveLiveSpeech(text) {
   return withoutListeningCue(text).split(/\s+/).filter(Boolean).length >= 4;
 }
 
-const exactIntake = /^(?:neighbour-(?:safety|timing):ms(?::fallback)?(?::resume-\d+)?|lost-property:\d+:clarify-(?:theft|operator)(?::fallback)?(?::resume-\d+)?:zh|lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)(?::retry-1)?|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh(?::retry-1)?|lost-close:\d+)$/;
+const exactIntake = /^(?:neighbour-(?:safety|timing):ms(?::fallback)?(?::resume-\d+)?|lost-property:\d+:clarify-(?:theft|operator)(?::fallback)?(?::resume-\d+)?:zh|lost-property:\d+:sbs-transit(?::resume-\d+:zh|:zh(?::resume-\d+)?)(?::retry-1)?|lost-form-station:\d+:zh(?::retry-1)?|lost-form-answer:\d+:zh(?::retry-1)?|(?:lost|neighbour)-close:\d+)$/;
 export function needsVerifiedLiveSpeech(id) {
   return exactIntake.test(id) || /^scam-(?:bank-first(?:$|:)|evidence-answer:ta:|close:)/.test(id) ||
     id === 'demo-disclosure' || id === 'recovery-silence-check' || id === 'handoff-emergency-fallback' || id.startsWith('scam-report-review-');
