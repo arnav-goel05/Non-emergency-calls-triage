@@ -820,6 +820,9 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       const text = disclosure ? ATLAS_DISCLOSURE : item.text;
       const question = /[?？]$/.test(text);
       const ordinaryQuestion = question && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
+      const delivery = id === 'scam-check-transfer'
+        ? 'Give the caller a moment, then ask gently and without rushing. '
+        : ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ';
       const language = /:zh(?::|$)/.test(id) ? 'Mandarin' :
         /:ms(?::|$)/.test(id) ? 'Malay' :
         item?.language === 'ta' || /:ta(?::|$)/.test(id) ? 'Tamil' :
@@ -835,7 +838,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         : /^(?:lost|neighbour|scam)-close:\d+$/.test(id)
         ? 'Reply now with a brief, natural English goodbye. Do not ask a question or add guidance.'
         : 'Speak now in ' + language + ' using only this approved information. ' +
-          (ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ') + text +
+          delivery + text +
           (id === 'handoff-notice' && question ? ' Announce the handoff, ask this location question, then listen.' : question ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
       const eventId = 'speak_' + makeToken(8);
       if (!live?.send({ type, event_id: eventId, delegation_id: null, content })) {
