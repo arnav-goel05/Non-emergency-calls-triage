@@ -6,11 +6,11 @@ Atlas is a simulated Singapore Police Force (SPF) non-emergency intake desk. A c
 
 ## Atlas pitch video
 
-See why we built Atlas, watch the simulated MRT call, and see how an operator takes over.
+[Watch the Atlas pitch (4:14, English captions)](https://raw.githubusercontent.com/arnav-goel05/Non-emergency-calls-triage/main/docs/demo/atlas-pitch-final.mp4)
 
-https://github.com/user-attachments/assets/52ca4893-6273-4560-89f5-8e46a9aa0e9f
+Watch the caller switch to Mandarin and correct the MRT line, then see how an operator takes over an urgent call.
 
-[Download the original MP4 with English captions](docs/demo/atlas-pitch.mp4).
+[Download the final MP4](docs/demo/atlas-pitch-final.mp4?raw=true).
 
 [Desktop walkthrough](#desktop-walkthrough) · [Run locally](#run-locally) · [Demo scenarios](#demo-scenarios) · [How it works](#how-it-works)
 
