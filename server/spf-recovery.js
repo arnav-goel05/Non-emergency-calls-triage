@@ -87,8 +87,6 @@ export function createSpfRecovery({
 
   function projectStatus() {
     const ownsConversation = active && !closed && !handedOff();
-    // Reserve native playout through the caption wait and the exact repeat.
-    // Existing audible segments still settle through the browser tracker.
     call.holdProviderSpeech?.(ownsConversation && Boolean(callerSpeech ||
       missingTranscript?.observedSpeech && !transcriptExpired || pendingPrompt === 'repeat' || replyToRepeat));
     if (!ownsConversation) return;
@@ -183,7 +181,6 @@ export function createSpfRecovery({
     timer = waiting;
     call.diagnostic('policy.silence_timer_started', { id: phase, durationMs });
     silenceDeadline.start(durationMs, () => {
-      // Allow microphone events and buffered captions to settle before deciding silence.
       silenceDeadline.start(0, () => {
         waiting.expired = true;
         expireWaiting(waiting);
@@ -244,7 +241,6 @@ export function createSpfRecovery({
       cancelWaiting('speech');
     }
     if (state === 'speech_ended' && callerSpeech) {
-      // Only a brief pulse wholly inside the same playback can be speaker leakage.
       const duration = offsetMs - callerSpeech.offsetMs;
       const briefPlaybackSpike = duration >= 0 && duration < PLAYBACK_SPIKE_MS &&
         callerSpeech.playbackIds.some(id => playing.has(id));
@@ -285,7 +281,6 @@ export function createSpfRecovery({
       missingTranscript = undefined;
       transcriptExpired = false;
     }
-    // A caption for earlier speech does not change a wait that began after it.
     if (ongoingReply || lateCaption || reachesActivity(event, { offsetMs: lastAudibleEnd })) stopSilence();
   }
 

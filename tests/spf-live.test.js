@@ -384,7 +384,6 @@ test('recaps keep their introductory words across commas until a separate delive
     ['scamshield-check', 'I hear you can call ScamShield tomorrow.', 'Please call ScamShield.'],
     ['scam-report-ready-1', 'I understand you should submit the report.', 'You must submit the report.'],
   ]) {
-    // Streaming playback can start on any caption prefix.
     for (let end = 1; end <= recap.length; end++) {
       const prefix = recap.slice(0, end);
       assert.equal(matchesLivePrompt({ id }, prefix), false, prefix);

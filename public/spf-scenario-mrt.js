@@ -50,7 +50,6 @@ export const mrtScenario = {
       until: ({ snapshot, output }) => finished(output, /^lost-form-answer:\d+(?::retry-1)?$/) &&
         snapshot?.details?.some(detail => detail.rows?.some(row =>
           row.label === 'Alighting station' && row.location?.precision === 'point' && /bugis/i.test(row.location.label))),
-      // Let policy select the closing after the form guidance.
       run: speak('thanks', { captureReply: true }),
     },
     {

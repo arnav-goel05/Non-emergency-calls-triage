@@ -1,5 +1,3 @@
-// Verified Singapore Police Force (SPF) Neighbourhood Police Centres (NPCs)
-// Coordinates grounded in OneMap Singapore / SLA WGS84 data and official SPF directory.
 
 const SPF_NPC_DIRECTORY_URL =
   'https://www.police.gov.sg/Contact-Us/Police-Establishments/Neighbourhood-Police-Centres';
@@ -202,9 +200,6 @@ export function isWithinSingapore(point) {
   );
 }
 
-/**
- * Great-circle straight-line distance in kilometres using the Haversine formula.
- */
 export function distanceKm(a, b) {
   const from = readCoords(a);
   const to = readCoords(b);
@@ -229,11 +224,6 @@ export function getStationById(stationId) {
   return STATIONS_BY_ID.get(stationId.trim()) ?? null;
 }
 
-/**
- * Return all verified SPF NPCs within `radiusKm` (default 3 km), or at least
- * `minCount` (default 3) nearest verified SPF NPCs, sorted by straight-line distance.
- * Points outside Singapore return an empty list.
- */
 export function nearbyStations(point, { radiusKm = 3, minCount = 3 } = {}) {
   const coords = readCoords(point);
   if (!coords || !isWithinSingapore(coords)) return [];

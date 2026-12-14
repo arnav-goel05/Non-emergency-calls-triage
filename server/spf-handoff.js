@@ -25,8 +25,6 @@ function asksForOperator(text) {
   let previousEnd = 0;
   for (const match of speech.matchAll(ordinaryRequest)) {
     const before = speech.slice(previousEnd, match.index).trim();
-    // Only a bare conjunction inherits the previous rejected request.
-    // A fresh subject or correction starts a new request.
     const sharesScope = previousEnd > 0 && coordinated.test(before);
     previousEnd = match.index + match[0].length;
     if (!sharesScope && !refusal.test(before) && !instruction.test(before)) return true;
@@ -34,14 +32,11 @@ function asksForOperator(text) {
   return false;
 }
 
-// Limit nominal modifiers to a few words and stop at clause and verb markers.
 const nounWord = String.raw`(?!(?:and|or|but|nor|that|who|am|is|are|was|were|has|have|do|does|did)\b)[a-z]+(?:[-'][a-z]+)*`;
 const nounPhrase = `${nounWord}(?: ${nounWord}){0,3}`;
 const determiner = '(?:my|our|your|his|her|their|the|this|that|a|an)';
 const premisesOwner = `(?:(?:${determiner} )?${nounPhrase}(?:'s|s')|${determiner})`;
 const dangerNow = new RegExp(String.raw`\b(?:attack(?:ing|s)?|assaulting|beating|hitting|choking|strangling|stabbing|shooting|breaking in(?:to (?<entryOwner>${premisesOwner}) (?:(?:front |back )?door|flat|apartment|house|home|unit)(?=$|[.!?,;]|\s+(?:again|at|from|through|while|now|right now|currently|as|in|and)\b))?|trying to (?:break|kick|force) (?:in|down)|forc(?:e|ing) (?:his|her|their) way in|(?:aiming|pointing) (?:a |the )?(?:loaded )?(?:gun|rifle|pistol|weapon) at|(?:has|holding|with|got|brandishing) (?:a |the )?(?:knife|gun|weapon|machete)|(?:threaten(?:ed|ing|s)?|going) to (?:kill|stab|shoot|hurt|attack|hit|punch|kick|beat|strangle|choke)|(?:smash(?:ing)?|kick(?:ing)?) (?:(?<doorOwner>${premisesOwner}) )?(?:(?:front|back) )?door(?: down)?|(?:immediate|real) danger|in danger|(?:cannot|can't) breathe|unconscious)\b`, 'i');
-// A current threat without the intended harm, or a statement of unsafety,
-// requires the safety question rather than a confirmed-danger handoff.
 const unspecifiedThreat = /\bthreatening (?:me|us|him|her|them|someone|people|(?:my|our) \w+)\b/i;
 const unsafeStatement = /\b(?:not safe|unsafe|(?:do not|don't|does not|doesn't) feel safe)\b/i;
 const presentFeeling = /^(?:do not|don't|does not|doesn't) feel safe$/i;
@@ -54,8 +49,6 @@ const dangerKind = cue => {
   if (/^(?:(?:immediate|real) danger|in danger)/i.test(cue)) return 'safety';
   return cue.replace(/(?:ing|s)$/, '');
 };
-// Generic articles do not identify a second premises. Keep corrections compatible
-// when the speaker gives no owner or uses another label for the same residence.
 function dangerReferent(cue) {
   const owner = cue.groups?.entryOwner ?? cue.groups?.doorOwner;
   if (!owner || /^(?:the|this|that|a|an)$/.test(owner)) return undefined;
@@ -64,7 +57,6 @@ function dangerReferent(cue) {
 }
 
 const forceAgainstDoor = /\bsmashing into (?<doorOwner>my|our) (?:front )?door\b/i;
-// Live captions can drop the apostrophe or the whole possessive suffix before ‘shoulder’.
 const bodyImpact = /\b(?:(?:his|her|their|someone's|my neighbou?r(?:'?s)?) shoulder|someone|somebody|he|she|they|my neighbou?r)\s+(?:is|are)\s+$/i;
 const forceEvidence = /\b(?:over and over|repeatedly|(?:the (?:door )?frame|the door) is (?:splintering|breaking|giving way))\b/i;
 const adjacentDoorDamage = /^the (?:door frame|frame|door) is (?:splintering|breaking|giving way)(?: right now)?[.!;]?$/i;
@@ -84,7 +76,6 @@ const conditional = /\b(?:if|whether)\b/i;
 const presentLink = /(?:\b(?:am|is|are)|'(?:m|s|re))\s+(?:(?:right now|currently|still|in)\s+)?$/i;
 const independentDanger = /^(?:has|got|cannot|can't)\b/i;
 const denial = /\b(?:never|no|not|isn't|wasn't|aren't|don't|doesn't|didn't|without)\b(?:\W+\w+){0,3}\W*$/i;
-// A subject can include short adverbial and locative modifiers before its verb.
 const subjectLocation = `(?:(?:at|by|in|near|on|outside|inside|from) ${determiner} ${nounPhrase}|here|there|nearby|upstairs|downstairs|outside|inside)`;
 const negativeActor = `(?:nobody|no one)(?: (?:else|at all|${subjectLocation})){0,3}`;
 const negativeSubject = new RegExp(String.raw`\b${negativeActor}(?:'s| (?:is|was))?(?: (?:actually|currently|still|right now|in))?\s*$`, 'i');
@@ -114,16 +105,12 @@ function clearDangerCue(text) {
   return impact && bodyImpact.test(text.slice(0, impact.index)) ? impact : null;
 }
 
-// Match direct reports in the caller's original caption. An anchored subject
-// keeps a denial, earlier event or indirect quote from becoming a new report.
 const malayLeadIn = /^(?:(?:wait|tunggu|tolong|sekarang)[, ]+)*/i;
 const malayDanger = /^(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) )?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan)|(?<intent>nak|mahu|akan)) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
 
 const malayHistoricalQualifier = /^(?:itu|tu) (?:berlaku )?(?:semalam|tadi|dulu|malam tadi)\b/i;
 
 function directMalayReport(text) {
-  // A comma alone cannot complete a live report. Validate every coordinated
-  // claim together so a leading qualifier still applies to the whole sentence.
   if (!/\b(?:tendang|menendang|cederakan|mencederakan)\b/i.test(text)) return false;
   const claims = text.replace(malayLeadIn, '').split(/, *(?:dan +)?| dan /i);
   return claims.every(claim => {
@@ -132,14 +119,11 @@ function directMalayReport(text) {
   });
 }
 
-// Use only the last settled excerpt for context. Evidence offsets stay local
-// to the current excerpt even when the speaker paused after a qualifier.
 function unfinishedAttribution(fragment) {
   return fragment?.completeExcerpt && malayAttribution.test(fragment.text.trimEnd().replace(/(?:…+|\.{2,})$/, ''));
 }
 
 function dangerAssertion(value, attributed = false) {
-  // Keep corrections local and prefer the most recent grounded assertion.
   const visible = omitQuotedSpeech(value, { preserveSentenceBoundary: true, speechIntroduction: fictionalQuoteIntroduction });
   const clauses = [];
   let start = 0;
@@ -151,8 +135,6 @@ function dangerAssertion(value, attributed = false) {
     const clause = { start, end, transition };
     if (/^actually$/i.test(boundary[0]) && negativeSubject.test(normalise(visible.slice(start, end)))) continue;
     if (boundary.groups.coordination) {
-      // Independent danger assertions can be corrected separately. Damage to a
-      // door or frame can still corroborate a preceding report of force.
       const leading = normalise(visible.slice(start, end));
       const clearCue = clearDangerCue(leading);
       const cue = clearCue ?? unspecifiedThreat.exec(leading) ?? unsafeStatement.exec(leading);
@@ -187,7 +169,6 @@ function dangerAssertion(value, attributed = false) {
     const original = visible.slice(clause.start, clause.end);
     const text = normalise(original);
     const followsAttribution = attributed;
-    // Preserve the speaker's framing through a hesitation or ASR ellipsis.
     const closedQuote = /[”’"']$/.test(value.slice(clause.start, clause.end));
     attributed = !closedQuote && malayAttribution.test(text.replace(/(?:…+|\.{2,})$/, '')) ||
       followsAttribution && !/[!?;]$|(?<!\.)\.$/.test(text);
@@ -198,7 +179,6 @@ function dangerAssertion(value, attributed = false) {
       assertions = [];
       continue;
     }
-    // A qualifier can retract the previous assertion without framing the next one.
     if (fictionalQualifier.test(text) || historicalQualifier.test(text)) {
       assertions.pop();
       continue;
@@ -209,7 +189,6 @@ function dangerAssertion(value, attributed = false) {
       continue;
     }
     if (fictionalFrame.test(text)) {
-      // A boundary inserted at the closing quotation mark limits this attribution.
       const boundary = /[.!?…]+$/.exec(original)?.[0];
       const quoted = boundary && !value.endsWith(boundary, clause.end) &&
         fictionalQuoteIntroduction.test(original.slice(0, -boundary.length));
@@ -223,7 +202,6 @@ function dangerAssertion(value, attributed = false) {
       continue;
     }
     if (!followsAttribution && directMalayReport(text)) {
-      // A continuation must not replace evidence ready for immediate handoff.
       if (assertions.at(-1)?.kind === 'malay-report' && assertions.at(-1).bounded) continue;
       remember('malay-report', {
         level: 'urgent', explicit: true, bounded,
@@ -271,8 +249,6 @@ function dangerAssertion(value, attributed = false) {
 }
 
 export function findImmediateDangerClause(value, attributed) {
-  // Live captions are deltas. A sentence boundary is needed before an
-  // irreversible handoff, even when the caller continues the same turn.
   const assertion = dangerAssertion(value, attributed);
   return assertion?.level === 'urgent' && assertion.bounded && assertion.explicit
     ? { start: assertion.start, end: assertion.end }
@@ -428,8 +404,6 @@ export function createSpfHandoff(call, {
   }
 
   function confirmCallerCutoff() {
-    // Seal manual intake before either browser gets permission to install its
-    // mic. A simulated transfer keeps recording its two scripted tracks.
     if (!transfer.simulated) call.cutoffReplay?.();
     call.diagnostic('handoff.caller_cutoff_confirmed', { transferId: transfer.transferId });
     transfer = { ...transfer, cutoffPending: undefined, activationPending: true };
@@ -479,7 +453,6 @@ export function createSpfHandoff(call, {
       requestedAfterSequence, source: priority === 'urgent' ? SPF_EMERGENCY_SOURCE : null,
     });
     if (priority === 'urgent') onUrgent?.();
-    // The same notification survives an ordinary-to-urgent update.
     const report = supportedEvidence.map(({ eventId, start, end }) =>
       fragments.find(fragment => fragment.eventId === eventId)?.text.slice(start, end)).join('');
     const malay = priority === 'urgent' && directMalayReport(normalise(report));
@@ -732,8 +705,6 @@ export function createSpfHandoff(call, {
       if (transfer.status === 'waiting' && role !== 'caller') throw asError(409, 'Awaiting an operator answer.');
       fail('disconnected', role + '_disconnected', { callerReachable: role === 'operator' && reachable });
     } else if (body.state === 'failed') {
-      // The role can lose media after the server accepted both acknowledgements
-      // but before the connected update reaches that browser.
       if (transfer.status === 'connected' && activeTrackRoles.has(role)) {
         fail('disconnected', role + '_disconnected', { callerReachable: role === 'operator' && reachable });
       } else {

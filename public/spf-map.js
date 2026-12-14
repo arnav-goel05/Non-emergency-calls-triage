@@ -102,7 +102,6 @@ export function createSpfMap(loadBasemap, showEvidence) {
       scheduleDraw();
     }, { once: true });
     if (key) {
-      // The browser-facing key can be restricted to the dashboard's origin.
       tile.referrerPolicy = 'origin';
       tile.src = `https://basemaps.cartocdn.com/rastertiles/voyager/${level}/${x}/${y}.png?key=${encodeURIComponent(key)}`;
     } else {
@@ -126,8 +125,6 @@ export function createSpfMap(loadBasemap, showEvidence) {
     const top = center.y / scale - height / (2 * scale);
     element.style.transform = `translate(${(origin.x - left) * scale}px, ${(origin.y - top) * scale}px) scale(${scale})`;
 
-    // As the user zooms out quickly, keep the visible detail tiles as a bridge
-    // without downloading a large area at their old zoom level.
     if (scale < 0.5) return;
     const maxTile = 2 ** level - 1;
     const firstColumn = Math.max(0, Math.floor(left / TILE_SIZE));

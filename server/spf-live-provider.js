@@ -104,8 +104,6 @@ export function createGptLiveProvider({ apiKey, fetcher = globalThis.fetch, WebS
         if (closing || closed || confirmed) return closedPromise;
         closing = true;
         if (send({ type: 'session.close' })) {
-          // Allow for sideband jitter after mic detachment. The handoff still
-          // requires session.closed and has its own 15-second connection deadline.
           closeTimer = setTimeout(() => ws.terminate(), 4_000);
           closeTimer.unref?.();
         } else {

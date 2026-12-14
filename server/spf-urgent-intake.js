@@ -77,8 +77,6 @@ const safetyContext = /\b(?:danger|threats?|(?:everyone|everybody) is safe)\b/i;
 const negatedNoise = /\b(?:no (?:more |current )?(?:noise|loud music|shouting)|(?:isn't|aren't|not) (?:playing loud music|shouting|banging|quarrelling|making noise))\b/i;
 const compare = value => normalizeSpokenAddress(value).toLowerCase().replace(/\bblock\b/g, 'blk').replace(/\s+/g, ' ').trim();
 
-// An unfamiliar clause can qualify or retract a safety answer across
-// punctuation. Accept only complete, independent facts alongside it.
 const noiseStatement = new RegExp(malayNoise.source + '(?: sangat)?(?: ' + malayTiming.source + ')?$', 'i');
 const timingStatement = new RegExp('^' + malayTiming.source + '$', 'i');
 function directMalaySafety(text) {
@@ -89,7 +87,6 @@ function directMalaySafety(text) {
         /^anak (?:saya|kami) (?:tak|tidak) boleh tidur$/i.test(phrase)) continue;
     const address = /^(?:kami|saya) (?:tinggal |berada )?di (.+)$/i.exec(phrase);
     if (!address) return false;
-    // Spoken block numbers need the following street for disambiguation.
     const block = /^(?:block|blk) \d+[a-z]? (.+)$/i;
     let place = normalizeSpokenAddress(address[1]);
     if (!block.test(place) && parts[index + 1]) {
@@ -116,7 +113,6 @@ export function createSpfUrgentIntake(ledger, locations) {
     const text = clause.text.replace(/[’‘]/g, "'");
     const patterns = urgent || safetyReport.test(text) || malayQualifier.test(text) ? locationPatterns : [...locationPatterns, ...malayLocationPatterns];
     for (const [field, pattern] of patterns) {
-      // A role-specific prefix at the start of a subsequent phrase must remain visible.
       const candidates = text.split(/\s+(?:and|but)\s+(?=(?:i|we|it|this|the)\b)|[,](?=\s*(?:i|we|it|this|the)\b)/i);
       let offset = 0;
       for (const candidate of candidates) {
@@ -127,7 +123,6 @@ export function createSpfUrgentIntake(ledger, locations) {
           ? urgentBlockAddress.exec(candidate) : null);
         if (!match || /\b(?:not|never|isn't|wasn't)\s*$/i.test(candidate.slice(0, match.index))) continue;
         const raw = match.groups.place.trim();
-        // Keep a conjunction inside the house number before looking for the end of the place.
         const prefixLength = spokenAddressNumber(raw)?.length ?? /^(?:block|blk|blok)\s+\d+[a-z]?(?=,)/i.exec(raw)?.[0].length ?? 0;
         const tail = raw.slice(prefixLength);
         const separator = prefixLength ? /^,\s*/.exec(tail)?.[0] ?? '' : '';
@@ -160,7 +155,6 @@ export function createSpfUrgentIntake(ledger, locations) {
 
   function capture(current, { urgent, safetyPending, safetyConcern, safetyAnswer }) {
     const assertions = callerAssertions(current.text, { omitReportedClaims: true });
-    // Mask only an introductory language request, retaining evidence offsets.
     const text = urgent ? assertions : assertions.replace(languageRequest, prefix => ' '.repeat(prefix.length));
     const qualifiedSafetyReply = !urgent && (safetyReport.test(text) || text.split(/[,;.!?…\n]/).some(part =>
       !malaySafe.test(part.trim()) && safetyContradiction.test(part)));
@@ -174,7 +168,6 @@ export function createSpfUrgentIntake(ledger, locations) {
       pendingInside = undefined;
       const qualifier = pendingQualifier;
       const boundary = text.slice(clause.end, clauses[index + 1]?.start);
-      // Only a pause or unfinished excerpt carries the speaker's framing forward.
       const paused = !boundary || /^(?:…+|\.{2,}|\n+)$/.test(boundary);
       pendingQualifier = urgent && paused && !clause.question && malayAttribution.test(statement)
         ? statement : undefined;
@@ -182,8 +175,6 @@ export function createSpfUrgentIntake(ledger, locations) {
       const qualified = Boolean(qualifier);
       const start = clause.start + clause.text.search(/\S/);
       if (urgent && !qualified) {
-        // Keep a single contiguous span within an excerpt. Across excerpts
-        // the ledger joins the original evidence spans with a newline.
         if (previous) {
           const pair = current.text.slice(previous.start, start + statement.length);
           if (lockedInside.test(pair)) propose('callerSafety', current, pair, previous.start);
@@ -198,8 +189,6 @@ export function createSpfUrgentIntake(ledger, locations) {
       }
       const attributed = safetyReport.test(statement) || malayQualifier.test(statement);
       captureLocations(current, clause, urgent, qualified);
-      // A block address and the locked-door statement may share a single caption.
-      // Only strip an address the location parser confirmed, never arbitrary speech.
       if (urgent && !qualified && !attributed) {
         const address = ledger.get('incidentLocation');
         if (address?.status === 'confirmed' && statement.startsWith(address.value + ',') &&
@@ -212,8 +201,6 @@ export function createSpfUrgentIntake(ledger, locations) {
         : [['complaint', noise], ['complaintTiming', timing]];
       const uncertain = qualified || qualifiedSafety.test(statement);
       if (!urgent) {
-        // The provider may join a safety assertion, complaint and address
-        // with commas. Preserve their independent original source spans.
         if (!attributed && !uncertain) {
           for (const part of clause.text.matchAll(/[^,]+/g)) {
             const phrase = part[0].trim();
@@ -260,7 +247,6 @@ export function createSpfUrgentIntake(ledger, locations) {
     if (urgent) {
       const anchors = handoff.evidence?.length ? handoff.evidence : handoff.evidenceIds.map(eventId => ({ eventId }));
       const danger = ledger.resolveEvidence(anchors);
-      // A complete caption clause can trigger handoff before its excerpt is committed.
       const text = danger?.text ?? anchors.map(({ eventId, start, end }) =>
         transcript.find(fragment => fragment.eventId === eventId)?.text.slice(start ?? 0, end) ?? '').join('');
       if (text.trim()) fields.immediateDanger = {

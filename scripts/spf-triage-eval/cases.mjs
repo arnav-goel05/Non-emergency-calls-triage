@@ -1,4 +1,3 @@
-// Fictional caller transcripts and fixture events. Labels and expected answers stay local.
 const say = (id, text) => ({ kind: 'caller', id, text });
 const stale = (id, text, after) => ({ kind: 'stale', id, text, after });
 const play = (id, text) => ({ kind: 'playback', id, text });

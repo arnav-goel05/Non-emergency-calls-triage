@@ -1,4 +1,3 @@
-// Leave string offsets intact so validated text can still point to provider fragments.
 const closingQuote = { '"': '"', '“': '”', "'": "'", '‘': '’' };
 
 export function omitQuotedSpeech(text, { preserveSentenceBoundary = false, speechIntroduction } = {}) {
@@ -22,7 +21,6 @@ const quotedClaimIntroduction = /\b(?:says?|said|claims?|claimed|reads?|read|sho
 
 const reportedQuestion = /\b(?:ask(?:s|ed|ing)?|wonder(?:s|ed|ing)?)\s+(?:(?:me|us|him|her|them)\s+)?(?:if|whether)\b/i;
 
-// Sentence marks may arrive without surrounding spaces in transcript deltas.
 export function callerClauses(text) {
   const clauses = [];
   let start = 0;
@@ -59,7 +57,6 @@ export function callerAssertions(text, { omitReportedClaims = false } = {}) {
   return visible + outsideQuotes.slice(start);
 }
 
-// A narrow evidence span can be inside a quotation whose delimiters are outside it.
 export function callerAssertionEvidence({ text, context, contextRanges }, options) {
   const conversation = callerAssertions(context ?? text, options);
   if (!contextRanges) return { exact: callerAssertions(text, options), conversation };

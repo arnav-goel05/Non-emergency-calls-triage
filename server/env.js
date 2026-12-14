@@ -41,7 +41,6 @@ function readEnvFiles(cwd, files) {
         }
       }
     } catch {
-      // Ignore unreadable optional env files.
     }
   }
   return mergedFromFiles;
@@ -49,7 +48,6 @@ function readEnvFiles(cwd, files) {
 
 function readSharedCartoKey(cwd, files) {
   try {
-    // A linked worktree points to Git metadata in the primary checkout.
     if (!fs.statSync(path.join(cwd, '.git'), { throwIfNoEntry: false })?.isFile()) return undefined;
     const gitDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
       cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
@@ -58,7 +56,6 @@ function readSharedCartoKey(cwd, files) {
       return readEnvFiles(path.dirname(gitDir), files).CARTO_BASEMAP_KEY;
     }
   } catch {
-    // Atlas also runs outside a regular Git checkout.
   }
   return undefined;
 }

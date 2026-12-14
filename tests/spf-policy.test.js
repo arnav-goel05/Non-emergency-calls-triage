@@ -125,9 +125,9 @@ test('the live scam-caption pacing and a 762 ms mid-turn pause preserve the tran
     [' four hundred', 2800, 2420], [' and', 3000, 2642], [' eighty', 3200, 2769],
     [' dollars', 3600, 3198], [' ten', 3800, 3403], [' minutes', 4000, 3602], [' ago', 4400, 4009],
   ], 0);
-  run.advance(4_508); // The first 4,238 ms of speech plus the mic's 270 ms hangover.
+  run.advance(4_508);
   run.media('speech_ended');
-  run.advance(5_147); // Speech resumed at 5,000 ms and the mic reported it 147 ms later.
+  run.advance(5_147);
   run.media('speech_started');
   run.advance(5_358);
   assert.deepEqual(run.speech, []);
@@ -1785,7 +1785,6 @@ test('an explicit goodbye after played neighbour guidance gets one reply and lea
     run.playback('neighbour-community-resolution', 'started');
     run.playback('neighbour-community-resolution', 'completed');
     assert.equal(run.state.outcome.status, 'guidance-given');
-    // Two speech bursts with the last caption arriving 844 ms after speech ended.
     run.media('speech_started');
     run.advance(2801);
     run.fragment(' Thanks');

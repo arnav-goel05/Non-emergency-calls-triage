@@ -2,8 +2,6 @@ import { transcriptGroups } from './spf-turns.js';
 
 const languages = new Map([['en', 'English'], ['ms', 'Malay'], ['ta', 'Tamil'], ['zh', 'Mandarin']]);
 
-// Require a direct request or a polite language name. Keep withdrawals
-// separate so rejecting one language never selects or clears another.
 const requestLead = /^(?:i (?:prefer|would prefer|want|would like)|i['’]d (?:prefer|like)) /;
 const withdrawalLead = /^(?:i (?:do not|don['’]t|no longer) (?:want|prefer)|(?:please )?(?:do not|don['’]t)) /;
 const speechLead = /^(?:(?:can|could|would) (?:we|you|i) (?:please )?)?(?:speak|continue|switch|talk|reply)(?: (?:in|to))? /;
@@ -22,8 +20,6 @@ function languageRequest(sentence) {
   if (language) return { language, withdraw };
 }
 
-// Mask reported words before splitting so an interior sentence cannot
-// become a request. Preserve the boundary after a completed quotation.
 const quoteEnd = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['«', '»'], ['"', '"'], ["'", "'"]]);
 
 function maskQuotes(text, closing) {
@@ -45,8 +41,6 @@ function maskQuotes(text, closing) {
   return { outside, closing, quoted };
 }
 
-// Inspect the whole sentence for attribution before accepting any directive.
-// A direct request can come before or after ordinary caller speech.
 const attribution = /\b(?:said|says?|asked|asks|told|tells|replied|replies|requested|wrote|shouted|whispered)\b/;
 function languageRequests(outside) {
   const requests = [];
@@ -63,8 +57,6 @@ function languageRequests(outside) {
   return requests;
 }
 
-// A filler or name in another clause cannot turn a bare acknowledgment
-// into a sentence. Accept noun subjects with a finite verb too.
 const sentenceCue = /\b(?:i|my|we|he|she|they|it|there|someone|this|what|where|who|when|how|why|need|help|lost|threatened)\b/;
 const finiteVerb = /\b(?:is|are|was|were|has|have|had|can|could|will|would|should|did|does)\b/;
 const pastAction = /^(?:a|an|the|both|two|some|our|his|her|their) \p{L}+ .*\b(?:ran|went|came|took|stole|broke|drove|left|fled|fell|hit|got|saw|made|sent|[a-z]{3,}ed)\b/u;
@@ -90,8 +82,6 @@ function observedLanguage(meaning, translation) {
   return translation ? languages.get(translation.language) : 'English';
 }
 
-// Rebuild from the current operator projection. No new storage, call events,
-// timers or audio analysis, including after simulated takeover.
 export function handoffContext({ handoff, transcript = [], translations = {}, observations = {}, replay, state }) {
   if (!handoff?.transferId || state === 'reset') return [];
   const timed = new Set(replay?.intervals?.map(interval => interval.eventId));
@@ -106,8 +96,6 @@ export function handoffContext({ handoff, transcript = [], translations = {}, ob
     const translation = translations[anchors[0]];
     const source = maskQuotes(text, sourceClosing);
     sourceClosing = source.closing;
-    // A translation can drop quotation marks. Never restore quoted source
-    // words through the fallback, even when the quote began in another bubble.
     const translated = maskQuotes(translation?.status === 'ready' ? translation.english ?? '' : '', translationClosing);
     translationClosing = translated.closing;
     const fallback = source.quoted ? '' : translated.outside;

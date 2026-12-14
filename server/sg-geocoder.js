@@ -12,7 +12,6 @@ const DEFAULT_TIMEOUT_MS = 3500;
 const DEFAULT_RATE_LIMIT_MS = 1100;
 const MAX_CACHE_ENTRIES = 500;
 
-// Curated Singapore planning areas for instant Initial area resolution.
 const SG_PLANNING_AREAS = Object.freeze([
   {
     id: 'toa-payoh',
@@ -266,7 +265,6 @@ const SG_PLANNING_AREAS = Object.freeze([
 
 const PLANNING_AREA_BY_ID = new Map(SG_PLANNING_AREAS.map((area) => [area.id, area]));
 
-// Curated verified Singapore HDB blocks & landmarks for deterministic <1 ms resolution.
 export const SG_LANDMARKS = Object.freeze([
   {
     id: 'blk-183-toa-payoh-central',
@@ -321,8 +319,6 @@ export const SG_LANDMARKS = Object.freeze([
     id: 'city-hall-mrt',
     label: 'City Hall MRT',
     matchedAddress: '150 North Bridge Road, City Hall MRT Station, Singapore 179100',
-    // Mean WGS84 position of exits A–D from LTA DataMall Train Station Exit Point (July 2026).
-    // https://datamall.lta.gov.sg/content/dam/datamall/datasets/Geospatial/TrainStationExit.zip
     lat: 1.29320593,
     lon: 103.85244081,
     granularity: 'exact',
@@ -334,8 +330,6 @@ export const SG_LANDMARKS = Object.freeze([
     id: 'bugis-mrt',
     label: 'Bugis MRT',
     matchedAddress: 'Bugis MRT Station (EW12/DT14), Singapore',
-    // Mean WGS84 position of Bugis exits in LTA DataMall Train Station Exit Point (July 2026).
-    // https://datamall.lta.gov.sg/content/dam/datamall/datasets/Geospatial/TrainStationExit.zip
     lat: 1.29991437,
     lon: 103.85656190,
     granularity: 'exact',
@@ -508,7 +502,6 @@ export const SG_LANDMARKS = Object.freeze([
   },
 ]);
 
-// Uncertainty patterns that MUST refuse pinning and flag needsReview.
 const UNCERTAINTY_PATTERNS = [
   /\b(?:not\s+sure|unsure|uncertain|unclear|unknown|no\s+idea)\b/i,
   /\b(?:don'?t\s+know|dont\s+know|can'?t\s+remember|cant\s+remember|forgot)\b/i,
@@ -609,7 +602,6 @@ const GENERIC_PLACE_TOKENS = new Set([
   'town',
 ]);
 
-// Per-fetcher cache and in-flight maps so test stub fetchers stay isolated and concurrent identical queries deduplicate.
 const fetcherCaches = new WeakMap();
 const fetcherInFlight = new WeakMap();
 let lastDefaultNominatimAt = 0;
@@ -785,7 +777,6 @@ const NON_ADDRESS_FOLLOWING_TOKENS = new Set([
 
 function extractStreetOrBlockNumbers(rawText) {
   const normalized = normalizeText(rawText);
-  // Ignore unit numbers (#08-142), floor/unit qualifiers, and 6-digit SG postal codes.
   const sanitized = normalized
     .replace(/#\d+[a-z]?-\d+[a-z]?/gi, ' ')
     .replace(/\b(?:unit|level|lvl|floor|flr|storey)\s*[#a-z0-9-]+\b/gi, ' ')
@@ -798,8 +789,6 @@ function extractStreetOrBlockNumbers(rawText) {
     matches.push(match[1].toLowerCase());
   }
 
-  // Scan cleaned tokens for `<number> <street/place word>` at start OR mid-string (e.g. "at 150 Orchard Road",
-  // "Bugis, 400 Victoria Street"), skipping trailing road designators, bus numbers, and relative distances.
   const tokens = stripUnitAndQualifiers(sanitized).split(/\s+/).filter(Boolean);
   for (let i = 0; i < tokens.length - 1; i += 1) {
     const token = tokens[i];
@@ -869,9 +858,7 @@ export function isUncertainLocationText(text) {
   if (!cleaned) return true;
   const tokens = cleaned.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
-  // Valid 6-digit Singapore postal code (e.g., "310183" or "Singapore 310183") is specific.
   if (tokens.some((token) => /^\d{6}$/.test(token))) return false;
-  // Refuse strings with only generic place words and/or a bare block number (e.g. "Blk 183", "Block 183A void deck").
   if (tokens.every((token) => GENERIC_PLACE_TOKENS.has(token) || /^\d{1,4}[a-z]?$/i.test(token))) {
     return true;
   }
@@ -906,7 +893,6 @@ function isPureAreaPhrase(rawText, matchedArea) {
   for (const alias of matchedArea.aliases) {
     if (cleaned === alias) return true;
   }
-  // Also allow e.g. "toa payoh central" where "central" was stripped above -> "toa payoh".
   const strippedAliases = matchedArea.aliases.map((alias) =>
     alias.replace(/\b(?:area|district|neighbourhood|neighborhood|estate|region|vicinity|town|central)\b/gi, ' ').replace(/\s+/g, ' ').trim(),
   );
@@ -1015,13 +1001,10 @@ export function hasExplicitSgStreetOrBlock(rawAddress) {
     .trim();
   if (!sanitized) return false;
 
-  // 1. 6-digit Singapore postal code
   if (/\b\d{6}\b/.test(sanitized)) return true;
 
-  // 2. Concrete Blk/Block + block number
   if (/\b(?:blk|block)\s*\d{1,4}[a-z]?\b/i.test(sanitized)) return true;
 
-  // 3. Recognized SG road suffix or Lorong with leading house/block number
   const roadMatch = sanitized.match(NUMBERED_SG_ROAD_RE);
   if (roadMatch) {
     const prevWord = (roadMatch[1] || '').toLowerCase();
@@ -1031,7 +1014,6 @@ export function hasExplicitSgStreetOrBlock(rawAddress) {
       !prevWord || (!ROAD_NUMBER_PREFIXES.has(prevWord) && !NON_ADDRESS_NUMBER_PREFIXES.has(prevWord));
     if (validPrev && !/^\d+m$/i.test(numToken)) {
       if (!roadPrefix) {
-        // Matched numbered Lorong (e.g. "480 Lorong 6 Toa Payoh")
         return true;
       }
       const prefixTokens = roadPrefix.split(/\s+/).filter(Boolean);
@@ -1048,7 +1030,6 @@ export function hasExplicitSgStreetOrBlock(rawAddress) {
     }
   }
 
-  // 4. Planning area directly preceded by a block/house number (e.g. "183 Toa Payoh Central", "402 Ang Mo Kio")
   const matchedArea = matchPlanningArea(sanitized);
   if (matchedArea) {
     for (const alias of matchedArea.aliases) {
@@ -1071,13 +1052,6 @@ export function hasExplicitSgStreetOrBlock(rawAddress) {
   return false;
 }
 
-/**
- * Detect when a unitOrLandmark field actually contains a specific Singapore address
- * (e.g. "Block 183 Toa Payoh Central, Lift Lobby B" or "200 Victoria Street, #02-11")
- * and split out the address vs. sub-building unit/lobby cleanly.
- * Returns null for pure units/lobbies, generic directional phrases, pure planning areas,
- * or uncertain/ambiguous strings.
- */
 export function extractPromotableAddressFromUnit(rawText) {
   if (typeof rawText !== 'string') return null;
   const trimmed = rawText.trim();
@@ -1146,8 +1120,6 @@ function matchCuratedLandmark(rawText) {
   let bestLen = 0;
 
   for (const entry of SG_LANDMARKS) {
-    // If the caller gave a specific street/block number (e.g. "Blk 402 Ang Mo Kio" or "150 Orchard Road")
-    // that does NOT match this curated entry's block/house number, do NOT hijack it to a different landmark.
     if (spokenNumbers.length > 0) {
       const allowed = new Set(entry.houseNumbers ?? []);
       const hasConflictingNumber = spokenNumbers.some((num) => !allowed.has(num));
@@ -1202,7 +1174,6 @@ function isAcceptableNominatimHit(hit) {
   const countryCode = hit.address?.country_code?.toLowerCase();
   if (countryCode && countryCode !== 'sg') return false;
 
-  // Reject country/city-state level hits ("Singapore") regardless of OSM class/type so we never drop a guessed pin.
   if (hit.addresstype === 'country' || hit.type === 'country') return false;
   if (typeof hit.display_name === 'string' && normalizeText(hit.display_name) === 'singapore') {
     return false;
@@ -1325,8 +1296,6 @@ export async function resolveSingaporeRailStation(value, { fetcher = globalThis.
   if (typeof fetcher !== 'function') return null;
   const stationOptions = { ...options, fetcher, railStation: true };
   const initial = await queryNominatim(`${name} MRT station`, stationOptions);
-  // OSM index names sometimes omit the transit suffix, while the result still
-  // needs to match the rail feature type and station name exactly.
   const hit = initial.hit ?? (initial.ok ? (await queryNominatim(name, stationOptions)).hit : null);
   return hit ? {
     label: value, latitude: Number(hit.lat), longitude: Number(hit.lon), precision: 'point',
@@ -1366,10 +1335,6 @@ function areaFromNominatimHit(hit, fallbackArea, report) {
   return null;
 }
 
-/**
- * Deterministic key representing all map-relevant fields of an incident.
- * Returns null when no location, area, or caller location is recorded yet.
- */
 export function incidentMapKey(incident) {
   const fields = getIncidentFields(incident);
   const location = extractFieldReport(fields.location);
@@ -1393,14 +1358,6 @@ export function incidentMapKey(incident) {
   return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 16);
 }
 
-/**
- * Resolve an incident's Singapore map state:
- * - Curated local SG HDB/landmark/planning-area directory first (<1 ms, deterministic)
- * - Singapore-scoped OpenStreetMap Nominatim fallback for arbitrary spoken addresses
- * - Strict refusal of ambiguous/uncertain locations (incident: null, needsReview: true)
- * - Strict separation of caller whereabouts from incident location
- * - Verified nearby SPF NPCs (within 3 km, or at least 3 nearest) only when incident is pinned
- */
 export async function resolveIncidentMap(
   incident,
   { fetcher = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, minIntervalMs, bypassCache = false } = {},
@@ -1413,9 +1370,6 @@ export async function resolveIncidentMap(
   const callerReport = extractFieldReport(fields.callerLocation);
   const flaggedNeedsReview = Boolean(incident?.locationNeedsReview || rawLocationReport?.uncertain);
 
-  // Resilient promotion: if location is absent or only a broad planning area, and unitOrLandmark
-  // holds a specific Singapore block/street/landmark (e.g. "Block 183 Toa Payoh Central, Lift Lobby B"),
-  // promote it cleanly so the incident pins reliably without losing the sub-unit detail.
   let locationReport = rawLocationReport;
   let effectiveUnitText = unitReport?.text ?? null;
   let promotedFromAreaLocation = null;
@@ -1437,8 +1391,6 @@ export async function resolveIncidentMap(
     }
   }
 
-  // Keep caller whereabouts strictly separate from the incident location.
-  // Never copy callerLocation into incident or area, and omit caller note only when identical to incident location.
   let caller = null;
   if (callerReport) {
     const sameAsIncident =
@@ -1475,7 +1427,6 @@ export async function resolveIncidentMap(
     stationDataset: SPF_STATION_DATASET,
   };
 
-  // Resolve any explicitly provided initial planning area (strictly from incident area, never callerLocation).
   const areaSourceReport = explicitAreaReport ?? promotedFromAreaLocation;
   const explicitAreaMatch =
     areaSourceReport && !isUncertainLocationText(areaSourceReport.text)
@@ -1488,7 +1439,6 @@ export async function resolveIncidentMap(
     base.status = 'initial_area';
   }
 
-  // No incident location reported yet (even if third-party caller whereabouts is known).
   if (!locationReport) {
     if (flaggedNeedsReview) {
       base.needsReview = true;
@@ -1497,7 +1447,6 @@ export async function resolveIncidentMap(
     return base;
   }
 
-  // Strictly refuse ambiguous or uncertain locations — leave incident pin null with zero guessed pin.
   if (flaggedNeedsReview || isUncertainLocationText(locationReport.text)) {
     return {
       ...base,
@@ -1508,7 +1457,6 @@ export async function resolveIncidentMap(
     };
   }
 
-  // 1. Check curated Singapore HDB/landmark directory for instant deterministic exact match.
   const landmark = matchCuratedLandmark(locationReport.text);
   if (landmark) {
     const areaRecord =
@@ -1537,8 +1485,6 @@ export async function resolveIncidentMap(
     };
   }
 
-  // 2. Check if the reported text is a Singapore planning area (e.g. "Toa Payoh", "Bugis", "Tiong Bahru").
-  // Area-only locations populate `area` (Initial area view) without placing a false clarified pin.
   const planningArea = matchPlanningArea(locationReport.text);
   if (planningArea && isPureAreaPhrase(locationReport.text, planningArea)) {
     const areaRecord = buildAreaRecord(planningArea, locationReport);
@@ -1555,7 +1501,6 @@ export async function resolveIncidentMap(
     };
   }
 
-  // 3. Fall back to Singapore-scoped OpenStreetMap Nominatim for arbitrary spoken addresses.
   if (!looksSpecificEnoughForNominatim(locationReport.text) || typeof fetcher !== 'function') {
     return {
       ...base,
@@ -1638,10 +1583,6 @@ export async function resolveIncidentMap(
   };
 }
 
-/**
- * Verify that `stationId` is an eligible nearby verified SPF NPC for the incident's
- * current clarified location. Used by dispatch approval guards.
- */
 export async function resolveEligibleStation(incident, stationId, options = {}) {
   const map = await resolveIncidentMap(incident, options);
   if (!map.incident || map.needsReview) {

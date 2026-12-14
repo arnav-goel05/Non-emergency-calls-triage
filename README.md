@@ -75,7 +75,7 @@ The free service sleeps after 15 minutes of inactivity and can take about a minu
 
 ## How it works
 
-- **Voice.** WebRTC connects the caller to GPT-Live. The server supplies the next intake objective or verified guidance. GPT-Live phrases the reply and speaks it. The browser verifies critical readouts before playing them.
+- **Voice.** WebRTC connects the caller to GPT-Live. The server supplies the next intake objective or verified guidance. GPT-Live phrases the reply and speaks it. The browser streams replies as GPT-Live speaks. For readouts with fixed wording, it checks the final caption against the approved text before marking the guidance as delivered.
 - **Triage.** Server policy tracks caller evidence, corrections, missing details, and urgency. See the [triage guide](docs/spf-triage-guide.md) and [guidance catalogue](server/spf-voice-guidance.js) for the rules and sourced answers used by the app.
 - **Locations.** The dashboard resolves Singapore locations from local data when possible. Some address or MRT lookups use OpenStreetMap Nominatim.
 - **Session data.** The app keeps transcripts and recordings in memory. SQLite diagnostics record event identifiers, statuses, and timings. OpenAI session storage is disabled for GPT-Live. Only the operator can access the call recording and diagnostics. Starting another scenario or resetting discards the current recording.

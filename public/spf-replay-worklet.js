@@ -62,8 +62,6 @@ class SpfReplayCapture extends AudioWorkletProcessor {
       if (this.position % this.windowSize === 0) {
         let mask = 0;
         const samples = this.windowSize * this.stride;
-        // Measure the actual source branches. The raw provider branch is timing
-        // evidence only and never enters the recording mix.
         if (this.energy[0] > samples * 0.007 ** 2) mask |= 1;
         if (this.energy[1] > samples * 0.002 ** 2) mask |= 2;
         if (this.energy[2] > samples * 0.002 ** 2) mask |= 4;

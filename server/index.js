@@ -309,7 +309,6 @@ export function createAtlasServer(options = {}) {
         return;
       }
 
-      // Static frontend routes
       if (method !== 'GET' && method !== 'HEAD') {
         sendJson(res, 405, { error: 'Method not allowed.' });
         return;

@@ -263,7 +263,6 @@ button.spf-detail-corrected:hover { background: #d4e1fb; }
   pointer-events: none;
 }
 @container (min-width: 520px) {
-  /* Keep correction text on the value column and leave room for its focus outline. */
   .spf-row-label { padding-inline-end: .2em; }
   .spf-values > .spf-detail-corrected:first-child { margin-inline-start: calc(-1 * var(--correction-inset)); }
   .spf-chips { margin-inline-start: -.35em; }

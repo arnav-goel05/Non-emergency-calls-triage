@@ -208,10 +208,12 @@ export function createSpfTranscript({ container, empty, player, seek, inspect })
     const meta = textNode('div', '', 'spf-turn-meta');
     const speaker = { caller: 'Caller', operator: 'Simulated Operator', assistant: 'Atlas AI' }[group.speaker];
     meta.append(speaker + ' · ', elapsedTime(start ?? group.start));
-    const cutShort = group.fragments.some(fragment => fragment.playbackState === 'interrupted' || fragment.playbackState === 'stalled');
-    if (cutShort) meta.append(' · Playback cut short · Caption may include unspoken words');
-    if (group.fragments.some(fragment => fragment.unrecorded || unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
-    if (group.matched === false && (hasReplay || !cutShort)) meta.append(hasReplay ? ' · No matched audio' : ' · Audio unverified');
+    if (group.speaker !== 'assistant') {
+      const cutShort = group.fragments.some(fragment => fragment.playbackState === 'interrupted' || fragment.playbackState === 'stalled');
+      if (cutShort) meta.append(' · Playback cut short · Caption may include unspoken words');
+      if (group.fragments.some(fragment => fragment.unrecorded || unrecorded.has(fragment.eventId))) meta.append(' · Audio not recorded');
+      if (group.matched === false && (hasReplay || !cutShort)) meta.append(hasReplay ? ' · No matched audio' : ' · Audio unverified');
+    }
     row.append(meta);
     return row;
   }

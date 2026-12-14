@@ -60,7 +60,6 @@ export function createSseHub({ observability, keepaliveMs = 15_000 } = {}) {
       try {
         sub.res.end();
       } catch {
-        // Ignore close errors.
       }
     }
 

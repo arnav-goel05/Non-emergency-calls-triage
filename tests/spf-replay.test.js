@@ -125,8 +125,6 @@ test('SPF assistant replay does not move a plausible muted caption to an audible
         { eventId: 'heard', startMs: restart, endMs: 2600 },
       ]);
     }
-    // Receipt and duration on their own do not locate a standalone delta
-    // after a cut. The separate caption for the cut establishes the order.
     assert.deepEqual(replayIntervals(activity, [['unanchored', 1500, 4100 - restart, 2200]]), []);
   }
 });
@@ -152,8 +150,6 @@ test('SPF assistant replay does not send a gated caption to audio that played be
     assert.deepEqual(replayIntervals(activity, [['gated', 1000, 2000, receipt]]), [], `receipt ${receipt}`);
   }
   const heard = ['heard', 2500, 3150, 3500];
-  // Either caption could be the muted content when the earlier audio has
-  // no caption of its own.
   assert.deepEqual(replayIntervals(activity, [['gated', 1000, 2000, 2100], heard]), []);
   for (const receipt of [2100, 2700, 3500]) {
     assert.deepEqual(replayIntervals(activity, [['prior', 0, 1000, 1400], ['gated', 1000, 2000, receipt], heard]), [

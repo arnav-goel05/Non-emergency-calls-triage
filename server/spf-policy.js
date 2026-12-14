@@ -27,11 +27,9 @@ const vagueAssistance = /^(?:i (?:need|want) (?:some )?help|can you help (?:me|u
 const clarification = { id: 'clarify-request', kind: 'question', text: 'What do you need help with?' };
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|ah+|eh+|erm+|mm+|huh|mhm|ahem|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
-// GPT-Live can end a nonlexical caption before writing the closing bracket.
 const providerNoise = /\[[ \t]{0,8}(?:clear(?:s|ing)? (?:the )?throat|cough(?:s|ing)?|sigh(?:s|ing)?|breath(?:ing)?|(?:background )?noise)[ \t]{0,8}/i;
 const providerNoiseCue = new RegExp('^' + providerNoise.source + '\\]?$', 'i');
 const embeddedNoise = new RegExp(providerNoise.source + '\\]', 'gi');
-// Translate a span of concatenated provider text to exact, contiguous caller fragments.
 function excerpt(fragments) {
   let text = '';
   const spans = fragments.map(fragment => {
@@ -62,7 +60,6 @@ function lostCapture(ledger, current, text, questionRoute) {
     field, value, evidence, correction: isCorrection,
   }, options);
   if (identifiesMrtLoss(text)) propose('intent', 'MRT lost property');
-  // Keep alternatives as one evidenced observation, without choosing a line.
   if (ledger.get('mrtRouteUncertainty')?.status === 'uncertain' || findMrtLines(text).length > 1) {
     const observation = propose('mrtRouteUncertainty', 'route evidence');
     options.refreshRouteEvidence = observation?.changed && observation.fact.value === 'resolved';
@@ -94,7 +91,6 @@ function correctedDomain(value) {
 
 export function createSpfPolicy(call, {
   clock = quietClock,
-  // Sideband captions can arrive a word at a time after the microphone quiets.
   fragmentQuietMs = 850,
   noCaptionMs = 1800,
   recovery: recoverySettings,
@@ -172,8 +168,6 @@ export function createSpfPolicy(call, {
         ? lostPlayback.equivalent(currentSpeech, next)
         : currentSpeech.text === next?.text;
       if (stillCurrent) return;
-      // Bank guidance always finishes unless an urgent conversation takes over
-      // or the caller retracts the premise of the bank advice.
       const { bank } = scam.snapshot();
       if (currentSpeech.id === bank.id && bank.status === 'advice-pending') return;
       call.cancelSpeech('superseded');
@@ -197,9 +191,15 @@ export function createSpfPolicy(call, {
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
-    // Queue both utterances so the bank guidance follows even if the demo transition stalls.
-    if (next.intro) call.speak({ id: 'scam-bank-language-transition', text: next.intro, deferDuringCallerTurn: true });
-    const language = scamDemo && next.id === 'scam-check-transfer:clarify' ? 'ta' : undefined;
+    let language;
+    if (scamDemo && domain === 'scam') {
+      if (next.intro) call.speak({
+        id: 'scam-bank-language-transition', text: next.intro, language: 'ta', deferDuringCallerTurn: true,
+      });
+      if (next.id === 'scam-check-transfer:clarify') language = 'ta';
+      else if (/^(?:scam-check-transfer|scam-bank-first)(?::|$)/.test(next.id)) language = 'en';
+    }
+    if (neighbourDemo && next.route === 'neighbour-intake') language = 'en';
     call.speak({ ...next, text: localized || next.text, ...(language && { language }), deferDuringCallerTurn: true });
   }
 
@@ -355,13 +355,10 @@ export function createSpfPolicy(call, {
     const micOnsetMs = speechActivity?.browserTimeMs;
     firstExcerptActivity = undefined;
     latestExcerptActivity = undefined;
-    // Only the next caller excerpt may refer back to records, including across a VAD pause.
     const previousRecords = mentionedRecords;
     mentionedRecords = false;
     const stale = last.offsetMs < latestOffset;
     const streamId = `caller:excerpt-${++utterance}`;
-    // Confirmation uses the excerpt's first onset. Recovery matches each burst
-    // to the captions received while that burst was the latest caller activity.
     for (const { speechActivity, ...fragment } of fragments) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
       if (!stale) recovery.onEvent({ type: 'fragment', ...fragment, streamId, speechActivity });
@@ -386,7 +383,6 @@ export function createSpfPolicy(call, {
     if (neighbour && handoff.hasUrgency() && !urgent) selectDomain('neighbour');
     if (!hadUrgency && !urgent && handoff.hasUrgency()) {
       lastCompletedQuestion = undefined;
-      // A question still queued behind other audio has no cancellation event.
       if (currentSpeech) onPlayback({ id: currentSpeech.id, state: 'interrupted', reason: 'safety_check' });
     }
     if (urgent || handoff.ownsConversation() && (neighbour || domain === 'neighbour')) {
@@ -414,7 +410,6 @@ export function createSpfPolicy(call, {
     }
     const noise = providerNoiseCue.test(current.text.trim());
     if (noise && (!speechActivity || !fragments.every(fragment => fragment.speechActivity === speechActivity))) return;
-    // Only remove closed, recognized markers for recovery. Keep caller evidence and offsets intact.
     const recoveryText = text.replace(embeddedNoise, ' ').trim().replace(/\s+/g, ' ');
     if (noise || unclearCue.test(recoveryText) || incompleteRequest.test(recoveryText.replace(recoveryPreface, ''))) {
       const assessment = { ...analysis, intent: 'unclear_speech' };
@@ -435,13 +430,9 @@ export function createSpfPolicy(call, {
     }
 
     const question = lastCompletedQuestion;
-    // The browser detects a mic turn after sustained signal. Compare its first
-    // signal sample against the actual playback end on the same monotonic clock.
     const browserTiming = micOnsetMs !== undefined || question?.browserTimeMs !== undefined;
     const followsBrowserPlayback = micOnsetMs > question?.browserTimeMs;
     const followsAudibleEnd = browserTiming ? followsBrowserPlayback : speechStart >= question?.offsetMs;
-    // Provider ranges only rule out earlier captions. The browser onset still
-    // has to follow the audible question on the separate browser clock.
     const afterQuestion = question && Number.isFinite(question.offsetMs) &&
       fragments.every(fragment => {
         if (question.pendingIds.has(fragment.eventId)) return false;
@@ -485,16 +476,17 @@ export function createSpfPolicy(call, {
         if (stationReply || (mandarin && exit && asksMandarinForm(text))) {
           const journey = exit ? ` The caller got off at ${exit}. Explain that they can include it as their exit station.` : '';
           speakForm({ id: 'lost-form-answer:' + utterance + (mandarin ? ':zh' : ''),
+            ...(!mandarin && { language: 'en' }),
             text: mandarin ? mandarinForm(exit) : question.text + journey, deferDuringCallerTurn: true });
           return;
         }
       }
       if (domain === 'lost' && answer && next?.route === 'sbs-transit' && ledger.get('mrtAlightingStation')?.status !== 'confirmed') {
         const id = 'lost-form-station:' + utterance + (mandarin ? ':zh' : '');
-        speakForm({ id, text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true }, answer);
+        speakForm({ id, ...(!mandarin && { language: 'en' }),
+          text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true }, answer);
         return;
       }
-      // A native reply may already have finished while caller captions were pending.
       const canClose = !currentSpeech && nativeReplyUtterance !== utterance;
       const finishedLostGuidance = domain === 'lost' && (lostPlayback.getOutcome() ||
         completedFormUtterance === utterance - 1 && next?.route === 'sbs-transit');
@@ -573,7 +565,6 @@ export function createSpfPolicy(call, {
   function cancelForm() {
     if (!pendingForm) return;
     const { command } = pendingForm;
-    // Cancellation may report an interruption synchronously.
     pendingForm = undefined;
     call.cancelSpeech('superseded', command.id);
   }
@@ -582,9 +573,9 @@ export function createSpfPolicy(call, {
     pendingForm = call.speak(command) ? { command, question, utterance } : undefined;
   }
 
-  function canRetryMandarin(event, started, requestedAt) {
-    return event.state === 'stalled' && event.reason === 'audio_unavailable' && !started &&
-      event.id.endsWith(':zh') && active && domain === 'lost' && !handoff.ownsConversation() &&
+  function canRetryLostSpeech(event, started, requestedAt) {
+    return event.state === 'stalled' && !started && !event.id.endsWith(':retry-1') &&
+      active && domain === 'lost' && !handoff.ownsConversation() &&
       requestedAt === utterance && !pending.size && callerStream === undefined && !firstExcerptActivity &&
       evaluateLostProperty(ledger)?.route === 'sbs-transit';
   }
@@ -606,7 +597,9 @@ export function createSpfPolicy(call, {
           } else {
             completedFormUtterance = form.utterance;
           }
-        } else if (canRetryMandarin(event, form.started, form.utterance)) {
+        } else if ((event.reason === 'audio_unavailable' ||
+            form.command.language === 'en' && event.reason === 'playback_timeout') &&
+            canRetryLostSpeech(event, form.started, form.utterance)) {
           speakForm({ ...form.command, id: event.id + ':retry-1' }, form.question);
         }
       }
@@ -642,9 +635,9 @@ export function createSpfPolicy(call, {
       if (callerStream !== undefined || pending.size) projectAfterUtterance = true;
       else project();
     } else if (domain === 'lost' && lostPlayback.interrupt(next.id, event.reason ?? event.state)) {
-      // A queued form response already follows the referral. Never reorder them.
       if (next.kind === 'guidance' && !pendingForm && !currentSpeech &&
-          canRetryMandarin(event, next.started, referralUtterance)) {
+          event.id.endsWith(':zh') && event.reason === 'audio_unavailable' &&
+          canRetryLostSpeech(event, next.started, referralUtterance)) {
         const retry = lostPlayback.retryUnheardReferral(next.id);
         if (retry) scheduleDecision(retry, mandarinReferral);
       }
@@ -677,7 +670,6 @@ export function createSpfPolicy(call, {
       callerStream = event.offsetMs;
       if (!continuingExcerpt) {
         firstExcerptActivity = event;
-        // A caption can arrive before browser VAD reports the first burst.
         for (const fragment of pending.values()) fragment.speechActivity = event;
       }
       latestExcerptActivity = lastActivity = event;
@@ -704,7 +696,6 @@ export function createSpfPolicy(call, {
       lastActivity = undefined;
       if (pending.size || projectAfterUtterance) settleCaption();
       else {
-        // Keep the association for a completed burst whose captions may still arrive.
         if (interruptedActivity) {
           firstExcerptActivity = undefined;
           latestExcerptActivity = undefined;

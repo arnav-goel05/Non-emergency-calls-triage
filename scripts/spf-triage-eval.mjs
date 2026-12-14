@@ -50,7 +50,6 @@ function summarise(observations, kind) {
   };
 }
 
-// Finish and close every policy fixture before reading or requesting candidate results.
 const { revision, createSpfPolicy } = await loadPolicy(options['policy-root']);
 const baseline = [];
 for (const fixture of cases) baseline.push(await runBaseline(fixture, createSpfPolicy));

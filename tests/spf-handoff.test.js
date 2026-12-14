@@ -707,7 +707,6 @@ test('connected scenario clips require speech and playout on the opposing receiv
   assert.deepEqual(sources, []);
   assert.deepEqual(captions, []);
 
-  // An idle or speaking-side receiver cannot stand in for the intended receiver.
   await media.caller.play();
   await media.operator.play();
   media.operator.speech = true;

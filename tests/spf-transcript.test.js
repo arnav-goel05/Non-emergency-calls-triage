@@ -115,7 +115,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   const [recorded, missing] = container.children;
   const [missingBubble, missingMeta] = missing.children;
   assert.equal(missingBubble.children[0].textContent, 'Which MRT line?');
-  assert.equal(missingMeta.children.at(-1), ' · Audio not recorded');
+  assert.equal(missingMeta.children.length, 2);
   assert.equal(missingBubble.attributes.get('role'), undefined);
   assert.equal(missingBubble.listeners.has('click'), false);
   recorded.children[0].listeners.get('keydown')({ key: 'Enter', preventDefault() {} });
@@ -126,13 +126,13 @@ test('the Operator transcript updates evidence on existing turns and focuses the
     { ...fragments[1], streamId: 'assistant:provider', eventId: 'suppressed', offsetMs: 4400 },
   ];
   view.render({ transcript: provider });
-  assert.equal(container.children[0].children[1].children.at(-1), ' · Audio unverified');
+  assert.equal(container.children[0].children[1].children.length, 2);
   view.render({ transcript: provider, replay: { intervals: [{ eventId: 'heard', startMs: 4400, endMs: 4600 }] } });
   const [heard, suppressed] = container.children;
   assert.equal(heard.children[0].attributes.get('role'), 'button');
   assert.equal(suppressed.children[0].attributes.get('role'), undefined);
   assert.equal(suppressed.children[0].listeners.has('click'), false);
-  assert.equal(suppressed.children[1].children.at(-1), ' · No matched audio');
+  assert.equal(suppressed.children[1].children.length, 2);
 
   const interrupted = [' Could you', ' tell', ' me', " what's", ' happening'].map((text, index) => ({
     ...provider[0], text, eventId: 'q' + index, offsetMs: 21200 + index * 200,
@@ -145,7 +145,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   ] } });
   assert.equal(container.children.length, 1);
   const [cutBubble, cutMeta] = container.children[0].children;
-  assert.equal(cutMeta.children.at(-1), ' · Playback cut short · Caption may include unspoken words');
+  assert.equal(cutMeta.children.length, 2);
   cutBubble.listeners.get('click')({ target: { closest: () => cutBubble.children[4] } });
   assert.deepEqual(seeks, [2000]);
   cutBubble.listeners.get('click')({ target: { closest: () => cutBubble.children[0] } });
@@ -200,7 +200,7 @@ test('the Operator transcript updates evidence on existing turns and focuses the
   assert.equal(noticeRow.children[1].children[0].textContent, 'An operator will take over. Please stay on the line.');
   assert.equal(failureRow.children[1].children[0].textContent, 'Operator did not answer');
   assert.equal(fallbackRow.children[0].children[0].textContent, 'Emergency guidance');
-  assert.equal(fallbackRow.children[1].children.at(-1), ' · Audio not recorded');
+  assert.equal(fallbackRow.children[1].children.length, 2);
 
   view.render({
     transcript: [

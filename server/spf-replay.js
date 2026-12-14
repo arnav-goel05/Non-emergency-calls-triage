@@ -117,8 +117,6 @@ function alignCallerFragment(fragment, receipt, bursts, previous) {
       if (duration !== undefined && end > latest) return;
       const boundaryFit = duration === undefined ? 0 : nearbyEnd(bursts, end, latest);
       const receiptDistance = Math.abs(receipt - end);
-      // Receipt times are a search constraint. The duration and decoded
-      // boundaries distinguish nearby sounds even when captions arrive late.
       const score = boundaryFit + receiptDistance / 4 - (continued ? 120 : 0);
       candidates.push({ start, end, score, offset: fragment.offsetMs, eventId: fragment.eventId });
     }
@@ -128,7 +126,6 @@ function alignCallerFragment(fragment, receipt, bursts, previous) {
   }
   candidates.sort((first, second) => first.score - second.score);
   const [best, next] = candidates;
-  // Distinct starts with similar evidence can't support a reliable seek.
   return best && (!next || next.score - best.score >= 40 || Math.abs(best.start - next.start) <= 50) ? best : undefined;
 }
 
@@ -143,8 +140,6 @@ function captionReceipt(fragment, marks, data) {
 function callerIntervals(fragments, marks, data) {
   const bursts = speechBursts(data.caller, 280);
   const aligned = [];
-  // A scenario clip has a measured playback window. Delayed captions can
-  // otherwise match a later syllable, skipping the opening on a turn seek.
   const clips = data.local.filter(([id]) => /^caller-clip:\d+$/.test(id));
   let index = 0;
   for (const fragment of fragments.sort(captionOrder)) {
@@ -174,7 +169,6 @@ const assistantReceiptLead = 650;
 const assistantMatchScore = 460;
 const alignmentMargin = 40;
 const onsetTolerance = 50;
-// Bound alignment work for sessions with densely overlapping caption windows.
 const maxPlacementWork = 120_000;
 const maxAlignmentCells = 500_000;
 
@@ -185,8 +179,6 @@ function providerBursts(raw, heard) {
   function append(start, end, muted) {
     if (end <= start) return;
     const last = bursts.at(-1);
-    // A muted onset after silence can anchor a caption separately. A mute
-    // within continuous decoded activity keeps its previously played prefix.
     const mutedOnset = muted && !wasMuted && start > last?.end;
     if (mutedOnset || (wasMuted && !muted)) epoch++;
     if (last?.epoch === epoch && start - last.end <= 280) {
@@ -197,8 +189,6 @@ function providerBursts(raw, heard) {
     }
     wasMuted = muted;
   }
-  // Both tracks are measured on the same recording clock with the same
-  // activity threshold. Raw-only activity is evidence of a closed gate.
   let audible = 0;
   for (const [start, end] of raw) {
     let cursor = start;
@@ -222,8 +212,6 @@ function assistantRange(caption, start, expectedEnd, boundary, cut, cutoff = bou
   if (end <= start || (!cut && end <= caption.receipt - assistantReceiptLag)) return;
   const boundaryPenalty = Math.min(250, Math.abs(expectedEnd - boundary));
   const receiptPenalty = Math.max(start - caption.receipt, caption.receipt - end, 0) / 4;
-  // Matching a plausible fragment is stronger evidence than receipt proximity
-  // alone. A delay or truncated burst can make even a correct match imperfect.
   return { start, end, cut, score: assistantMatchScore - boundaryPenalty - receiptPenalty };
 }
 
@@ -235,8 +223,6 @@ function assistantPlacements(captions, bursts) {
     const earliest = caption.receipt - assistantReceiptLag - (caption.duration ?? 0);
     const nearby = firstEndingAfter(bursts, earliest, burstEnd);
     const oldCuts = firstEndingAfter(gatedBursts, earliest, burstEnd);
-    // Scan historical cuts, then the normal receipt window. Only cut
-    // origins can still matter when a delayed receipt falls outside it.
     for (let candidate = 0; candidate < oldCuts + bursts.length - nearby; candidate++) {
       const index = candidate < oldCuts ? gatedBursts[candidate].index : nearby + candidate - oldCuts;
       const { start: onset, end: onsetBurstEnd, epoch, cut } = bursts[index];
@@ -249,8 +235,6 @@ function assistantPlacements(captions, bursts) {
         if (start > last.receipt + assistantReceiptLead) break;
         const expectedEnd = last.duration === undefined ? onsetBurstEnd : start + last.duration;
 
-        // The fragment can end at any compatible decoded boundary. Keeping
-        // clipped alternatives allows the next fragment to claim a later burst.
         for (let endIndex = index; endIndex < bursts.length; endIndex++) {
           const burst = bursts[endIndex];
           if (burst.epoch !== epoch || burst.start >= expectedEnd || burst.start > last.receipt + assistantReceiptLead) break;
@@ -263,8 +247,6 @@ function assistantPlacements(captions, bursts) {
           });
         }
 
-        // An interior caption start needs an anchor in this same burst. Bundle
-        // it with its predecessors, which must finish before that interior start.
         const next = captions[lastRow + 1];
         if (!next || last.duration === undefined) break;
         const nextStart = onset + next.offset - caption.offset;
@@ -285,8 +267,6 @@ function alignmentTables(rows, startRow, height, columns, placementValue) {
   const before = table();
   const after = table();
 
-  // The prefix and suffix tables score monotone, non-overlapping paths with
-  // optional gaps in both the audio and the transcript.
   for (let i = 0; i < height - 1; i++) {
     for (let column = 0; column < width; column++) {
       before[i][column] = Math.max(before[i][column], before[i][column - 1] ?? 0, before[i - 1]?.[column] ?? 0);
@@ -335,8 +315,6 @@ function gateAmbiguities(rows, startRow, height, columns) {
   return { cutOrigins, audibleRows };
 }
 
-// A Fenwick tree over audio boundaries stores the best coverage ending at
-// or before a boundary. Reversing the columns gives the same lookup for suffixes.
 function coverageFrontier(width) {
   const best = new Int32Array(width + 1);
   return {
@@ -356,8 +334,6 @@ function keepMaxCoveragePlacements(rows, startRow, endRow, columns) {
   const prefix = coverageFrontier(columns.size);
   const coverageThrough = new Map();
   let maximum = 0;
-  // Publish a path only once it has finished on the caption axis. The
-  // frontier query then checks that it has also finished on the audio axis.
   for (let row = startRow; row < endRow; row++) {
     for (const placement of endingAt[row - startRow]) {
       prefix.include(columns.get(placement.end), coverageThrough.get(placement));
@@ -400,9 +376,6 @@ function confidentlyPlaced(rows, startRow, endRow, matches, requireCoverage) {
   const hasCut = rows.slice(startRow, endRow).some(placements =>
     placements.some(placement => placement.ranges.some(range => range.cut)));
   if (height * width > maxAlignmentCells) {
-    // A historical cut can connect unrelated turns with placements that
-    // cannot be part of a maximum-coverage path. Keep every viable origin
-    // and split again before spending any time on the dense tables.
     if (hasCut && !requireCoverage) {
       keepMaxCoveragePlacements(rows, startRow, endRow, columns);
       matchAssistantRows(rows, matches, startRow, endRow, true);
@@ -410,8 +383,6 @@ function confidentlyPlaced(rows, startRow, endRow, matches, requireCoverage) {
     return;
   }
   const gate = hasCut ? gateAmbiguities(rows, startRow, height, columns) : undefined;
-  // Preserve coverage when a delayed cut has less timing evidence than
-  // nearby audible placements. Timing only ranks paths of the same coverage.
   const coverageWeight = height * assistantMatchScore + alignmentMargin;
   const value = hasCut || requireCoverage
     ? placement => coverageWeight * placement.ranges.length + Math.max(0, placement.score)
@@ -432,12 +403,8 @@ function confidentlyPlaced(rows, startRow, endRow, matches, requireCoverage) {
     }
   }
   for (const [i, { earliest, start, end }] of support.entries()) {
-    // If a competitive path can skip this caption or place it at a distinct
-    // onset, there is insufficient evidence to attach it to the recording.
     if (earliest === Infinity || start - earliest > onsetTolerance || end <= start) continue;
     const cut = gate?.cutOrigins[i];
-    // Duration scores can rank positions within an origin. Across a gate,
-    // require ordered caption coverage to rule out a different origin first.
     if (cut && (gate.audibleRows.has(i) || Math.max(start, cut.latest) - Math.min(earliest, cut.earliest) > onsetTolerance)) continue;
     if (!before[i].some((score, column) => score + after[i + 1][column] >= competitive)) {
       matches[startRow + i] = { start, end };
@@ -451,8 +418,6 @@ function matchAssistantRows(rows, matches, startRow, endRow, requireCoverage = f
     const index = row - startRow;
     suffixStarts[index] = rows[row].reduce((start, placement) => Math.min(start, placement.start), suffixStarts[index + 1]);
   }
-  // Independent windows can be solved separately. This keeps the matrix
-  // local even when the call has many unrelated turns.
   let firstRow = startRow;
   let lastEnd = -Infinity;
   let nextRow = startRow;
@@ -487,8 +452,6 @@ function promptedAssistantIntervals(captions, data) {
       const fragmentStart = start + offset - origin;
       const next = index < to ? start + captions[index + 1].offset - origin : end;
       if (anchored.has(eventId)) continue;
-      // Even when the delta was already received, an unheard suffix
-      // cannot be assigned to another burst by the fallback alignment.
       if (interrupted) anchored.set(eventId, []);
       if (fragmentStart < start || fragmentStart >= end) continue;
       const fragmentEnd = Math.min(end, Math.max(next, fragmentStart + (duration ?? 0)));
@@ -508,8 +471,6 @@ function assistantIntervals(fragments, marks, data) {
     receipt: captionReceipt(fragment, marks, data),
   }));
   const anchored = promptedAssistantIntervals(captions, data);
-  // Raw decoded audio includes muted output, which still occupies its place
-  // in the alignment. Only the heard track contributes playable samples.
   const rows = assistantPlacements(captions, providerBursts(data.rawProvider, data.provider));
   if (!rows) return [...anchored.values()].flat();
   const matches = [];
@@ -517,7 +478,6 @@ function assistantIntervals(fragments, marks, data) {
   const inferred = matches.flatMap(({ start, end }, row) => {
     const { eventId, receipt } = captions[row];
     if (anchored.has(eventId)) return [];
-    // An old cut can disprove another origin without providing a seek itself.
     return end > receipt - assistantReceiptLag ? overlap(data.provider, start, end, eventId) : [];
   });
   return [...anchored.values()].flat().concat(inferred);
@@ -551,8 +511,6 @@ export function createSpfReplay(body, fragments, unrecorded = new Set(), handoff
       firstHandoffTurn?.startMs ?? data.durationMs));
   }
   if (unrecordedApplicationIds.length) summary.unrecordedApplicationIds = unrecordedApplicationIds;
-  // The capture also tracks an audible fallback so a failed playback POST
-  // cannot silently make the resulting recording look complete.
   if (data.missingApplicationAudio || unrecordedApplicationIds.length) summary.missingApplicationAudio = true;
   return { wav, summary };
 }

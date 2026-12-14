@@ -17,7 +17,6 @@ const sharedCaller = /^\/spf\/caller\/?$/.test(location.pathname);
 const sessionKey = 'atlas-spf-session';
 const clock = createCallClock();
 const handoffSignalEvent = 'spf-handoff-signal';
-// Scripted calls use dedicated peers even when the handoff view only displays status.
 const listeners = new Map([[handoffSignalEvent, new Set()]]);
 const credentialPattern = /^([a-f0-9]{24})\.([a-f0-9]{64})$/;
 let credentials;
@@ -393,8 +392,6 @@ function stepContent(record, transcriptIds) {
   return content;
 }
 
-// A translation can change any label or value while a keyboard user is
-// inspecting evidence. Follow the evidence or source, even if rows move.
 function replaceDashboardRows(list, rows) {
   const active = document.activeElement;
   const key = active?.dataset?.dashboardFocus;
@@ -448,7 +445,6 @@ function renderDetails(data) {
     ]);
   }
   const pins = collectLocations(details);
-  // Keep the caller's area as a fallback until the reported building resolves.
   const neighbour = data.scenario?.id === 'neighbour-turns-urgent';
   const exact = pins.some(pin => pin.id === 'incidentLocation' && pin.precision === 'point');
   const visiblePins = neighbour && exact
@@ -546,7 +542,7 @@ function clearSession() {
   credentials = undefined;
   callerVoice.finish();
   if (!sharedCaller) {
-    try { sessionStorage.removeItem(sessionKey); } catch { /* Storage can be disabled. */ }
+    try { sessionStorage.removeItem(sessionKey); } catch {  }
   }
   clock.reset();
   document.dispatchEvent(new Event('spf-reset'));
@@ -622,7 +618,6 @@ async function setView(view) {
   errorText('');
   document.dispatchEvent(new CustomEvent('spf-view', { detail: view }));
   if (scenarioRunner) {
-    // Both role streams stay open so switching views cannot drop a handoff offer or answer.
     const retained = view === 'operator' ? retainedDashboard : retainedCaller;
     if (retained) renderSnapshot(retained);
     else render();
@@ -667,14 +662,12 @@ async function startSession(scenarioId) {
     body: JSON.stringify({ scenarioId }),
   });
   credentials = { id: created.id, callerToken: created.callerToken, operatorToken: created.operatorToken };
-  try { sessionStorage.setItem(sessionKey, JSON.stringify(credentials)); } catch { /* Storage can be disabled. */ }
+  try { sessionStorage.setItem(sessionKey, JSON.stringify(credentials)); } catch {  }
   await openSession(created.snapshot);
 }
 
 async function launchScenario(scenario) {
   if (sessionChanging) return;
-  // The scenario click is the user activation for both voices, even when the
-  // previous session first needs to be reset over the network.
   const audioContext = new AudioContext();
   try {
     const unlocked = Promise.race([
@@ -830,7 +823,7 @@ if (sharedCaller) {
     const saved = JSON.parse(sessionStorage.getItem(sessionKey));
     if (saved && credentialPattern.test(saved.id + '.' + saved.operatorToken) &&
         credentialPattern.test(saved.id + '.' + saved.callerToken)) credentials = saved;
-  } catch { /* Storage can be disabled. */ }
+  } catch {  }
   render();
   if (credentials) {
     void openSession().catch((error) => {

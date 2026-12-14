@@ -72,7 +72,6 @@ export function createSpfHandoffPeer({
       return;
     }
     current.cutoffRequested = true;
-    // Manual intake freezes capture here. Upload waits for server confirmation.
     const confirmation = Promise.resolve().then(() => {
       if (negotiation !== current || handoff?.status !== 'connecting') throw abortError();
       return postState(current.transferId, 'caller_cutoff');
@@ -118,7 +117,6 @@ export function createSpfHandoffPeer({
     try {
       await postState(transferId, state);
     } catch {
-      // The server may already have closed the call or the network may have gone away.
     }
   }
 
@@ -169,8 +167,6 @@ export function createSpfHandoffPeer({
         reportReady();
       }
     });
-    // Negotiate on silent tracks so neither receiver buffers human speech
-    // before the caller has frozen intake.
     const silentStream = new MediaStream();
     for (const track of liveTracks) {
       const silence = track.clone();

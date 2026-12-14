@@ -1,6 +1,5 @@
 import { callerClauses } from './spf-caller-text.js';
 
-// Interpret only caller assertions. Keep original offsets for the evidence ledger.
 export const tamilBankIntro = 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன்.';
 const tamilRecords = 'ஆமாம், ரெண்டையும் வச்சுக்கோங்க. வங்கி செயலியில் பணம் அனுப்பின விவரம் இருந்தா அதையும் சேமிச்சுக்கோங்க.';
 export const tamilFear = /பயமா|பயமாக|பயப்படு|பயந்த|பதட்டமா/u;
@@ -18,7 +17,6 @@ const no = /^(?:இல்லை|இல்ல|இல்லங்க|no)(?:[,.!…
 const contrast = /^(?:ஆனால்|ஆனா|ஆனாலும்|இருந்தாலும்|but)[,\s]+/iu;
 const adverb = /^(?:இன்னும்|இன்னமும்|இதுவரை|இதுவரைக்கும்|இதுவரையில்|இப்போ|இப்போது)\s+/u;
 const correction = /^(?:தவறு|மன்னிக்கவும்|சாரி|உண்மையில்|actually|sorry|correction)[,.!…\s]+/iu;
-// The reported-speech suffix ன்னு also occurs inside இன்னும் (yet).
 const unsafe = /[?]|தெரிய|இருக்கலாம்|ஒருவேளை|நினைக்கி|சொன்ன|சொல்லி|என்று|ன்னு(?!ம்)|\b(?:if|maybe|think|said|claimed|whether|unsure)\b/iu;
 
 function transferStatement(statement, answering) {
@@ -26,13 +24,10 @@ function transferStatement(statement, answering) {
   const body = words.replace(yes, '').replace(no, '').replace(adverb, '')
     .replace(/^(?:நான்|நாங்க|நாங்கள்)\s+/u, '').replace(adverb, '');
   const method = via.exec(body);
-  // An unclear provider can precede explicit money, but cannot establish a method or imply money.
   const object = method ? body.replace(via, '').trim().replace(/,$/u, '').trimEnd()
     : body.replace(/^[\p{L}\p{M}\d-]+\s+(?:மூலம்|மூலமா(?:க)?|வழியா(?:க)?)\s+/u, '');
   const anyMoney = anyPayment.test(object);
   const verb = object.replace(anyMoney ? anyPayment : payment, '').replace(adverb, '');
-  // A bare verb can answer the transfer question, but an explicit object
-  // such as a screenshot must never inherit "money" from the question.
   if (anyMoney || payment.test(object) || method || (answering && object === body)) {
     if (negative.test(verb)) return { status: 'not_transferred' };
     if (!anyMoney && positive.test(verb)) return { status: 'transferred', method };
@@ -54,7 +49,6 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
     if (!source) continue;
     const start = clause.start + clause.text.indexOf(source);
     const span = quote => ({ start: start + source.indexOf(quote), end: start + source.indexOf(quote) + quote.length });
-    // Speech captions may join the statement and “should I keep both?” without punctuation.
     const pronoun = source.search(/\s+(?:இரண்டையும்|ரெண்டையும்|அவற்றை(?:ச்)?)\s+/u);
     const comma = source.lastIndexOf(',');
     const recordText = comma >= 0 && retain.test(source.slice(comma + 1))
@@ -68,9 +62,6 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
       recordsFact = { field: 'records', value, ...span(recordText) };
     }
     if (clause.question || unsafe.test(source)) continue;
-    // A correction can follow the first answer without a sentence break.
-    // Keep the subject and object intact so other people's actions and
-    // non-payment verbs cannot be mistaken for the caller's transfer.
     let revision;
     for (const boundary of source.matchAll(/[,\s]+/gu)) {
       const tail = source.slice(boundary.index + boundary[0].length);
@@ -87,8 +78,6 @@ export function tamilScamFacts(text, answering, timingReply, englishTransferStar
     }
     const time = elapsed.exec(source);
     const statement = (time ? source.replace(time[0], '') : source).trim().replace(/[,\s]+$/u, '');
-    // In a mixed reply, bind an English yes only to an immediately
-    // following PayNow method, even across a sentence break.
     const methodReply = answering && yesVia.exec(text.slice(0, start) + statement);
     const english = englishTransferStart >= start && englishTransferStart < clause.end;
     const assertion = english ? {} : /\p{Script=Tamil}/u.test(statement) && transferStatement(statement, answering);

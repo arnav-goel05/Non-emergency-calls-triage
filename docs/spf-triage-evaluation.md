@@ -78,15 +78,24 @@ Run the deterministic policy alone from the repository root. Use `--policy-root 
 node scripts/spf-triage-eval.mjs > /tmp/atlas-baseline.json
 ```
 
-From a checkout containing the current evaluator, run the scorer against a clean policy checkout at `60a00a506977c0b2e886a33c7d0538d25bed7b31` to reproduce the integrated replay. Set the path to that checkout. The runner records its full revision and checks each archived case’s input hash.
+Run the remaining commands from the repository root containing the current evaluator. Set `atlas_policy_root` to the absolute path of a separate checkout at commit `60a00a506977c0b2e886a33c7d0538d25bed7b31`. The runner records that revision and checks each archived case’s input hash.
+
+If you need a separate checkout, choose a new directory and create it from your local repository.
 
 ```sh
-atlas_policy_root='/Users/arnav/.codex/worktrees/atlas-triage-postmerge-integration/Google Hackathon'
-git -C "$atlas_policy_root" rev-parse HEAD
-node --test tests/spf-triage-eval.test.js
-node scripts/spf-triage-eval.mjs \
-  --policy-root "$atlas_policy_root" \
-  --recorded docs/spf-triage-evaluation-results.json > /tmp/atlas-comparison.json
+atlas_policy_root='/absolute/path/to/atlas-policy'
+git clone --no-checkout -- . "$atlas_policy_root"
+git -C "$atlas_policy_root" switch --detach 60a00a506977c0b2e886a33c7d0538d25bed7b31
+```
+
+With `atlas_policy_root` set, run the offline replay.
+
+```sh
+test "$(git -C "$atlas_policy_root" rev-parse HEAD)" = 60a00a506977c0b2e886a33c7d0538d25bed7b31 &&
+  node --test tests/spf-triage-eval.test.js &&
+  node scripts/spf-triage-eval.mjs \
+    --policy-root "$atlas_policy_root" \
+    --recorded docs/spf-triage-evaluation-results.json > /tmp/atlas-comparison.json
 ```
 
 To run the model again, make an existing `OPENAI_API_KEY` available to Node. The runner makes at most one request per case and stops on the first request error, preserving completed results and the error status in the output. The archived run includes 17 results from 18 requests because the final interruption sequence was replayed after correcting the fixture order.

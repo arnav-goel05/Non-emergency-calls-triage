@@ -1,5 +1,3 @@
-// Replay worklet masks, one entry per ~10 ms. The high bits are local
-// quality checks. Neither PCM nor the masks leave this observer.
 const mic = 1, heard = 2, application = 4, raw = 8, clipped = 16, strong = 32;
 const maxWindowMs = 20_000;
 
@@ -21,7 +19,6 @@ function measure(frames, bit, step) {
     if (mask & strong) loud++;
     voiced++;
   }
-  // Require a sustained, varying signal on both sides of the gap.
   const supported = (count, strongCount) => count * step >= 600 && strongCount >= count * 0.1 && strongCount < count * 0.99;
   if (longest * step < 900 || !supported(before, loudBefore) || !supported(voiced - before, loud - loudBefore)) return;
   return { pauseMs: Math.round(longest * step), durationMs: Math.round(frames.length * step) };
@@ -45,7 +42,6 @@ export function createPauseObserver(send, signal) {
     busy = true;
     reported.add(speaker);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
-    // Separate from the ordered call/media queue. Failure drops the tag.
     void Promise.resolve().then(() => {
       deadline.throwIfAborted();
       return send({ speaker, ids, ...timing }, deadline);
@@ -76,7 +72,6 @@ export function createPauseObserver(send, signal) {
       for (const bit of [mic, heard]) {
         const speaker = bit === mic ? 'caller' : 'assistant';
         if (reported.has(speaker)) continue;
-        // Wait for the complete turn. Longer gaps separate bubbles.
         const end = masks.findLastIndex(mask => mask & bit);
         if (end < 0 || at(masks.length) - at(end + 1) < 1550) continue;
         let start = end;

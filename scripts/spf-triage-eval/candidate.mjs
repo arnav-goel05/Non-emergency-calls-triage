@@ -1,4 +1,3 @@
-// Evaluation-only Responses client. It has no policy instance or session credentials.
 import { cases } from './cases.mjs';
 
 export const fields = {

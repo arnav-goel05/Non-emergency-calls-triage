@@ -1,7 +1,5 @@
 import { transcriptGroups, wordEdges } from '../public/spf-turns.js';
 
-// These hints select display work only. Live hears the caller directly and
-// follows language switches independently of caption and translation latency.
 const malay = new Set(`saya awak anda aku kami kita dia mereka minta tolong ugut mengugut cederakan tendang menendang
 pintu sekarang masih dalam luar dekat ada sudah dah belum sedang tengah mahu nak boleh tidak tak bukan jangan yang untuk
 dari dengan atau dan apa mana siapa bila berapa kenapa macam bagaimana kerana ini itu betul terima kasih bahasa bercakap
@@ -11,8 +9,6 @@ kecemasan kembali tunggu cepat lama tadi minit lepas sebentar disini sini berhen
 function displayLanguage(text) {
   if (/\p{Script=Tamil}/u.test(text)) return 'ta';
   if (/\p{Script=Han}/u.test(text)) return 'zh';
-  // Some mixed captions arrive in a third script. Surface the uncertainty
-  // instead of guessing their language or silently treating them as English.
   if (/(?=\p{L})\P{Script=Latin}/u.test(text)) return 'und';
   if (/^(?:Dan|Ada|Mana|Dia|Kami|Wang)[.!?]?$/i.test(text.trim())) return;
   if (text.toLowerCase().split(/[^a-z]+/).some(word => malay.has(word))) return 'ms';
@@ -20,8 +16,6 @@ function displayLanguage(text) {
 
 const numericCredential = /\b(?:o[. -]?t[. -]?p|one[ -]time (?:password|passcode|code|pin)|pin|passcode|(?:verification|authentication|security) code|cvv|(?:account|card) number|kod rahsia)\b|验证码|ரகசிய எண்/iu;
 const credential = new RegExp(String.raw`${numericCredential.source}|\b(?:password|kata laluan)\b|密码|கடவுச்சொல்`, 'iu');
-// Share the same label and separators between complete and partial captions.
-// Keep grouped digits together without masking unrelated numbers in the turn.
 const separator = String.raw`[\s.,:=：，;；–—-]*`;
 const numericGap = String.raw`[\s\p{P}\p{Cf}−]`;
 const numericSeparator = numericGap + '*';
@@ -32,16 +26,9 @@ const numberGroups = new RegExp(digits, 'gu');
 const numericValue = new RegExp(`^${numericSeparator}${digits}${numericSeparator}$`, 'u');
 const currencyUnit = /(?:sgd|usd|aud|dolar|ringgit|(?:(?:singapore|us|american|australian)\s+)?dollars?)\b|新?元|块|வெள்ளி(?![\p{L}\p{M}])/iu;
 const currencySuffix = new RegExp(String.raw`^\s*(?:${currencyUnit.source})`, 'iu');
-// Only skip opening quotes for digit groups. A password may itself start
-// with punctuation, or have punctuation between its digits and letters.
 const groupedDigits = String.raw`${digits}(?=[\p{P}\p{Cf}]*(?:$|\s|\p{P}\p{Script=Han}|${currencyUnit.source}))`;
-// Consume grouped numeric credentials greedily, even when the next
-// delta starts with an unfamiliar unit. A trailing lookahead on the entire
-// sequence can backtrack into the code. Keep single alphanumeric tokens
-// on the password path so that their letters are also hidden.
 const groupedStart = String.raw`(?=\p{Nd}+${numericGap}+\p{Nd})`;
 const joinedNumber = String.raw`(${prefixFor(numericCredential)}${numericSeparator})(${groupedStart}${digits}|\p{Nd}+(?=\p{Cf}*\p{P}))`;
-// A postfix label can precede a fresh disclosure ("987654 is my OTP. PIN: 5678").
 const nextDisclosure = String.raw`${separator}${credentialPrefix}${numericSeparator}\p{Nd}`;
 const ordinaryValue = String.raw`(${credentialPrefix}(?!${nextDisclosure})(?:${numericSeparator}(?=${groupedDigits})|${separator}))(${groupedDigits}|\S+)`;
 const secretValue = new RegExp(`${joinedNumber}|${ordinaryValue}`, 'giu');
@@ -55,14 +42,9 @@ function digitKey(text) {
   return text.normalize('NFKC').replace(/[^\p{Nd}]/gu, '');
 }
 
-// A summary may list an amount and a code side by side. Match whole
-// digit runs, longest first, so a partial caption cannot mask part of a sum.
 function maskNumbers(text, numbers) {
   if (!numbers.size) return text;
-  // A single mask may contain multiple codes. Search normalized spans
-  // directly to cover every substring without storing quadratic indexes.
   const keys = [...numbers];
-  // A short run counts only when it was itself a complete numeric secret.
   const eligible = key => numbers.has(key) || [...key].length >= 3;
   const contained = key => keys.some(number => number.includes(key));
   return text.replace(numberGroups, group => {
@@ -93,9 +75,6 @@ function sameUtterance(source, english) {
   return words(source) === words(english);
 }
 
-// A comma can divide code groups, introduce a payment, or mark thousands.
-// Prefer an explicit caption or sentence break. Without one, keep only
-// the last possible amount so "987,654,800 dollars" cannot reveal 654.
 const amount = String.raw`(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}{1,2})?`;
 const amountBreak = new RegExp(String.raw`(?<=\p{Nd})[^\p{Nd}]+(?=${amount}$)`, 'gu');
 const payment = new RegExp(String.raw`^(?:(?:S?\$|SGD)\s*\p{Nd}|${amount}\s*(?:${currencyUnit.source}))`, 'iu');
@@ -113,15 +92,10 @@ function paymentBoundary(value, start, breaks) {
 
 function redact(text, breaks) {
   if (!credential.test(text)) return text;
-  // A label attached to an earlier value can end a sentence. Resolve its
-  // position before the prefix pass, independent of caption boundaries.
   const postfix = new Set();
   for (const { 0: value, 1: gap, index } of text.matchAll(beforeCredential)) {
     if (/\p{Nd}/u.test(value)) postfix.add(index + value.length + gap.length);
   }
-  // Preserve UTF-16 offsets, including when a value spans caption deltas.
-  // Resolve explicit labels first so "OTP:1234. PIN:5678" cannot be
-  // indexed as a single password token preceding the PIN label.
   return text
     .replace(secretValue, (match, numericPrefix, number, prefix, value, offset, input) => {
       if (number) {
@@ -149,9 +123,6 @@ function redact(text, breaks) {
 const fields = new Set(['intent', 'title', 'label', 'displayLabel', 'value', 'displayValue', 'text', 'instruction',
   'summary', 'notes', 'note', 'excerpt', 'quote', 'gaps', 'description', 'preview', 'address']);
 
-// Caption boundaries can fall inside a word. Put the turn's English once on
-// the first span and retain each source range for highlighting and seeking.
-// A standalone excerpt (e.g. a station name) still gets its own rendering.
 function englishEvidence(spans, translate, display, field, source) {
   const output = [];
   for (let i = 0; i < spans.length;) {
@@ -186,8 +157,6 @@ function englishFields(value, translate, display, field, source = '') {
   }
   if (Array.isArray(value)) return value.map(item => englishFields(item, translate, display, field, source));
   if (value && typeof value === 'object') {
-    // A narrow evidence excerpt can contain the value without the credential
-    // noun. Read those offsets back from the already masked caption.
     if (display.masked.has(value.eventId) && typeof value.text === 'string') {
       value = { ...value, text: display.masked.get(value.eventId).slice(value.start, value.end) };
     }
@@ -202,7 +171,6 @@ function englishFields(value, translate, display, field, source = '') {
     if (secret.length >= 3 || text === secret) text = text.replaceAll(secret, '•'.repeat(secret.length));
   }
   text = maskNumbers(text, display.numbers);
-  // A provider-confirmed Malay turn may have no local language hint.
   if (display.english.has(text)) return display.english.get(text);
   const language = displayLanguage(text);
   if (!language && (!/[a-z]/i.test(text) || !display.malay.some(turn => turn.includes(text)))) return text;
@@ -211,8 +179,6 @@ function englishFields(value, translate, display, field, source = '') {
   return result.english ?? (result.status === 'pending' ? 'Translating…' : text + ' · Translation unavailable');
 }
 
-// One instance per call. Results never feed back into intake, prompt checks,
-// scenario decisions, or the original event ledger.
 export function createOperatorTranslations(translate, publish) {
   const work = new Map();
   let running = 0;
@@ -286,17 +252,12 @@ export function createOperatorTranslations(translate, publish) {
     const fragments = transcript.map(fragment => ({ ...fragment }));
     const display = { turns: new Map(), captions: new Map(), masked: new Map(), secrets: new Set(), numbers: new Set(), english: new Map(), malay: [] };
     const bubbles = transcriptGroups(fragments, timed, dashboard.handoff).flat();
-    // Labels can follow a value several bubbles later, even with another
-    // speaker in between. Scan one continuous text per speaker, then map
-    // the mask back onto the unchanged caption and replay boundaries.
     const speech = timed.size ? transcriptGroups(fragments, new Set(), dashboard.handoff).flat() : bubbles;
     for (const turns of Map.groupBy(speech, group => group.speaker).values()) {
       const breaks = new Set(), offsets = [];
       let combined = '';
       for (const group of turns) {
         const original = group.fragments.map(fragment => fragment.text).join('');
-        // Standalone turns may omit whitespace around labels and numbers.
-        // Retain exact joins inside words, grouped digits and currency units.
         if (/\S$/.test(combined) && /^\S/.test(original) && !partialPassword.test(combined) &&
             (endsLabel.test(combined) || startsLabel.test(original) ||
              (/\p{Nd}$/u.test(combined) && /^\p{L}/u.test(original)) ||
@@ -312,8 +273,6 @@ export function createOperatorTranslations(translate, publish) {
       const masked = redact(combined, breaks);
       if (combined !== masked) {
         display.captions.set(combined, masked);
-        // A dashboard field can reassemble a code across pauses or omit
-        // the separators that appeared in the caption.
         for (const match of masked.matchAll(/•+/g)) {
           const secret = combined.slice(match.index, match.index + match[0].length);
           if (secret === match[0]) continue;
@@ -325,7 +284,6 @@ export function createOperatorTranslations(translate, publish) {
             const key = digitKey(sequence);
             if ([...key].length >= 3) display.numbers.add(key);
           }
-          // Fields can omit sentence punctuation and quotes around a value.
           display.secrets.add(secret);
           const token = secret.replace(/[.,;!?，。；！？…]+$/u, '');
           if (token) display.secrets.add(token);
@@ -334,8 +292,6 @@ export function createOperatorTranslations(translate, publish) {
         }
         for (const { group, start, original } of offsets) {
           let text = masked.slice(start, start + original.length);
-          // Terminal punctuation belongs to the earlier caption when a
-          // spoken number resumes after a pause.
           const ending = /(?<=\p{Nd})[.!?。…，]+$/u.exec(original);
           if (ending && start + original.length < combined.length) text = text.slice(0, ending.index) + ending[0];
           if (original === text) continue;
@@ -356,8 +312,6 @@ export function createOperatorTranslations(translate, publish) {
     for (const group of bubbles) {
       const text = group.fragments.map(fragment => fragment.text).join('');
       const language = displayLanguage(text);
-      // Latin-script Malay can share every token with a name or a loanword.
-      // Keep unclassified speech single until the provider confirms a switch.
       if (!language && (!translate || !/[a-z]/i.test(text) || group.streamId === 'assistant:application')) continue;
       const events = group.fragments.map(fragment => [fragment.eventId, fragment.sequence, fragment.text.length]);
       const result = lookup(['turn', group.speaker, group.streamId, events], text, language);
@@ -368,7 +322,6 @@ export function createOperatorTranslations(translate, publish) {
         group.fragments.forEach(({ eventId, text }, index) => display.turns.set(eventId, { result, index, text }));
       }
     }
-    // Match complete codes before replacing any shorter caption fragments.
     display.secrets = [...display.secrets].sort((a, b) => b.length - a.length);
     const view = englishFields(dashboard, lookup, display);
     for (const job of work.values()) if (!current.has(job.key)) discard(job);

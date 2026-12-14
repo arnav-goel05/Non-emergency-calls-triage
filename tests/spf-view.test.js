@@ -258,7 +258,6 @@ for (const view of ['caller', 'operator']) {
     });
     const receivedDescriptions = [];
     const notice = Promise.withResolvers();
-    // Control notice completion without depending on the audio device or provider.
     const script = scenarioScripts[scenario.id];
     const originalSteps = script.steps;
     script.steps = [{

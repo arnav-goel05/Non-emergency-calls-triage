@@ -13,7 +13,6 @@ export function createObservability({ db, logJson = false, stream = process.stdo
         createdAt,
       });
     } catch {
-      // Never fail caller/operator operations if diagnostic storage is closing.
     }
 
     const record = {
@@ -31,7 +30,6 @@ export function createObservability({ db, logJson = false, stream = process.stdo
       try {
         stream.write(JSON.stringify(record) + '\n');
       } catch {
-        // Ignore broken stdout pipe.
       }
     }
 

@@ -43,7 +43,6 @@ async function waitForPlayout({ peer, transferId, signal, baseline, source }) {
     if (now - lastProgress >= stallMs) throw new Error('The simulated audio receiver stalled.');
     if (source.endedAt === undefined) continue;
 
-    // Give the receiver time to drain speech already sent by the source.
     drainStart ??= sample.time;
     if (advanced && (sample.time - drainStart) * 1000 >= playoutTailMs) {
       if (sample.energy <= baseline.energy) throw new Error('The simulated audio receiver received no speech.');
@@ -53,12 +52,10 @@ async function waitForPlayout({ peer, transferId, signal, baseline, source }) {
   }
 }
 
-// The ordinary operator uses the dashboard's real Answer button and microphone.
-// Keep the synthetic caller connected in the background across view changes.
 export function createSpfScenarioCaller({ callerVoice, request, subscribeSignal }) {
   const audio = document.createElement('audio');
   audio.playsInline = true;
-  audio.volume = 0; // Avoid playing the operator's own microphone back in the same tab.
+  audio.volume = 0;
   const peer = createSpfHandoffPeer({
     role: 'caller', audio,
     request: (route, body, options) => request('caller', route, body, options),
@@ -143,7 +140,6 @@ export function createSpfScenarioHandoff({ callerVoice, request, subscribeSignal
             } catch (error) {
               failure = error;
             }
-            // A Pause or Resume during getStats invalidates the sample. Retry at the source boundary.
             return () => {
               if (gate && !gate.isCurrent()) return false;
               if (!baseline) throw failure;

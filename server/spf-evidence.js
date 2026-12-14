@@ -142,7 +142,6 @@ export function createEvidenceLedger() {
     }
     const matches = [];
     for (const entries of streams.values()) {
-      // A space in the quote must also exist in the provider's original text.
       let text = '';
       const positions = [];
       const compare = entries.every((entry) => entry.sequence !== null) ? compareFragments : compareTimeline;

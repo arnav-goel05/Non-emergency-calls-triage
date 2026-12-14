@@ -178,7 +178,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (role !== 'operator' || state === 'reset') return data;
       const view = translations.project(data, attempt);
       if (!pauses.size) return view;
-      // Recheck after late fragments, transfer boundaries and replay alignment.
       const observations = {};
       for (const [speaker, ids] of pauses) {
         if (pausedTurn(view, speaker, ids)) observations[ids[0]] = 'Long pause';
@@ -196,8 +195,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (!spokenCaptions.size) return { ...base, ...dashboard, transcript: fragments, replay: replay?.summary };
         const captions = new Map(fragments.filter(fragment => fragment.streamId === 'assistant:provider')
           .map(fragment => [fragment.eventId, fragment]));
-        // Interrupted guidance can disappear from nextSteps after a correction.
-        // Preserve its playback state on the original provider captions only.
         for (const [id, spoken] of spokenCaptions) {
           const status = playout.get(id)?.state;
           if (status !== 'interrupted' && status !== 'stalled') continue;
@@ -216,7 +213,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         });
         return { ...base, ...dashboard, nextSteps, transcript: fragments, replay: replay?.summary };
       }
-      // Expose only the fields the caller view uses.
       const callerHandoff = dashboard.handoff && {
         state: dashboard.handoff.state,
         status: dashboard.handoff.callerStatus ?? dashboard.handoff.status,
@@ -288,8 +284,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     function transcript() {
-      // Application playback and provider captions report time from different
-      // origins. Receipt bounds place a provider batch between playback starts.
       return transcriptBatches.flatMap(({ entries, firstReceipt, lastReceipt }) => {
         if (firstReceipt === undefined) return entries.map(({ receiptMs, ...fragment }) => {
           const playbackState = fragment.streamId === 'assistant:application'
@@ -330,6 +324,21 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       diagnostic('voice.transcript_fragment', { eventId, speaker, startMs: offsetMs, endMs });
       if (!streamId.endsWith(':scenario')) notify({ type: 'fragment', ...fragment, providerStartMs });
       publish();
+      return fragment;
+    }
+
+    function publishLiveDisclosure(command) {
+      const text = command.disclosureText.trim();
+      if (command.disclosureOffset === undefined || !text) return;
+      if (!command.disclosureFragment) {
+        command.disclosureFragment = appendFragment({
+          eventId: command.id, speaker: 'assistant', text, offsetMs: command.disclosureOffset,
+          streamId: 'assistant:application',
+        });
+      } else if (command.disclosureFragment.text !== text) {
+        command.disclosureFragment.text = text;
+        publish();
+      }
     }
 
     function mediaHoldsSpeech(item) {
@@ -345,8 +354,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       const item = activeSpeech;
       const waiting = !playout.has(item.id);
       if (waiting && speechHeld(item)) return;
-      // Browser playback serializes normal guidance behind audible native audio.
-      // Bound that wait separately from the deadline for starting or playing guidance.
       const minimumPlaybackWindow = !liveSpeech ? 18_000
         : item.id === 'scam-bank-language-transition' ? 8_000
         : usesFixedLiveWording(item.id) ? 48_000
@@ -385,8 +392,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function advanceSpeech() {
       if (state !== 'active' || activeSpeech || !disclosureDone || queue.length === 0) return;
       const next = queue.findIndex(item => !speechHeld(item));
-      // Keep a pending routine item visible with the hold flag so it can resume
-      // without the browser interpreting it as a new speech item.
       [activeSpeech] = queue.splice(Math.max(next, 0), 1);
       resetSpeechTimer();
       publish();
@@ -486,7 +491,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     function settleProviderRecovery() {
       const recovery = interruption?.recovery;
       if (!recovery || recovery.outcome || routineSpeechHeld || providerSpeechHeld) return;
-      // Policy publishes any application response before releasing the hold.
       if (recovery.turn !== callerTurn || localResponseTurn === callerTurn || activeSpeech || queue.length || dashboard.handoff) {
         recovery.outcome = 'superseded';
       } else if (providerState === 'open' && speak({
@@ -530,8 +534,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
             publish();
           }
         });
-        // Handoff callers await this promise. Ordinary call termination still
-        // closes the provider asynchronously after entering review.
         void providerClosing.catch(() => diagnostic('voice.provider_close_failed'));
       }
       publish();
@@ -631,6 +633,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           const speaker = event.type === 'session.input_transcript.delta' ? 'caller' : 'assistant';
           if (speaker === 'assistant' && liveCommand?.streamedDisclosure && !disclosureDone) {
             liveCommand.disclosureText = (liveCommand.disclosureText + event.delta).slice(0, 3000);
+            if (playout.get(liveCommand.id)?.state === 'started') publishLiveDisclosure(liveCommand);
           }
           if (liveSpeech && !disclosureDone) return;
           const end = ms(event.end_ms);
@@ -647,8 +650,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
           if (liveSpeech && speaker === 'assistant' && !segment &&
               !(activeSpeech && liveCommand?.id === activeSpeech.id) &&
               (providerSpeechHeld || routineSpeechHeld || activeSpeech || heldProviderCaptions.length)) {
-            // Captions may precede their audio. Keep them pending until the
-            // browser hears a native reply or asks for a fresh policy reply.
             if (heldProviderCaptions.length < 100) heldProviderCaptions.push(fragment);
             return;
           }
@@ -824,22 +825,26 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         ? 'Give the caller a moment, then ask gently and without rushing. '
         : ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ';
       const language = /:zh(?::|$)/.test(id) ? 'Mandarin' :
-        /:ms(?::|$)/.test(id) ? 'Malay' :
-        item?.language === 'ta' || /:ta(?::|$)/.test(id) ? 'Tamil' :
-        item?.language === 'en' ? 'English' : 'the caller’s current language';
+        item?.language === 'ms' || /:ms(?::|$)/.test(id) ? 'Malay only' :
+        item?.language === 'ta' || /:ta(?::|$)/.test(id) ? 'Tamil only' :
+        item?.language === 'en' ? 'English only' : 'the caller’s current language';
+      const followup = /^lost-form-answer:/.test(id)
+        ? ' Explain this briefly in your own words, then listen. Do not ask a follow-up question.'
+        : ' Explain this briefly in your own words, then listen.';
       const content = id === 'recovery-silence-check'
         ? 'Ask once in English only. Read exactly without a preface or extra words, then listen: <say>' + text + '</say>'
         : id === 'recovery-repeat-request'
         ? 'Ask once in English unless the caller clearly established another language. No preface or extra words. Then listen. ' + text
         : exact
-        ? 'Read each word exactly, including any amounts and currency. Start with the first word of the passage without any cue, acknowledgement or introduction. Stop after the last word: <say>' + text + '</say>'
+        ? (item?.language ? 'Speak now in ' + language + '. ' : '') +
+          'Read each word exactly, including any amounts and currency. Start with the first word of the passage without any cue, acknowledgement or introduction. Stop after the last word: <say>' + text + '</say>'
         : id === 'handoff-notice' && item.language === 'ms'
         ? 'Switch immediately to Malay only. Start with “Saya”. No thanks, acknowledgement, English preface or extra words. Say only this, then listen: <say>' + text + '</say>'
         : /^(?:lost|neighbour|scam)-close:\d+$/.test(id)
         ? 'Reply now with a brief, natural English goodbye. Do not ask a question or add guidance.'
         : 'Speak now in ' + language + ' using only this approved information. ' +
           delivery + text +
-          (id === 'handoff-notice' && question ? ' Announce the handoff, ask this location question, then listen.' : question ? ' Ask this one question in your own words, then listen.' : ' Explain this briefly in your own words, then listen.');
+          (id === 'handoff-notice' && question ? ' Announce the handoff, ask this location question, then listen.' : question ? ' Ask this one question in your own words, then listen.' : followup);
       const eventId = 'speak_' + makeToken(8);
       if (!live?.send({ type, event_id: eventId, delegation_id: null, content })) {
         fail(502, 'Atlas could not request live speech.');
@@ -847,7 +852,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       heldProviderCaptions.length = 0;
       liveCommand = {
         id, eventId, firstSequence: fragmentCount,
-        ...(disclosure && scenario && { streamedDisclosure: true, disclosureText: '' }),
+        ...(disclosure && { streamedDisclosure: true, disclosureText: '' }),
       };
       diagnostic('voice.live_speech_requested', { id, clientEventId: eventId });
       return { ok: true };
@@ -874,8 +879,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (body.kind === 'media' && body.state === 'provider_yield') {
         const id = speechId(body.id);
         const stalled = /^provider-[1-9]\d{0,4}$/.test(id) && playout.get(id)?.state === 'stalled';
-        // The browser keeps the caller's floor briefly through a natural pause,
-        // even after its microphone activity event has ended.
         const unheard = /^provider-gate-[1-9]\d{0,4}$/.test(id) &&
           (callerSpeaking || now() - callerSpeechEndedAt < 840 || activeSpeech);
         if (!id || providerState !== 'open' || segment) return { ok: true, outcome: 'unavailable' };
@@ -977,13 +980,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (disclosure && status === 'completed') disclosureDone = true;
       diagnostic(`audio.playback_${status}`, { id, reason: cause, durationMs: ms(body.durationMs) });
       if (disclosure && liveCommand?.streamedDisclosure) {
-        if (status === 'started') liveCommand.disclosureOffset = offset();
-        const text = liveCommand.disclosureText.trim();
-        if (status === 'completed' && text) {
-          appendFragment({
-            eventId: id, speaker: 'assistant', text, offsetMs: liveCommand.disclosureOffset, streamId: 'assistant:application',
-          });
-        }
+        if (status === 'started') {
+          liveCommand.disclosureOffset = offset();
+          publishLiveDisclosure(liveCommand);
+        } else if (liveCommand.disclosureFragment) publish();
       } else if (!remote && status === 'started') {
         if (!disclosure) resetSpeechTimer();
         const text = disclosure

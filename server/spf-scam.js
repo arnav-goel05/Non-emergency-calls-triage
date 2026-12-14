@@ -61,7 +61,6 @@ function accountDenial(clause) {
   const access = noAccountAccess.exec(clause);
   if (access) {
     const intro = clause.slice(0, access.index).trim();
-    // An omitted subject is safe here only after a caller's own transfer denial.
     if (!intro || /^(?:i|we)\b[^,.;!?]*\band$/i.test(intro) && noTransfer.test(normalise(intro)) &&
         !/\b(?:said|think|believe|told|heard|assume|claim)\b/i.test(intro)) return access;
   }
@@ -101,8 +100,6 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
   const mention = credentialNoun.exec(raw);
   if (!mention) return [{ text, start, sharedSubject }];
 
-  // A credential value can occur on either side of the noun. The raw text
-  // also includes quotes that would otherwise be masked during validation.
   const before = text.slice(0, mention.index);
   const coordination = [...before.matchAll(transferBoundary)].find(match => {
     const following = before.slice(match.index + match[0].length);
@@ -126,16 +123,12 @@ function credentialFreeClauses(text, raw, start, sharedSubject = false) {
     if (subjectContinues && transfer.exec(normalise(tail))?.index === 0) {
       return [...safeClauses, ...credentialFreeClauses(tail, raw.slice(after), start + after, true)];
     }
-    // Recover only the complete report, leaving the surrounding credential
-    // disclosure and unrelated mentions outside its evidence scope.
     const report = contactReport.exec(tail);
     if (report) safeClauses.push({ text: report[0], start: start + after, sharedSubject: false, postCredentialContact: true });
   }
   return safeClauses;
 }
 
-// Keep the evidence for a transfer inside its own assertion. A coordinated
-// disclosure can identify itself as a credential in a later sentence.
 function boundTransferClause(clause) {
   const parts = [];
   let start = 0;
@@ -153,7 +146,6 @@ function boundTransferClause(clause) {
     if (joinsSpokenAmount(text, boundary[0], following)) continue;
     const assertion = transferAssertion(transferText({ text, sharedSubject }));
     const next = normalise(following.split(transferBoundary, 1)[0]);
-    // A comma can also separate a timing or method adjunct from its payment.
     if (boundary[0].trim() === ',' && /^(?:at|around|by|using|via|through|with|in|today|yesterday|last|this|earlier|just now)\b/i.test(following)) continue;
     if (!detachedAmount && !assertion && !transferAssertion(next) && !(amountAdjunct && correctionPhrase.test(text))) continue;
     if (!detachedAmount) parts.push({ text, start: clause.start + start, sharedSubject });
@@ -220,8 +212,6 @@ function boundContactReport(clause) {
 function hedgesContactReport(clause, utterance, field) {
   const hedge = adjacentContactHedge.exec(utterance.slice(clause.start + clause.text.length));
   if (!hedge) return false;
-  // A bare hedge qualifies the report. A named topic can qualify one field
-  // without widening the evidence span or weakening an independent fact.
   const topic = normalise(hedge[1]).split(/\s+(?:and|but|however|then)\s+/, 1)[0]
     .replace(/^(?:if|whether|about|that) /, '');
   if (!topic || /^(?:it|this|that)(?: (?:was|is) (?:right|correct|true))?$/.test(topic)) return true;
@@ -309,8 +299,6 @@ const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const includesPhrase = (text, phrase) => new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(phrase)}(?:$|[^a-z0-9])`).test(text);
 
 function patternMatchesDetail(clause, candidate, field) {
-  // A transfer can only establish its first amount. A second transaction or a
-  // correction must have its own assertion.
   const scope = field === SCAM_FIELDS.transferAmount
     ? clause.matchAll(amountCue).next().value?.[0] : clause;
   return Boolean(scope && includesPhrase(scope, candidate));
@@ -448,7 +436,6 @@ export function validateScamFact({ field, value, text, context, contextRanges, u
       const value = field === SCAM_FIELDS.transferCurrency ? currencyCode(candidate) : candidate;
       const report = contactField && boundContactReport(scope);
       const supportedReport = report && containsEvidence(report) && matches(normalise(report.text));
-      // Employment and message references need an explicit contact as their subject.
       if (field === SCAM_FIELDS.claimedIdentity && scopedIdentity.test(clause) && !supportedReport) return null;
       const hedged = supportedReport && hedgesContactReport(report, utterance, field);
       return { value, ...flags(clause, hedged), affectsRouting: false };
@@ -522,7 +509,6 @@ function captureFacts(ledger, current, answerField) {
 
   for (const { start: offset, exposure, denied } of clauses) {
     if (!exposure) continue;
-    // Keep any volunteered credential values out of the structured evidence.
     const end = offset + exposure.index + exposure[0].length;
     const credential = exposure.groups?.credential;
     const start = credential ? end - credential.length : offset + exposure.index;
@@ -694,8 +680,6 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
       return reportQuestion ? question(reportQuestion.route, reportQuestion.text, consentEvidence, revision) : null;
     }
 
-    // A caller who does not know can still get ScamShield help after one check
-    // for each independent kind of financial exposure.
     const next = checklistQuestion(statusChecks, fields);
     const evidence = evidenceFrom(transferFact ?? fields[SCAM_FIELDS.transferStatus], account ?? fields[SCAM_FIELDS.accountCompromised]);
     if (next?.route === 'scam-check-transfer' && clarifyTransfer) {
@@ -785,8 +769,6 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
       (negativeDraft.test(clause) || !uncertainWords.test(clause) && requestDraft.test(clause)));
     const firstRequest = request && (negativeDraft.test(request) ? 'declined' : 'accepted');
     const currentOffer = questionId === offerId && before?.id === delivered.id;
-    // An optional prompt must yield to the caller's own question, including
-    // on later projections. This neither accepts nor declines a draft.
     if (answeringQuestion && !currentOffer && before?.questionId === offerId) offerSuperseded = true;
     const optedIn = firstRequest ?? (currentOffer && reply && reply !== 'unknown'
       ? reply.groups.yes ? 'accepted' : 'declined' : undefined);
@@ -804,7 +786,6 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
     const facts = tamilScamFacts(consentText, answerField === SCAM_FIELDS.transferStatus,
       answerField === SCAM_FIELDS.transferTiming, englishTransferStart);
     if (facts.length) {
-      // Bind each proposition to the original, unmodified caller span.
       for (const { field, value, start, end } of facts) {
         ledger.propose({ field, value, evidence: current.evidence(start, end) }, ({ text, hasGap }) =>
           !hasGap && text === consentText.slice(start, end) && { value, affectsRouting: field === SCAM_FIELDS.transferStatus });

@@ -69,7 +69,6 @@ export async function createSpfReplayCapture(context, signal, observer) {
         try { observer.batch(data.activity, windowSize / rate * 1000); }
         catch { observer = undefined; }
       }
-      // Discard the observer-only quality bits before retaining replay activity.
       for (let i = 0; i < data.activity.length; i++) data.activity[i] &= 15;
     }
     if (data.ended) close();

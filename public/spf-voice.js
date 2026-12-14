@@ -3,8 +3,6 @@ import { matchesLivePrompt, usesFixedLiveWording, verifiesLiveSpeech } from './s
 import { createSpfReplayCapture } from './spf-replay-capture.js';
 
 const sampleMs = 40;
-// GPT-Live has no spoken-turn end event. Treat a sustained, measured pause
-// as a playback estimate and keep late provider speech evidence in that window.
 const outputQuietMs = 1900;
 const outputDrainMs = 240;
 const spontaneousCaptionToleranceMs = 240;
@@ -57,14 +55,8 @@ export function createSpfPlaybackTracker(emit) {
   };
 }
 
-// Associate caption fragments with measured playout. A cue can have its own
-// provider segment without settling the authorized application question.
 export function createLivePlaybackTracker(current, playback, scenarioOutput) {
-  // A spontaneous reply can start before policy settles the caller's captions.
-  // Only anchor a contiguous, ungated caption range near the measured onset.
   let spontaneous;
-  // A first delta can lead audio by half a second. Require another delta
-  // near onset in that case. Replay still uses only measured audio times.
   function checkOnset() {
     if (Math.abs(spontaneous.lastReceipt - spontaneous.start) <= spontaneousCaptionToleranceMs) {
       spontaneous.nearOnset = true;
@@ -98,8 +90,6 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         current.speechIds.add(prompt.id);
         const state = event.state === 'completed' ? 'completed' : event.state;
         let confirmReply;
-        // A caption can lead the audio. Record just the measured prefix,
-        // without confirming a completed reply or a voice observation.
         if (state === 'interrupted' && prompt.started && prompt.firstCaption && prompt.lastCaption) {
           const cutoff = Math.min(current.context.currentTime * 1000, prompt.lastAudible + sampleMs);
           current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, cutoff, undefined, true);
@@ -113,8 +103,6 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
           }, current.nativeText);
           const completion = playback(current, { id: prompt.id, state, reason: event.reason,
             browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
-          // Keep replay timing synchronous, but only qualify the observation
-          // once the server has recorded this prompt's completed playback.
           if (typeof confirmReply === 'function') void completion.then(ok => { if (ok) confirmReply(); });
         } else {
           void playback(current, { id: prompt.id, state, reason: event.reason }, current.nativeText);
@@ -198,8 +186,6 @@ function makeProviderOutput(context, stream, capture) {
   const destination = context.createMediaStreamDestination();
   const gate = context.createGain();
   gate.gain.value = 0;
-  // Chromium consumes decoded remote WebRTC audio only while the source
-  // track is attached to a playing element. This element stays muted.
   const receiver = new Audio();
   receiver.muted = true;
   receiver.srcObject = stream;
@@ -275,7 +261,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
   function queued(current, route, body) {
     if (run !== current) return Promise.resolve();
-    // Preserve the observed order of playback and interruption events.
     const send = () => {
       const signal = AbortSignal.any([current.postsAbort.signal, AbortSignal.timeout(route === 'offer' ? 34_000 : 5000)]);
       signal.throwIfAborted();
@@ -300,7 +285,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
   }
 
   function playback(current, values, text) {
-    // A scenario can hang up synchronously when it sees this completion.
     const { spontaneousReply, ...playout } = values;
     const report = queued(current, 'media', { kind: 'playback', ...playout });
     scenarioOutput(current, values, text);
@@ -366,7 +350,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
 
   function endCall(current, reason, preserveReplay = true) {
     ending = current;
-    // Report the final playback interruption before the server cuts off replay.
     current.tracker.interrupt('track_ended');
     const drain = AbortSignal.timeout(hangupDrainMs);
     const cancelPosts = () => current.postsAbort.abort();
@@ -377,7 +360,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         keepalive: true, signal: AbortSignal.timeout(hangupRequestMs),
       });
     }).catch(() => {}).finally(() => {
-      // Allow the explicit server hangup to win over the transport closing.
       current.peer?.close();
       if (ending === current) ending = undefined;
     });
@@ -388,8 +370,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     if (run !== current || current.providerClosed || current.providerClosing || current.providerLost) return;
     current.providerLost = true;
     muteProvider(current, true);
-    // The server owns the call lifecycle. A late provider track/transport
-    // event during takeover must never stop the shared caller microphone.
     void media(current, 'disconnected', reason);
   }
 
@@ -402,7 +382,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     try {
       await current.sender.replaceTrack(null);
     } catch {
-      // Closing just the provider peer also guarantees the microphone is detached.
       clearProvider(current);
     }
     if (run === current) void media(current, 'provider_detached');
@@ -462,8 +441,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       if (!remoteSignal) {
         gate.quietSince ??= now;
       } else if (gate.quietSince !== undefined) {
-        // The drain outlasts the delay line. A confirmed candidate can play
-        // from its onset without releasing samples from the previous burst.
         if (now - gate.quietSince >= outputDrainMs) gate.candidateAt = now;
         else if (gate.candidateAt === undefined) gate.proofAt = undefined;
         gate.quietSince = undefined;
@@ -502,7 +479,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       const remoteSignal = remoteLevel > 0.003;
       if (remoteSignal) current.lastRemoteSignal = now;
       const echoLevel = current.providerMuted ? 0 : outputLevel * 0.65;
-      // A scripted clip is one known caller turn, even across gaps within it.
       const micSignal = !current.muted && (current.synthetic
         ? Boolean(current.scenarioClip)
         : (current.micMeter?.measure() ?? 0) > Math.max(0.015, echoLevel));
@@ -522,8 +498,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         current.barged = false;
       }
 
-      // Brief acknowledgements leave playback alone. Keep transmitting the mic
-      // when a sustained caller utterance does deliberately take the floor.
       if (!current.barged && current.speaking && now - current.micStart >= 1150) {
         const local = current.local;
         if (local?.startedAt && local.priority !== 'urgent') {
@@ -541,13 +515,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           (!current.interruption && now - current.lastCallerSpeech < callerFloorMs));
         const callerMightStart = newProviderSegment && micSignal;
         const applicationHasFloor = current.local?.startedAt || current.local?.priority === 'urgent';
-        // A known scripted goodbye does not need caption confirmation before
-        // Atlas can speak. The caller floor and application audio still take priority.
         const waitingToSpeak = newProviderSegment && !livePrompt?.requested &&
           (livePrompt || current.providerSpeechHeld && !current.scenarioClosingReply);
         if (waitingToSpeak && (remoteSignal || outputLevel > 0.003)) current.providerNeedsDrain = true;
-        // A short gap inside suppressed speech is not the end of that reply.
-        // Wait out both the decoded audio and captions before opening the gate.
         const drainUntil = current.liveSpeech
           ? Math.max(current.lastRemoteSignal, current.lastProviderCaption ?? -Infinity) + outputQuietMs
           : current.lastRemoteSignal + outputDrainMs;
@@ -579,8 +549,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           (current.synthetic || now - current.lastCallerSpeech >= callerFloorMs) &&
           now - current.lastRemoteSignal >= outputDrainMs) {
         livePrompt.requested = true;
-        // The preceding audio has drained. Keep edits and handoff instructions
-        // tied to this command rather than reopening the old interruption.
         current.nativeText = '';
         current.providerNeedsDrain = false;
         current.interruption = undefined;
@@ -590,7 +558,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           current.livePrompt = undefined;
           current.speechIds.add(livePrompt.id);
           void playback(current, { id: livePrompt.id, state: 'stalled', reason: 'audio_unavailable' });
-          // Drain a late response before sending the next request.
           current.providerNeedsDrain = true;
           current.recoveryNotice = true;
           onError('Atlas could not start the spoken reply.');
@@ -678,7 +645,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     item.startedAt = Math.round(performance.now());
     item.utterance = utterance;
     muteProvider(current, true);
-    // Browser speech plays outside the Web Audio recording graph.
     utterance.onstart = () => beginLocal(current, item, true);
     utterance.onend = () => completeLocal(current, item);
     const stall = () => {
@@ -703,11 +669,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       current.abort.signal.addEventListener('abort', () => reject(new Error('Call cancelled.')), { once: true });
     });
     const start = performance.now();
-    // A media element can be connected to one AudioContext over its lifetime.
-    // Use a fresh element for each recorded call and keep the original fallback.
     current.replay?.startLocal('demo-disclosure');
-    // Attach both handlers immediately so a missing audio asset can never leave
-    // the disclosure promise unhandled.
     await Promise.all([
       disclosure.play().then(() => playback(current, { id: 'demo-disclosure', state: 'started' })),
       complete,
@@ -717,7 +679,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     current.disclosed = true;
   }
 
-  async function streamScenarioDisclosure(current) {
+  async function streamLiveDisclosure(current) {
     const id = 'demo-disclosure';
     const signal = AbortSignal.any([current.abort.signal, AbortSignal.timeout(24_000)]);
     while (!current.providerOutput || remoteAudio.paused) {
@@ -764,72 +726,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     current.disclosed = true;
   }
 
-  async function playVerifiedDisclosure(current) {
-    const id = 'demo-disclosure';
-    const callSignal = current.abort.signal;
-    const signal = AbortSignal.any([callSignal, AbortSignal.timeout(24_000)]);
-    const pause = () => delay(sampleMs);
-    while (!current.providerOutput || remoteAudio.paused) {
-      signal.throwIfAborted();
-      await pause();
-    }
-    const recorder = new MediaRecorder(current.providerOutput.receiver.srcObject);
-    const chunks = [];
-    const recording = new Promise(resolve => {
-      recorder.ondataavailable = event => chunks.push(event.data);
-      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType }));
-    });
-    current.checkedCaption = '';
-    const captureStartedAt = performance.now();
-    recorder.start();
-    let caption;
-    let firstVoiceAt;
-    try {
-      await queued(current, 'media', { kind: 'live-speech', id: id });
-      let heardAt;
-      while (heardAt === undefined || performance.now() - heardAt < 800 ||
-          !verifiesLiveSpeech(id, '', current.checkedCaption)) {
-        signal.throwIfAborted();
-        if (current.providerOutput?.input.measure() > 0.003) {
-          heardAt = performance.now();
-          firstVoiceAt ??= heardAt;
-        }
-        await pause();
-      }
-      caption = current.checkedCaption;
-    } finally {
-      current.checkedCaption = undefined;
-      recorder.stop();
-    }
-    const clip = await current.context.decodeAudioData(await (await recording).arrayBuffer());
-    signal.throwIfAborted();
-    const source = current.context.createBufferSource();
-    source.buffer = clip;
-    source.connect(current.applicationOutput ?? current.context.destination);
-    const stop = () => source.stop();
-    const complete = new Promise(resolve => { source.onended = resolve; });
-    callSignal.addEventListener('abort', stop, { once: true });
-    onStatus('Playing the AI disclosure…');
-    current.replay?.startLocal(id);
-    const started = performance.now();
-    clearRecoveryNotice(current);
-    source.start(0, Math.max(0, (firstVoiceAt - captureStartedAt - 300) / 1000));
-    try {
-      await playback(current, { id, state: 'started' }, caption);
-      await complete;
-      callSignal.throwIfAborted();
-    } finally {
-      callSignal.removeEventListener('abort', stop);
-      source.disconnect();
-      current.replay?.endLocal(id);
-    }
-    current.speechIds.add(id);
-    current.nativeText = '';
-    await playback(current, { id, state: 'completed',
-      durationMs: Math.round(performance.now() - started), browserTimeMs: Math.round(performance.now()) }, caption);
-    current.disclosed = true;
-  }
-
   async function start({ synthetic = false, audioContext } = {}) {
     if (run || ending && !synthetic) return false;
     if ((!synthetic && !navigator.mediaDevices?.getUserMedia) || !globalThis.RTCPeerConnection) {
@@ -855,8 +751,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       if (synthetic) {
         if (current.context.state !== 'running') throw new Error('The browser blocked the scenario audio.');
         current.syntheticInput = current.context.createMediaStreamDestination();
-        // WebRTC needs packets to prove both tracks work while the script is
-        // silent. A connected zero-valued source keeps the streams rendering.
         current.syntheticSilence = current.context.createConstantSource();
         current.syntheticSilence.offset.value = 0;
         current.syntheticSilence.connect(current.syntheticInput);
@@ -890,7 +784,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           const observer = createPauseObserver((measurement, signal) =>
             current.request('media', { kind: 'pause', attempt: current.attempt, ...measurement }, { signal }), current.abort.signal);
           current.replay = await createSpfReplayCapture(current.context, current.replayAbort.signal, observer);
-        } catch { /* Continue the call when this browser cannot capture replay. */ }
+        } catch {  }
         if (run !== current) return;
       }
       if (current.transport && current.context.createMediaElementSource) {
@@ -924,12 +818,10 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           }
           if ((synthetic || current.liveSpeech) && typeof event.delta === 'string' && !current.seenNativeCaptions.has(event.event_id)) {
             current.seenNativeCaptions.add(event.event_id);
-            if (current.checkedCaption !== undefined) current.checkedCaption += event.delta;
             current.tracker.caption(event);
           }
         }
-        if (current.checkedCaption === undefined &&
-            (event?.type === 'session.input_transcript.delta' || event?.type === 'session.output_transcript.delta')) {
+        if (event?.type === 'session.input_transcript.delta' || event?.type === 'session.output_transcript.delta') {
           current.replay?.caption(event.event_id, event.type === 'session.input_transcript.delta');
         }
       });
@@ -953,7 +845,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         observeProviderElement(receiver);
         remoteAudio.srcObject = current.providerOutput.stream;
         Promise.all([receiver.play(), remoteAudio.play()]).then(() => {
-          // The element plays a silent stream until the post-delay gate opens.
           if (run === current && current.providerOutput?.receiver === receiver) remoteAudio.muted = false;
         }).catch(() => {
           if (run !== current) return;
@@ -1015,10 +906,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         throw new Error('GPT-Live did not finish connecting.');
       }
       if (run !== current) return;
-      if (current.liveSpeech) {
-        if (synthetic) await streamScenarioDisclosure(current);
-        else await playVerifiedDisclosure(current);
-      }
+      if (current.liveSpeech) await streamLiveDisclosure(current);
       if (run !== current) return;
       await queued(current, 'media', { kind: 'media', state: 'connected' });
       if (run !== current) return;
@@ -1087,7 +975,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     } else {
       current.scenarioClosingReply = false;
       source.connect(current.syntheticInput);
-      // Before takeover there is no human receiver to monitor the caller.
       if (!id) source.connect(current.context.destination);
     }
     const playing = speaker === 'operator' ? 'scenarioOperatorClip' : 'scenarioClip';
@@ -1107,8 +994,6 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         };
         current.replay?.startLocal(replayId);
         source.start();
-        // A scheduled caller clip takes the floor immediately. Only real
-        // microphone input needs the sustained-speech check for backchannels.
         if (speaker !== 'operator' && current.tracker.playing() && !current.providerClosed && !current.providerClosing) {
           current.barged = cutProvider(current, Math.round(performance.now()));
         }

@@ -317,7 +317,6 @@ test('provider output survives a post-drain onset one sample before matching fre
   state.tick(1800);
   await state.flush();
   assert.equal(state.audio.srcObject.gated(), false);
-  // The delayed stream starts from the original early sample, not the later burst.
   assert.equal(state.heard.slice(before).find(level => level > 0), 0.018);
   assert.ok(state.posts.some(item => item.id === 'provider-2' && item.state === 'started'));
   assert.equal(state.posts.some(item => item.state === 'playback_blocked'), false);

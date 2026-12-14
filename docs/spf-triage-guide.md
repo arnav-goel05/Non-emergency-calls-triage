@@ -1,13 +1,14 @@
 # Atlas SPF triage guide
 
-Reviewed 11 December 2026, Singapore time. This guide covers all six scenarios in the [SPF scenario picker](../public/spf-scenarios.js). Each section describes the current prototype, a proposed intake checklist, and the next steps in order. The cited Singapore Police Force (SPF) and other public resources support the referrals. The checklists, dialogue, timers, and handoff handling describe Atlas's fictional prototype. Atlas can request a demo operator and prepare an intake draft. Any actual emergency call or report must go through its official channel.
+This guide covers the five calls in the [SPF scenario picker](../public/spf-scenarios.js) and the fallback for an unanswered urgent handoff. Each section describes the prototype, an intake checklist, and the next steps in order. The cited Singapore Police Force (SPF) and other public resources support the referrals. The checklists, dialogue, timers, and handoff handling describe Atlas's fictional prototype. Atlas can request a demo operator and prepare an intake draft. Any actual emergency call or report must go through its official channel.
 
 1. [Lost item on the MRT](#1-lost-item-on-the-mrt)
 2. [Recent scam transfer](#2-recent-scam-transfer)
 3. [Neighbour complaint turns urgent](#3-neighbour-complaint-turns-urgent)
 4. [Silent call](#4-silent-call)
-5. [Urgent handoff with no answer](#5-urgent-handoff-with-no-answer)
-6. [Unclear speech](#6-unclear-speech)
+5. [Unclear speech](#6-unclear-speech)
+
+See [Urgent handoff with no answer](#5-urgent-handoff-with-no-answer) for the fallback.
 
 ## Make triage stronger
 
@@ -18,13 +19,13 @@ Reviewed 11 December 2026, Singapore time. This guide covers all six scenarios i
 5. **Keep evidence and status visible.** In the panel, make the current value and the struck-through previous value independently clickable so each highlights its supporting transcript excerpt. Mark uncertainty and gaps in amber. Reserve red for urgent danger and an urgent handoff request. Show terminal silence or transfer failure in Call status and the transcript. Keep Human handoff focused on whether an operator was requested, with any failed-transfer instruction also available in Next steps.
 6. **Make Next steps specific and ordered.** Show the first useful action, who acts, and whether the guidance was delivered or still pending. Attach the official channel to each referral. Keep a spoken instruction pending until it has played through. Update the steps when the caller corrects a routing fact.
 
-The current GPT-Live prompt leaves approved questions and guidance to the server. Its policy has separate branch logic and already tracks evidence and prior values. An initial MRT or scam classification is currently held once set. Extend those rules and the [evidence ledger](../server/spf-evidence.js) together so the panel and spoken questions agree. [Voice instructions](../server/spf-live-provider.js#L6) · [Intake policy](../server/spf-policy.js#L178) · [Current intent selection](../server/spf-policy.js#L286)
+The current GPT-Live prompt leaves approved questions and guidance to the server. Its policy has separate branch logic and already tracks evidence and prior values. A clear correction can change the active classification. Extend those rules and the [evidence ledger](../server/spf-evidence.js) together so the panel and spoken questions agree. [Voice instructions](../server/spf-live-provider.js#L12) · [Intake policy](../server/spf-policy.js#L92) · [Current intent selection](../server/spf-policy.js#L272)
 
 ## 1. Lost item on the MRT
 
-**Identify.** A caller says they lost or left an item on a train, platform, or station. Separate accidental loss from evidence of theft. A clear ongoing threat takes the urgent path. The demo gives a grey backpack, an initial North-South Line account, and a correction to Downtown Line. [Scenario](../public/spf-scenarios.js#L2) · [Current MRT rules](../server/spf-lost-property.js#L130)
+**Identify.** A caller says they lost or left an item on a train, platform, or station. Separate accidental loss from evidence of theft. A clear ongoing threat takes the urgent path. The demo gives a grey backpack, an initial North-South Line account, and a correction to Downtown Line. [Scenario](../public/spf-scenarios.js#L3) · [Current MRT rules](../server/spf-lost-property.js#L346)
 
-**Capture and ask.** Under **Item**, keep the description and when it was last seen. Under **Journey**, keep the stated line or operator with revision history and any volunteered station or direction. Under **Circumstances**, keep the stated theft concern. Today Atlas asks about theft if unclear and then about line or operator if routing is unresolved. Keep those questions. Once the destination is clear, show boarding and alighting stations as optional gaps below **Journey**. Approximate times stay approximate. SBS Transit’s form asks for loss date, time, place/service, and item information. The caller can provide contact particulars directly to the operator’s form if needed. [Current questions](../server/spf-lost-property.js#L145) · [SBS Transit lost articles form](https://www.sbstransit.com.sg/las/lostreport.aspx)
+**Capture and ask.** Under **Item**, keep the description and when it was last seen. Under **Journey**, keep the stated line or operator with revision history and any volunteered station or direction. Under **Circumstances**, keep the stated theft concern. Today Atlas asks about theft if unclear and then about line or operator if routing is unresolved. Keep those questions. Once the destination is clear, show boarding and alighting stations as optional gaps below **Journey**. Approximate times stay approximate. SBS Transit’s form asks for loss date, time, place/service, and item information. The caller can provide contact particulars directly to the operator’s form if needed. [Current questions](../server/spf-lost-property.js#L413) · [SBS Transit lost articles form](https://www.sbstransit.com.sg/las/lostreport.aspx)
 
 **Next steps**
 
@@ -36,37 +37,39 @@ The current GPT-Live prompt leaves approved questions and guidance to the server
 
 ## 2. Recent scam transfer
 
-**Identify.** Impersonation, a suspicious payment request, or reported unauthorised activity can establish suspected scam intake. Check **money transferred** and **account or card compromised** as distinct facts. A forwarded scam message, somebody else’s payment, or a hypothetical example is insufficient to establish the caller’s loss. The demo supplies a recent PayNow transfer and corrects the amount from S$480 to S$485. [Scenario](../public/spf-scenarios.js#L13) · [Current scam rules](../server/spf-scam.js#L180)
+**Identify.** Impersonation, a suspicious payment request, or reported unauthorised activity can establish suspected scam intake. Check **money transferred** and **account or card compromised** as distinct facts. A forwarded scam message, somebody else’s payment, or a hypothetical example is insufficient to establish the caller’s loss. In the scripted demo, the caller confirms a recent PayNow transfer and asks which records to keep. The scripted run leaves the amount unspecified. [Scenario](../public/spf-scenarios.js#L38) · [Current scam rules](../server/spf-scam.js#L560)
 
-**Capture and ask.** Under **Transfer**, capture whether money was sent, amount, currency, method, and approximate time. Under **Contact**, record how the person got in touch and whom they claimed to be, if volunteered. Under **Account and evidence**, capture whether financial access was compromised and whether the caller has screenshots or records. Today Atlas asks whether money was transferred if unclear, then checks account/card compromise after an explicit no. If the caller wants a draft after bank guidance, ask one useful missing basic such as amount or timing. Keep transaction reference and recipient as optional gaps under **Transfer**. Route sensitive supporting records to the official reporting channel. Ask only whether compromise occurred and avoid collecting passwords, PINs, OTPs, full account/card numbers, or login details. [Atlas scam field definitions and decisions](../server/spf-scam.js#L4) · [ScamShield report evidence](https://www.scamshield.gov.sg/important-information-for-police-report/)
+**Capture and ask.** Under **Transfer**, capture whether money was sent, amount, currency, method, and approximate time. Under **Contact**, record how the person got in touch and whom they claimed to be, if volunteered. Under **Account and evidence**, capture whether financial access was compromised and whether the caller has screenshots or records. Today Atlas asks whether money was transferred if unclear, then checks account/card compromise after an explicit no. If the caller wants a draft after bank guidance, ask one useful missing basic such as amount or timing. Keep transaction reference and recipient as optional gaps under **Transfer**. Route sensitive supporting records to the official reporting channel. Ask only whether compromise occurred and avoid collecting passwords, PINs, OTPs, full account/card numbers, or login details. [Atlas scam field definitions and decisions](../server/spf-scam.js#L6) · [ScamShield report evidence](https://www.scamshield.gov.sg/important-information-for-police-report/)
 
 **Next steps**
 
 1. When money was sent or bank/card access was compromised, promptly tell the caller to contact their bank using its official fraud hotline. Keep the physically non-urgent call **Routine** and flag the bank action in amber. Preserve the official link and avoid implying the bank was contacted.
-2. If the caller wants a draft, collect the missing useful basics, read the draft back, and require fresh confirmation of the current version. A correction supersedes the prior amount and requires a fresh readback. Current code can proceed into a draft after bank guidance once it has a supported transfer or compromise. Make the proposed consent gate explicit.
+2. If the caller wants a draft, collect the missing useful basics, read the draft back, and require fresh confirmation of the current version. A correction supersedes the prior amount and requires a fresh readback. In a manual call, Atlas can offer to prepare a draft after bank guidance and starts collecting draft details once the caller accepts. The scripted scam run focuses on bank guidance and evidence preservation.
 3. Direct the caller to file their report via the SPF online service or at a Neighbourhood Police Centre or Post. Ask them to preserve communications and payment evidence for the official report. For an uncertain encounter with no transfer or bank/card compromise, offer the 24/7 ScamShield helpline at **1799**. Where relevant, point to ScamShield’s account-security and platform-reporting guidance.
 
-[ScamShield post-scam steps](https://www.scamshield.gov.sg/i-have-been-scammed/) · [Official bank fraud hotlines](https://www.scamshield.gov.sg/bank-anti-scam-hotline/) · [ScamShield 1799](https://www.scamshield.gov.sg/check-for-scams/scamshield-helpline/) · [SPF Lodge Police Report](https://www.police.gov.sg/e-services/lodge-police-report)
+[ScamShield post-scam steps](https://www.scamshield.gov.sg/i-have-been-scammed/) · [Official bank fraud hotlines](https://www.scamshield.gov.sg/bank-s-anti-scam-hotline/) · [ScamShield 1799](https://www.scamshield.gov.sg/check-for-scams/scamshield-helpline/) · [SPF Lodge Police Report](https://www.police.gov.sg/e-services/lodge-police-report)
 
 ## 3. Neighbour complaint turns urgent
 
-**Identify.** A historical or recurring noise complaint opens a routine intake. An ongoing forced-entry attempt or direct immediate threat moves it to urgent on the supporting caller statement. Today Atlas has a general neighbour question and one safety question for plausible but ambiguous danger. If it remains plausible after that check, it escalates. The code also checks new caller fragments so an urgent turn can preempt routine speech. [Scenario](../public/spf-scenarios.js#L25) · [Neighbour prompt and priority check](../server/spf-policy.js#L17) · [Safety policy](../server/spf-handoff.js#L238)
+**Identify.** A historical or recurring noise complaint opens a routine intake. An ongoing forced-entry attempt or direct immediate threat moves it to urgent on the supporting caller statement. Today Atlas has a general neighbour question and one safety question for plausible but ambiguous danger. If it remains plausible after that check, it escalates. The code also checks new caller fragments so an urgent turn can preempt routine speech. [Scenario](../public/spf-scenarios.js#L65) · [Neighbour questions](../server/spf-urgent-intake.js#L286) · [Priority check](../server/spf-policy.js#L338) · [Safety policy](../server/spf-handoff.js#L524)
+
+The provider sends live caption deltas with no finality flag. Atlas checks the available context as it arrives and starts handoff on a complete, explicit danger clause. When a later caption retracts a clause that started a handoff, both the original cue and the correction remain in the transcript for the operator to review.
 
 **Capture and ask.** For a routine complaint, keep what happened, timing or recurrence, and where it occurred if volunteered. Once urgent, prioritize **Incident location** and **Current danger**, including address or landmark, what is happening now, whether anyone is injured or at risk, and the caller’s stated safety. Keep observation and inference distinct. Clarify present danger once if ambiguous. On clear danger, surface critical missing details for the operator and begin handoff immediately.
 
 **Next steps**
 
-1. If the issue stays a routine, non-threatening neighbour dispute, offer the appropriate public community-resolution route. MCCY describes talking through ordinary issues when safe and voluntary Community Mediation Centre assistance where the dispute remains unresolved.
+1. When the caller describes the noise and its timing and explicitly says there is no immediate danger, Atlas offers the community-resolution route. The caller can talk to the neighbour if they feel safe doing so and apply for voluntary Community Mediation Centre assistance if the dispute continues. The guidance shows the MCCY source while playback is pending and links to Atlas's words once playback starts. [Referral conditions](../server/spf-urgent-intake.js#L273)
 2. If clear immediate danger appears, stop routine questions and deliver the prototype’s takeover notice. Show the red **Operator requested** state with the exact evidence. Keep the missing location visible without holding the request.
 3. Record **Handed off to operator** only after the demo confirms the operator joined. Preserve that as a separate transcript event. For a missed transfer, use the separate fallback below. Actual immediate police assistance in Singapore uses **999**, or **SMS 70999** when speaking is unsafe or the person cannot speak.
 
-[MCCY Community Disputes Management Framework](https://www.mccy.gov.sg/sectors/community/community-disputes-management-framework/) · [SPF emergency contacts](https://www.police.gov.sg/contact-us) · [SPF SMS 70999](https://www.police.gov.sg/sms-70999) · [Current handoff confirmation](../server/spf-handoff.js#L196)
+[MCCY Community Disputes Management Framework](https://www.mccy.gov.sg/sectors/community/community-disputes-management-framework/) · [SPF emergency contacts](https://www.police.gov.sg/contact-us) · [SPF SMS 70999](https://www.police.gov.sg/sms-70999) · [Current handoff confirmation](../server/spf-handoff.js#L413)
 
 ## 4. Silent call
 
-**Identify.** The call is healthy and unmuted, the opening audio has finished, and there is no sustained caller activity or relevant caption. Treat mute, a broken media connection, and observed speech awaiting captions as separate conditions. Silence describes the available evidence. It cannot establish that the caller is safe or has no request. This is Atlas’s non-emergency demo behavior. [Scenario](../public/spf-scenarios.js#L35) · [Current recovery eligibility](../server/spf-recovery.js#L78)
+**Identify.** The call is healthy and unmuted, the opening audio has finished, and there is no sustained caller activity or relevant caption. Treat mute, a broken media connection, and observed speech awaiting captions as separate conditions. Silence describes the available evidence. It cannot establish that the caller is safe or has no request. This is Atlas’s non-emergency demo behavior. [Scenario](../public/spf-scenarios.js#L88) · [Current recovery eligibility](../server/spf-recovery.js#L124)
 
-**Capture and ask.** Show connection and mute state, whether the opening and check played, and whether caller activity was observed. Leave incident fields blank. Ask one brief presence check after the initial wait. Today the standard recovery waits are 8 seconds initially and 10 seconds after the audible check, configurable by the app. [Current waits](../server/spf-recovery.js#L33) · [Timer and playback handling](../server/spf-recovery.js#L109) · [App configuration](../server/index.js#L139)
+**Capture and ask.** Show connection and mute state, whether the opening and check played, and whether caller activity was observed. Leave incident fields blank. Ask one brief presence check after the initial wait. Today the standard recovery waits are 8 seconds initially and 10 seconds after the audible check, configurable by the app. [Current waits](../server/spf-recovery.js#L34) · [Timer and playback handling](../server/spf-recovery.js#L156) · [App configuration](../server/env.js#L93)
 
 **Next steps**
 
@@ -74,11 +77,11 @@ The current GPT-Live prompt leaves approved questions and guidance to the server
 2. If the connection is still healthy and the second wait ends without a reply, end the fictional call as **No response · unresolved**. Keep this distinct from an explicit refusal of assistance, a dropped call, and an unanswered operator transfer.
 3. For a real emergency where a person cannot speak or speaking is unsafe, SPF publishes SMS **70999**. The demo silence timeout applies to Atlas’s fictional non-emergency line only. SPF’s public page describes the emergency SMS channel.
 
-[Current no-response behavior](../server/spf-recovery.js#L109) · [SPF SMS 70999](https://www.police.gov.sg/sms-70999)
+[Current no-response behavior](../server/spf-recovery.js#L156) · [SPF SMS 70999](https://www.police.gov.sg/sms-70999)
 
 ## 5. Urgent handoff with no answer
 
-**Identify.** The caller has already given evidence of immediate danger and the demo has requested an urgent operator. The operator does not answer within the urgent wait. The default is 12 seconds. A caller going quiet while waiting does not clear the danger. Distinguish a missed answer from a failed audio connection or a disconnection. [Scenario](../public/spf-scenarios.js#L43) · [Current transfer timers and fallback](../server/spf-handoff.js#L121)
+**Identify.** The caller has already given evidence of immediate danger and the demo has requested an urgent operator. The operator does not answer within the urgent wait. The default wait is 12 seconds. The scripted neighbour call uses 22 seconds. A caller going quiet while waiting does not clear the danger. Distinguish a missed answer from a failed audio connection or a disconnection. [Default transfer timer](../server/spf-handoff.js#L268) · [Scripted neighbour timer](../server/spf-policy.js#L102)
 
 **Capture and ask.** Preserve the danger quote, incident location and safety information already volunteered, missing location or injury indicators, request time, transfer failure reason, whether the caller remains reachable, and whether emergency guidance played. Pause routine questions while the handoff or emergency guidance is pending.
 
@@ -88,11 +91,11 @@ The current GPT-Live prompt leaves approved questions and guidance to the server
 2. If the caller remains reachable, play the emergency fallback promptly. For immediate police assistance in Singapore, call **999**. If speaking is unsafe or the caller cannot speak, text **70999**, giving what is happening and where if known. Keep the guidance visible if playback fails and distinguish displayed from heard.
 3. Leave the incident unresolved. Record a failed or disconnected outcome when applicable. Show **Handed off to operator** only on a confirmed connection. The caller uses the official emergency channel directly.
 
-[Current fallback and reachability rules](../server/spf-handoff.js#L174) · [SPF emergency contacts](https://www.police.gov.sg/contact-us) · [What SPF asks for in an emergency SMS](https://www.police.gov.sg/sms-70999)
+[Current fallback and reachability rules](../server/spf-handoff.js#L350) · [SPF emergency contacts](https://www.police.gov.sg/contact-us) · [What SPF asks for in an emergency SMS](https://www.police.gov.sg/sms-70999)
 
 ## 6. Unclear speech
 
-**Identify.** On a healthy, unmuted call, the caller attempts to speak but the app has no intelligible request. Use actual speech evidence, such as a fresh hesitant caption or observed mic activity with a missing transcript. A stale caption, artificial echo while Atlas is speaking, pure silence, and media failure belong to different paths. [Scenario](../public/spf-scenarios.js#L53) · [Current speech recovery evidence](../server/spf-recovery.js#L185)
+**Identify.** On a healthy, unmuted call, the caller attempts to speak but the app has no intelligible request. Use actual speech evidence, such as a fresh hesitant caption or observed mic activity with a missing transcript. A stale caption, artificial echo while Atlas is speaking, pure silence, and media failure belong to different paths. [Scenario](../public/spf-scenarios.js#L99) · [Current speech recovery evidence](../server/spf-recovery.js#L301)
 
 **Capture and ask.** Keep that an attempt was heard, any correctly understood excerpt, whether the repeat request played, and whether a new attempt followed it. Display **Triaging…** while incident type remains unclear. Today Atlas asks once for a repeat. Use a short, specific prompt when one fragment is understood and confirmation would help. Avoid guessing intent or urgency from unclear speech alone.
 
@@ -102,7 +105,7 @@ The current GPT-Live prompt leaves approved questions and guidance to the server
 2. When the second attempt is still unintelligible, request ordinary human assistance, with any understood evidence and the recovery history visible. A second silent or unavailable interval should be labeled by what the system actually observed.
 3. Keep an unanswered ordinary transfer unresolved. Preserve a separate ordinary and urgent outcome so the emergency fallback does not play on ordinary no-answer alone. SPF’s emergency SMS is an accessibility option when the person needs immediate police assistance and cannot speak. Numbered retries and distinct no-input and no-match handling are also established conversational-design patterns.
 
-[Atlas clarification and ordinary handoff](../server/spf-recovery.js#L221) · [Current transfer failure handling](../server/spf-handoff.js#L174) · [SPF SMS 70999](https://www.police.gov.sg/sms-70999) · [Google Cloud conversation state handlers](https://docs.cloud.google.com/dialogflow/cx/docs/concept/handler#built-in-events)
+[Atlas clarification and ordinary handoff](../server/spf-recovery.js#L338) · [Current transfer failure handling](../server/spf-handoff.js#L350) · [SPF SMS 70999](https://www.police.gov.sg/sms-70999) · [Google Cloud conversation state handlers](https://docs.cloud.google.com/dialogflow/cx/docs/concept/handler#built-in-events)
 
 ## Rehearsal and evaluation
 

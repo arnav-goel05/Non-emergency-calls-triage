@@ -113,7 +113,6 @@ export function installSpfHandoffView({
       releasePeer();
       sessionId = snapshot.id;
     }
-    // The unclear scenario becomes answerable only after the handoff notice.
     const live = snapshot.state !== 'review' && snapshot.state !== 'reset';
     if (live && sessionId && !peer && !displayOnly()) {
       peer = createSpfHandoffPeer({

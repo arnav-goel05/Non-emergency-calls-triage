@@ -20,7 +20,6 @@ const malayCardinal = new RegExp(
 const spokenBlock = new RegExp('^(?:blok|block|blk)\\s+(' + digitWord + '(?:,?\\s+' + digitWord + '){1,3})(?=,?\\s+\\p{L})', 'iu');
 
 export function spokenAddressNumber(value) {
-  // A Malay cardinal may precede a comma or run straight into the street.
   const cardinal = malayCardinal.exec(value);
   if (cardinal) {
     const [, hundred, teens, ten, unit] = cardinal;
@@ -56,7 +55,6 @@ export function normalizeSpokenAddress(value) {
 }
 
 export function createSpfLocationResolver(options) {
-  // The per-call projection retains results only for the current evidence revision.
   const lookup = { ...options, bypassCache: true };
   return async (value, kind) => {
     if (kind === 'station') return resolveSingaporeRailStation(value, lookup);

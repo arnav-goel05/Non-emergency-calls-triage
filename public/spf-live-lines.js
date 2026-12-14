@@ -10,7 +10,6 @@ export function verifiedDisclosure(text) {
   return normalise(text) === normalise(ATLAS_DISCLOSURE);
 }
 
-// Evaluate the requested content independently of any leading listening cue.
 function withoutListeningCue(text) {
   return text.trim().replace(/[’‘]/g, "'").replace(/^(?:(?:m+[ -]?hm+|mm+|uh[ -]?huh|okay|alright|got it|understood|i (?:hear you|understand)|i'm (?:here )?with you|take your time|that sounds (?:hard|difficult|stressful)|i'm sorry(?: to hear that)?)\b[\s,.!…—-]*)+/i, '');
 }
@@ -34,15 +33,11 @@ export function verifiesLiveSpeech(id, expected, heard) {
     return Boolean(exactWords(expected)) && exactWords(heard) === exactWords(expected);
   }
   const caption = heard.replace(/[’‘]/g, "'");
-  // A brief acknowledgment can precede the requested Live readout.
-  // Require the complete, unmodified critical message after it.
   const readout = caption.replace(/^\s*(?:(?:okay|alright|got it|understood|sure|mm[ -]?hmm|mhm|uh[ -]?huh|thanks(?:[ ,—-]+that's helpful| for correcting that)?|i understand|i'm with you|i'll (?:take that down|help with that|(?:update|correct|check|note) that)(?: now)?)\b[\s,.!—-]*)+/i, '');
   if (id.startsWith('scam-report-review-')) return normaliseDraft(readout) === normaliseDraft(expected);
   return normalise(readout) === normalise(expected);
 }
 
-// A topic can occur in an acknowledgement too. Require the question or
-// recommendation in one clause, even before Live emits final punctuation.
 const statusQuestion = /^(?:(?:and|so|just to (?:check|confirm|clarify))\s+)?(?:did|have|has|was|were|is|are|do|can|could)\b/i;
 const scamQuestions = {
   'scam-check-transfer': [
@@ -77,8 +72,6 @@ const scamAdvice = {
   'scam-evidence-answer': /^(?:keep|save|preserve|hold on to)\b.*\b(?:chats?|messages?|records?|screenshots?|evidence|receipts?|conversations?|proof|details|them|both|it)\b/i,
 };
 
-// Require a question about sending money. A listening cue, the word
-// "money", or an unfinished verb cannot settle the requested question.
 function tamilTransferQuestion(clause) {
   const subject = /^(?:நீங்க(?:ள்)?\s+)?(?:உங்க(?:ள்)?\s+கணக்கிலிருந்து\s+)?(?:யாரு?க்காவது\s+)?(?:ஏதாவது\s+|ஏதும்\s+)?(?:பணம்|பணத்தை|காசு|தொகை)\s+/u;
   const ending = /^(?:அனுப்பி(?:னீங்களா|னீர்களா|யிருக்கிறீர்களா|யிருக்கீங்களா|ட்டீங்களா|விட்டீர்களா|விட்டீங்களா)|செலுத்தினீர்களா|மாற்றினீர்களா|பரிமாற்றம் செய்தீர்களா)$/u;
@@ -93,15 +86,11 @@ function matchesScamClause(route, clause) {
       ? clause.replace(/^(?:can|could) you (?:please )?(?:tell me|confirm|remember|recall)\s+/i, '') : clause;
     return clause.split(/\s+/).length >= 3 && question.every(pattern => pattern.test(request));
   }
-  // An explicit recommendation can introduce an imperative. Match the
-  // subject and predicate so intervening words need no phrase-by-phrase list.
   const recommendation = clause.replace(/^(?:the|your) (?:first|next|most important) (?:thing|step|action|priority)\b.*?\bis (?:to )?/i, '');
   const action = recommendation.replace(/^(?:(?:first(?: of all)?|yes|now|please|do|immediately|you (?:still )?(?:should|need to|must|can)|i recommend(?: you)?)\s+)+/i, '');
   return scamAdvice[route].test(action);
 }
 
-// Caller answers cover the lost form, report filing and the unverified
-// answer fallback. Require an answer or offer even after a long listening cue.
 const callerAnswers = [
   /\b(?:can|could|try|consider)\b.*\b(?:mediation|talk(?:ing)? to your neighbou?r|speak(?:ing)? to your neighbou?r)\b/i,
   /\b(?:asks? for|requires?|include|provide|need)\b.*\b(?:date|location|description|station|where)\b/i,
@@ -110,9 +99,6 @@ const callerAnswers = [
   /\b(?:would you|can i|you can|i can)\b.*\boperator\b/i,
 ];
 
-// A comma can introduce the caller's quoted question. Check for reported
-// speech before splitting it off or stripping a leading listening cue.
-// A standalone “I understand,” can still introduce actual guidance.
 const callerRecap = /\b(?:i (?:hear you|understand|see|know)(?=\s+\w)|you(?:'re| are| were)? (?:asking|wondering|asked|said|mentioned|want to know))\b/i;
 
 function hasDelivery(text, matches, final = false) {
@@ -125,8 +111,6 @@ function hasDelivery(text, matches, final = false) {
 }
 
 function repeatRequest(clause, endsSentence) {
-  // Every English request can still acquire a deferral such as “later”.
-  // Require a complete action at punctuation or measured playback completion.
   if (endsSentence) {
     const action = clause.replace(/^would you mind (repeat|say|try)ing\b/i, '$1')
       .replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, '')
@@ -144,11 +128,9 @@ function repeatRequest(clause, endsSentence) {
 }
 
 function hasRepeatRequest(text, final) {
-  // Keep hesitations and retry modifiers in the same clause as the request.
   const caption = text.normalize('NFC').replace(/[。！？]/g, '.').replace(/，/g, ',')
     .replace(/\s+/g, ' ').replace(/a (?:bit|little) more, once more/i, 'once more')
     .replace(/\s*,\s*(please|now|once more)(?=\s*(?:[.!?…;]|$))/gi, ' $1');
-  // “What you said” is the object here. Keep any preceding recap intact.
   const request = caption.replace(/\b(repeat(?:ing)?|say(?:ing)?) what you (?:just )?said\b/gi, '$1 that');
   return hasDelivery(request, repeatRequest, final);
 }
@@ -192,7 +174,6 @@ export function matchesLivePrompt({ id }, text, { final = false } = {}) {
   if (Object.hasOwn(scamQuestions, route) || Object.hasOwn(scamAdvice, route)) {
     return hasDelivery(text, clause => matchesScamClause(route, clause));
   }
-  // Unknown scam steps must never be fulfilled by word count alone.
   if (route.startsWith('scam-')) return false;
   if (route === 'recovery-repeat-request') return hasRepeatRequest(text, final);
   if (id === 'handoff-demo-address-ack:ms') {

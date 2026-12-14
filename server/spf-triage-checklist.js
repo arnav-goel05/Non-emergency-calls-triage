@@ -1,5 +1,3 @@
-// A checklist entry describes an evidenced field, its displayed gap, and
-// whether the server should ask about it before moving to an action.
 export function checklistQuestion(checklist, fields, context = {}) {
   for (const entry of checklist) {
     if (entry.question && entry.needsAnswer(fields, context)) return entry.question;

@@ -87,7 +87,6 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
     if (tail.every(step => step.until?.(context))) {
       finish('completed');
     } else {
-      // A review snapshot can arrive before the matching browser playback event.
       stopClock();
       terminalTimer ??= setTimeout(reportReview, terminalAudioGraceMs);
     }
@@ -190,7 +189,6 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
       speak: (url, options) => speak(step, url, options),
     };
     if (awaitingHandoffReview()) {
-      // The application may still need to play emergency fallback before review.
       stopClock();
       return;
     }
@@ -203,7 +201,6 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
     position += 1;
     if (!step.run) return advance();
     actionRunning = true;
-    // Enter the checkpoint once. Any events during its action are kept for the next step.
     void (async () => {
       try {
         await step.run(context);

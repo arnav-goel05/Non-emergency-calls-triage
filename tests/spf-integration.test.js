@@ -72,6 +72,7 @@ const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
 async function scenario(t, {
   translate, liveSpeech = false, providerConfirmsClose = true, fragmentQuietMs = 30, noCaptionMs = 100, speechAudio, mapFetcher, resolveLocation, scenarioId,
+  deferDisclosure = false,
 } = {}) {
   const clock = fixtureClock();
   const commands = [];
@@ -124,8 +125,10 @@ async function scenario(t, {
     await playback(id, 'completed');
   };
   assert.equal((await caller('/offer', { attempt, sdp: 'v=0\r\nfixture offer' })).status, 201);
-  await play('demo-disclosure');
-  assert.equal((await media('connected')).status, 200);
+  if (!deferDisclosure) {
+    await play('demo-disclosure');
+    assert.equal((await media('connected')).status, 200);
+  }
   let sequence = 0;
   function fragment(delta, type = 'input', start_ms = clock.now(), end_ms) {
     const event = { type: `session.${type}_transcript.delta`, event_id: `fragment_${++sequence}`, delta, start_ms, end_ms };
@@ -160,6 +163,35 @@ async function scenario(t, {
     closed: () => closed,
   };
 }
+
+test('SPF streams the scenario greeting in one transcript entry once playback starts', async t => {
+  const call = await scenario(t, { liveSpeech: true, scenarioId: 'mrt-lost-item', deferDisclosure: true });
+  const stream = await snapshots(call.base, call.token.operator);
+  t.after(stream.close);
+  const id = 'demo-disclosure';
+  const start = await call.caller('/media', { attempt: call.attempt, kind: 'live-speech', id });
+  assert.equal(start.status, 200);
+  call.fragment('Hello, I’m Atlas,', 'output');
+  assert.deepEqual((await call.operator()).data.transcript, []);
+  call.clock.tick(100);
+  await call.playback(id, 'started');
+  const first = await stream.until(snapshot => snapshot.transcript?.[0]?.text === 'Hello, I’m Atlas,');
+  assert.equal(first.state, 'joining');
+
+  call.clock.tick(200);
+  call.fragment(' an AI assistant for non-emergency police enquiries.', 'output');
+  const partial = await stream.until(snapshot => snapshot.transcript?.[0]?.text.endsWith('police enquiries.'));
+  assert.equal(partial.state, 'joining');
+  assert.deepEqual(partial.transcript.map(({ eventId, offsetMs }) => ({ eventId, offsetMs })),
+    [{ eventId: id, offsetMs: first.transcript[0].offsetMs }]);
+
+  call.fragment(' How can I help you today?', 'output');
+  await call.playback(id, 'completed');
+  assert.equal((await call.media('connected')).status, 200);
+  const final = await call.operator();
+  assert.deepEqual(final.data.transcript.map(fragment => [fragment.eventId, fragment.text]), [[id,
+    'Hello, I’m Atlas, an AI assistant for non-emergency police enquiries. How can I help you today?']]);
+});
 
 test('SPF HTTP and SSE show an evidenced MRT correction, suppress stale routing and mark audible guidance', async t => {
   const call = await scenario(t);
@@ -585,7 +617,6 @@ test('SPF bank guidance completes once before draft review and correction', asyn
   const originalDraft = draftStep(await call.state());
   assert.equal(originalDraft.title, 'Draft awaiting readback');
   assert.equal(review.id, 'scam-report-review-' + originalDraft.draftRevision);
-  // An early yes while the readback is still playing has no effect.
   await call.playback(review.id, 'started');
   call.say('Yes.');
   assert.notEqual((await call.state()).outcome.status, 'draft-ready');
@@ -1156,7 +1187,6 @@ test('SPF neighbour escalation orders exact caller evidence, spoken notice and c
   assert.equal((await reportMedia(call.operator, 'tracks_active')).status, 200);
   assert.equal((await reportMedia(call.operator, 'playback_unmuted')).status, 409);
   assert.equal((await call.state()).handoff.status, 'connecting');
-  // Replay can arrive while the caller still has not consumed the activation update.
   assert.equal((await call.uploadReplay(recording.body)).status, 201);
   const replayable = await updates.until(data => Boolean(data.replay));
   assert.equal(replayable.handoff.status, 'connecting');
@@ -1167,8 +1197,6 @@ test('SPF neighbour escalation orders exact caller evidence, spoken notice and c
   assert.equal((await callerUpdates.until(data => data.handoff?.activationPending)).handoff.status, 'connecting');
   call.clock.tick(1000);
   assert.equal((await reportMedia(call.caller, 'tracks_active')).status, 200);
-  // The Operator can get the connected snapshot first again. Both real mic
-  // acknowledgements and the caller cutoff already reached the server.
   const connected = await updates.until(data => data.handoff?.status === 'connected');
   assert.equal(connected.id, requested.id);
   assert.equal(connected.handoff.transferId, transfer.transferId);
@@ -2106,8 +2134,6 @@ test('SPF requires a fresh mic onset after completed repeat playback for a secon
   call.clock.tick(1_200);
   await call.playback(repeat.id, 'completed', 2_800);
 
-  // Browser VAD detects the onset after submitting playback completion, but
-  // its first recorded sample places this utterance during the repeat prompt.
   await call.media('speech_started', 2_790);
   call.clock.tick(600);
   call.fragment('[unclear]', 'input', 2_790);
@@ -2575,7 +2601,6 @@ test('SPF matches a grouped correction across two microphone bursts and preserve
   const corrected = await call.speech();
   assert.notEqual(corrected.id, old.id);
   assert.match(corrected.text, /four hundred and eighty five dollars/);
-  // The no-caption deadline follows within one 60 ms browser sample of the readback.
   call.clock.tick(60);
   await call.playback(corrected.id, 'started');
   call.clock.tick(500);
@@ -2797,9 +2822,16 @@ test('the MRT provider streams two Mandarin replies, then English form guidance 
   const form = await call.speech();
   assert.match(form?.id, /^lost-form-answer:\d+$/);
   assert.equal((await requestSpeech(form.id)).status, 200);
-  assert.doesNotMatch(call.commands.at(-1).content, /Speak now in Mandarin/);
+  assert.match(call.commands.at(-1).content, /Speak now in English only/);
   assert.match(call.commands.at(-1).content, /date.*time.*description.*Bugis/i);
-  await call.play(form.id);
+  assert.equal((await call.caller('/media', {
+    attempt: call.attempt, kind: 'playback', id: form.id, state: 'stalled', reason: 'audio_unavailable',
+  })).status, 200);
+  const retry = await call.speech();
+  assert.equal(retry?.id, form.id + ':retry-1');
+  assert.equal((await requestSpeech(retry.id)).status, 200);
+  assert.match(call.commands.at(-1).content, /Speak now in English only/);
+  await call.play(retry.id);
   const journey = (await call.state()).details.find(row => row.displayLabel === 'Journey');
   const alighting = journey.rows.find(row => row.label === 'Alighting station');
   assert.equal(alighting?.location?.label, 'Bugis MRT');

@@ -100,8 +100,6 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
 
   function seek(seconds, reveal = false) {
     if (!ready || !Number.isFinite(seconds)) return;
-    // Overlapping native seeks can stall Chrome before the first play.
-    // Preview the latest target immediately and serialize decoder work.
     const target = Math.max(0, Math.min(seconds, duration()));
     pendingSeek = audio.seeking && target !== audio.currentTime ? target : undefined;
     if (!audio.seeking && target !== audio.currentTime) audio.currentTime = target;

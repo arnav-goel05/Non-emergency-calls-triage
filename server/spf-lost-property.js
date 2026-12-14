@@ -136,7 +136,6 @@ export function captureLostJourney(ledger, text, evidence, questionRoute) {
   }, { questionRoute });
   for (const [field] of JOURNEY_CAPTURES) {
     const matches = journeyMentions(text, field);
-    // One volunteered station can already have a more specific journey role.
     if (field === LOST_PROPERTY_FIELDS.station && matches.some(station =>
       [LOST_PROPERTY_FIELDS.boarding, LOST_PROPERTY_FIELDS.alighting].some(role =>
         journeyMentions(text, role).some(mention => mention.start === station.start)))) continue;
@@ -187,8 +186,6 @@ function directoryMentions(text, discover) {
   return candidates.slice(Math.max(0, firstCurrent));
 }
 
-// The same name can occur in a denial and an assertion. Match by position
-// in the original stream, including when the name spans caption fragments.
 function coveredByEvidence(mention, ranges) {
   return mention.start >= ranges[0].start && mention.end <= ranges.at(-1).end;
 }
@@ -212,8 +209,6 @@ function validateDirectoryFact(context, ranges, value, discover) {
   };
 }
 
-// A following route guess can be separated by a comma. Keep reported,
-// conditional or conflicting claims out of the theft decision.
 function mandarinTheft(text) {
   const match = /(?:^|[。！;；])\s*((?:我的?(?:背包|包|钱包|手機|手机))?(?:[没沒]有?被偷|不是被偷的?|被偷了?|被人偷了?))(?=\s*(?:[，,。！;；]|$))/u.exec(text);
   if (!match || qualifiedMandarinTheft(text, match[1]) ||
@@ -301,7 +296,6 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
         ? { value: exact.trim(), uncertain: mention.uncertain, affectsRouting: false } : null;
     }
     case LOST_PROPERTY_FIELDS.theft: {
-      // A short reply only has meaning when the application asked this question.
       if (questionRoute === 'clarify-theft' && (
         (clean === 'no' && /^(?:no|nope|i (?:don't|do not) think so)[.!\s]*$/i.test(conversation)) ||
         (clean === 'yes' && /^(?:yes|yeah|i think so)[.!\s]*$/i.test(conversation))
@@ -315,7 +309,6 @@ function validateProposal({ field, value, text, context, contextRanges }, questi
       if (match && value === match.value && coveredByEvidence(match, contextRanges) && exact === conversation.slice(match.start, match.end)) {
         return { value, affectsRouting: false };
       }
-      // English alighting evidence uses the standard journey validator.
     }
     default: {
       const match = journeyMentions(conversation, field).findLast(mention => normalized(mention.value) === clean);
@@ -626,7 +619,6 @@ export function createLostPropertyPlayback(ledger, observe = () => {}) {
     deactivate() {
       intentResumptions += 1;
       questions.clear();
-      // A change of intent leaves audibly completed guidance on record.
       if (guidance?.status === 'finished') return;
       guidance = undefined;
       outcome = null;
