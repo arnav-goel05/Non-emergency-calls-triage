@@ -85,6 +85,8 @@ function lostItemMentions(text, previous) {
     const intro = match && clause.text.slice(0, match.index);
     if (!match || META_THEFT.test(intro) || REPORTED_ASSERTION.test(intro)) return [];
     const value = match.groups.item.trim();
+    // A departure from a transit location is not a report of losing that location.
+    if (/\bleft\s+the\s+/i.test(match[0]) && /^(?:(?:MRT|train) )?(?:station|platform|train)$/i.test(value)) return [];
     const start = clause.start + match.indices.groups.item[0];
     const assertion = clause.text.slice(0, match.index + match[0].length);
     return [{

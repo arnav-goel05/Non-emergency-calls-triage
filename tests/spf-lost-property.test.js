@@ -232,3 +232,14 @@ test('a caller can identify the line they travelled on with a friend', () => {
   assert.equal(apply(ledger, { field: 'mrtLine', value: 'north-east', quote: 'North East Line' }).ok, true);
   assert.equal(decide(ledger).route, 'sbs-transit');
 });
+
+test('leaving the station does not replace a lost backpack with a location', () => {
+  const ledger = setupLost();
+  const item = 'I left my grey backpack on the MRT.';
+  caller(ledger, 'item', item, 100);
+  assert.ok(apply(ledger, { field: 'lostItem', value: 'grey backpack', quote: 'grey backpack' }).ok);
+  const exit = 'I got off at Bugis. I only noticed my bag was gone once I left the station.';
+  caller(ledger, 'exit', exit, 200);
+  assert.ok(!apply(ledger, { field: 'lostItem', value: 'station', quote: 'station', correction: true }).ok);
+  assert.equal(ledger.get('lostItem').value, 'grey backpack');
+});
