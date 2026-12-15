@@ -29,10 +29,25 @@
   <main class="shell">
     <p id="status" class="sr-only" role="status"></p>
     <p id="error" class="notice" role="alert" hidden></p>
-    <section class="setup panel spf-setup" id="setup" aria-labelledby="setup-heading" hidden>
-      <h1 id="setup-heading">Choose a scenario</h1>
-      <p>Watch a simulated non-emergency call in the live operator dashboard.</p>
-      <div class="spf-scenario-options spf-home-scenario-options" id="home-scenario-options"></div>
+    <section class="setup spf-setup" id="setup" aria-labelledby="setup-heading" hidden>
+      <div class="spf-home-card">
+        <h1 id="setup-heading">Atlas</h1>
+        <p>A conversational voice AI (GPT-Live) prototype for non-emergency enquiries on Singapore’s 999 line.</p>
+        <p>Atlas listens to callers, captures key details, and guides them to the next step. It hands urgent or unclear calls over to a human operator.</p>
+        <section class="spf-home-context" aria-labelledby="home-context-heading">
+          <h2 id="home-context-heading">Why Atlas?</h2>
+          <p>The goal is to give operators more time to respond to emergencies.</p>
+          <ul>
+            <li>About <strong>60% of 999 calls</strong> from 2014 to 2016 were nuisance or misdirected calls. <a href="https://www.mha.gov.sg/media-room/newsroom/written-reply-to-parliament-question-on-proportion-of-999-calls-that-were-emergencies-and-required-police-intervention-by-mr-k-shanmugam-minister-for-home-affairs-and-minister-for-law/">Ministry of Home Affairs</a></li>
+            <li>About <strong>4,000 of more than 5,000 daily 999 calls</strong> were silent calls from mobile phones from January to August 2023. <a href="https://www.police.gov.sg/media-hub/news/2023/09/20230927_duo_to_be_charged_for_making_hoax_calls_to_emergency_hotline">Singapore Police Force</a></li>
+          </ul>
+        </section>
+      </div>
+      <section class="spf-home-card" aria-labelledby="home-scenarios-heading">
+        <h2 id="home-scenarios-heading">Choose a scenario</h2>
+        <p>Watch a simulated call in the live operator dashboard.</p>
+        <div class="spf-scenario-options spf-home-scenario-options" id="home-scenario-options"></div>
+      </section>
     </section>
     <div class="spf-scenario-banner" id="operator-scenario-banner" hidden>
       <p id="operator-scenario-status" role="status"></p>

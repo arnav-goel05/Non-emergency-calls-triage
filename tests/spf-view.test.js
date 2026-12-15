@@ -410,6 +410,8 @@ test('the unclear scenario offers Answer only after the notice and requests an o
   assert.equal(getUserMedia.mock.callCount(), 1);
   assert.deepEqual(requests, [
     ['answer', { transferId: handoff.transferId }],
+    ['diagnostic', { transferId: handoff.transferId, step: 'operator_audio_requested' }],
+    ['diagnostic', { transferId: handoff.transferId, step: 'operator_setup_failed', errorName: 'Error' }],
     ['media', { transferId: handoff.transferId, state: 'failed' }],
   ]);
   document.getElementById('scenario-reset').click();

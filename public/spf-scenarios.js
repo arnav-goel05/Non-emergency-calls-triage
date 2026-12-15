@@ -70,7 +70,7 @@ export const SPF_SCENARIOS = [
         "Hello, my neighbour's shouting in the corridor again lah. It's been going on for quite a while already. I'm in Toa Payoh. Can someone help?"
       ],
       [
-        "Interrupt the routine question in Malay",
+        "Report immediate danger in Malay",
         "Tunggu, tunggu! Dia tengah tendang pintu saya sekarang! Dia ugut nak cederakan saya!"
       ],
       [

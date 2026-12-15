@@ -26,6 +26,18 @@ const handoffCodes = new Set([
   'ordinary_handoff', 'urgent_handoff', 'handoff_missed', 'handoff_failed', 'handoff_disconnected',
   'caller_media_failed', 'operator_media_failed', 'safety_check', 'ambiguous_danger', 'caller_reported_safe',
 ]);
+const handoffDiagnosticValues = {
+  connectionState: new Set(['new', 'connecting', 'connected', 'disconnected', 'failed', 'closed']),
+  iceState: new Set(['new', 'checking', 'connected', 'completed', 'disconnected', 'failed', 'closed']),
+  gatheringState: new Set(['new', 'gathering', 'complete']),
+  signalingState: new Set(['stable', 'have-local-offer', 'have-remote-offer', 'have-local-pranswer', 'have-remote-pranswer', 'closed']),
+  trackState: new Set(['live', 'ended']),
+  descriptionType: new Set(['offer', 'answer']),
+  errorName: new Set(['Error', 'AbortError', 'InvalidAccessError', 'InvalidStateError', 'NotAllowedError', 'NotFoundError',
+    'NotReadableError', 'NotSupportedError', 'OperationError', 'OverconstrainedError', 'RTCError', 'SecurityError', 'TypeError']),
+};
+const handoffDiagnosticFlags = new Set(['remoteTrackMuted', 'audioStarted', 'playbackMuted',
+  'descriptionSent', 'tracksInstalled', 'transportReady', 'providerCutoffStarted']);
 const playbackReasons = new Set([
   ...browserReasons, 'urgent', 'handoff', 'reset', 'hangup', 'shutdown', 'superseded', 'caller_interrupted',
   'startup_timeout', 'sideband_lost', 'provider_closed', 'provider_failed', 'playback_timeout',
@@ -115,7 +127,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     let speechTimer;
     let disclosureDone = false;
     let liveCommand;
-    const heldProviderCaptions = [];
     const spokenCaptions = new Map();
     let replay;
     let replayUpload;
@@ -129,7 +140,10 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     const diagnostic = (event, payload = {}, level) => {
       if (!/^(voice|audio|policy|handoff)\.[a-z_]+(?:\.[a-z_]+)*$/.test(event)) return;
       const safe = { offsetMs: offset(), providerSessionId };
-      for (const [key, value] of Object.entries(payload)) {
+      const fields = event.startsWith('handoff.peer.')
+        ? { transferId: payload.transferId, role: payload.role, elapsedMs: payload.elapsedMs }
+        : payload;
+      for (const [key, value] of Object.entries(fields)) {
         if (['eventId', 'requestId', 'id', 'clientEventId'].includes(key) &&
             (key === 'id' ? speechId(value) : providerId(value))) safe[key] = value;
         if (['elapsedMs', 'durationMs', 'count', 'revision', 'code', 'startMs', 'endMs'].includes(key) && ms(value) !== undefined) safe[key] = value;
@@ -139,6 +153,17 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (key === 'transferId' && providerId(value)) safe[key] = value;
         if (key === 'speaker' && (['caller', 'assistant', 'operator'].includes(value))) safe[key] = value;
         if (key === 'state' && (playbackStates.has(value) || browserMediaStates.has(value))) safe[key] = value;
+      }
+      if (event.startsWith('handoff.')) {
+        for (const [key, allowed] of Object.entries(handoffDiagnosticValues)) {
+          if (allowed.has(payload[key])) safe[key] = payload[key];
+        }
+        for (const key of handoffDiagnosticFlags) {
+          if (typeof payload[key] === 'boolean') safe[key] = payload[key];
+        }
+        if (Number.isInteger(payload.audioReadyState) && payload.audioReadyState >= 0 && payload.audioReadyState <= 4) {
+          safe.audioReadyState = payload.audioReadyState;
+        }
       }
       observability.emit({ sessionId: id, category: event.split('.')[0], event, payload: safe, level });
     };
@@ -302,14 +327,14 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
     }
 
     function appendFragment({
-      eventId, speaker, text, offsetMs, endMs, providerStartMs, streamId, receiptMs = offset(), transcriptOnly = false,
+      eventId, speaker, text, offsetMs, endMs, providerStartMs, streamId, receiptMs = offset(), transcriptOnly = false, source,
     }) {
       if (replayClosed && !transcriptOnly) return;
       if (fragmentCount >= maxFragments) {
         finish('playback_timeout');
         return;
       }
-      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, receiptMs, sequence: fragmentCount++, ...(transcriptOnly && { unrecorded: true }) };
+      const fragment = { eventId, speaker, text, offsetMs, endMs, streamId, receiptMs, sequence: fragmentCount++, ...(source && { source }), ...(transcriptOnly && { unrecorded: true }) };
       if (streamId.endsWith(':provider')) {
         let batch = transcriptBatches.at(-1);
         if (batch?.firstReceipt === undefined) {
@@ -356,6 +381,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (waiting && speechHeld(item)) return;
       const minimumPlaybackWindow = !liveSpeech ? 18_000
         : item.id === 'scam-bank-language-transition' ? 8_000
+        : item.id.startsWith('scam-check-transfer:clarify') ? 11_000
         : usesFixedLiveWording(item.id) ? 48_000
         : /:(?:zh|ms|ta)(?::|$)/.test(item.id) ? 32_000 : 18_000;
       const timeout = waiting && segment && item.priority !== 'urgent' && !item.preemptProvider
@@ -648,11 +674,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
             endMs: end, providerStartMs: start, streamId: speaker + ':provider', receiptMs: offset(),
           };
           if (liveSpeech && speaker === 'assistant' && !segment &&
-              !(activeSpeech && liveCommand?.id === activeSpeech.id) &&
-              (providerSpeechHeld || routineSpeechHeld || activeSpeech || heldProviderCaptions.length)) {
-            if (heldProviderCaptions.length < 100) heldProviderCaptions.push(fragment);
-            return;
-          }
+              !(activeSpeech && liveCommand?.id === activeSpeech.id)) return;
           appendFragment(fragment);
           break;
         }
@@ -812,19 +834,28 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!liveSpeech || providerState !== 'open') fail(409, 'Atlas live speech is unavailable.');
       const disclosure = id === 'demo-disclosure' && state === 'joining' && !disclosureDone;
       const item = activeSpeech;
-      if (!disclosure && (state !== 'active' || !item || item.id !== id || speechHeld(item))) {
+      if (!disclosure && (state !== 'active' || !item || item.id !== id)) {
         fail(409, 'This speech request is no longer active.');
       }
       if (liveCommand?.id === id) return { ok: true };
+      if (!disclosure && speechHeld(item)) {
+        diagnostic('voice.live_speech_held', { id });
+        return { ok: false, outcome: 'held' };
+      }
       const exact = usesFixedLiveWording(id);
-      const type = exact ? 'session.instructions.append' : 'session.commentary.append';
+      const englishForm = item?.language === 'en' && id.startsWith('lost-form-answer:');
+      const tamilClarification = id.startsWith('scam-check-transfer:clarify');
+      const closing = /^(?:lost|neighbour|scam)-close:\d+$/.test(id);
+      const type = exact || item?.language || tamilClarification || closing ? 'session.instructions.append' : 'session.commentary.append';
       const text = disclosure ? ATLAS_DISCLOSURE : item.text;
       const question = /[?？]$/.test(text);
       const ordinaryQuestion = question && !/^(?:handoff-|recovery-)/.test(id) && item?.priority !== 'urgent';
       const delivery = id === 'scam-check-transfer'
-        ? 'Give the caller a moment, then ask gently and without rushing. '
-        : ordinaryQuestion ? 'Ask directly unless acknowledging a new difficult disclosure. ' : 'Start directly without a preamble. ';
-      const language = /:zh(?::|$)/.test(id) ? 'Mandarin' :
+        ? 'Give the caller a moment, then ask gently and without rushing. Skip filler sounds. '
+        : ordinaryQuestion
+        ? 'Ask the approved question gently and directly. Use words if a brief acknowledgment would help. Skip filler sounds. '
+        : 'Start directly, without filler sounds or a preamble. ';
+      const language = item?.language === 'zh' || /:zh(?::|$)/.test(id) ? 'Mandarin only' :
         item?.language === 'ms' || /:ms(?::|$)/.test(id) ? 'Malay only' :
         item?.language === 'ta' || /:ta(?::|$)/.test(id) ? 'Tamil only' :
         item?.language === 'en' ? 'English only' : 'the caller’s current language';
@@ -835,13 +866,21 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         ? 'Ask once in English only. Read exactly without a preface or extra words, then listen: <say>' + text + '</say>'
         : id === 'recovery-repeat-request'
         ? 'Ask once in English unless the caller clearly established another language. No preface or extra words. Then listen. ' + text
+        : englishForm
+        ? 'Reply briefly in English only, using all of the approved details below. Start directly and then listen. ' + text
+        : tamilClarification
+        ? 'Ask this one short question aloud now in Tamil only, then listen: ' + text
+        : /^scam-bank-first(?::|$)/.test(id) && !item?.language && /\p{Script=Tamil}/u.test(text)
+        ? 'Give this guidance in one reply. Start with the Tamil language transition, then give all the bank instructions in English. Use only these approved details, then listen. ' + text
         : exact
         ? (item?.language ? 'Speak now in ' + language + '. ' : '') +
           'Read each word exactly, including any amounts and currency. Start with the first word of the passage without any cue, acknowledgement or introduction. Stop after the last word: <say>' + text + '</say>'
         : id === 'handoff-notice' && item.language === 'ms'
         ? 'Switch immediately to Malay only. Start with “Saya”. No thanks, acknowledgement, English preface or extra words. Say only this, then listen: <say>' + text + '</say>'
-        : /^(?:lost|neighbour|scam)-close:\d+$/.test(id)
-        ? 'Reply now with a brief, natural English goodbye. Do not ask a question or add guidance.'
+        : id === 'handoff-demo-address-ack:ms'
+        ? 'Say this one short sentence in Malay only, then stop talking: ' + text + ' No introduction, extra statement, or question.'
+        : closing
+        ? 'Say this short closing once in English, starting with its first word, then stop: <say>' + text + '</say>'
         : 'Speak now in ' + language + ' using only this approved information. ' +
           delivery + text +
           (id === 'handoff-notice' && question ? ' Announce the handoff, ask this location question, then listen.' : question ? ' Ask this one question in your own words, then listen.' : followup);
@@ -849,7 +888,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       if (!live?.send({ type, event_id: eventId, delegation_id: null, content })) {
         fail(502, 'Atlas could not request live speech.');
       }
-      heldProviderCaptions.length = 0;
       liveCommand = {
         id, eventId, firstSequence: fragmentCount,
         ...(disclosure && { streamedDisclosure: true, disclosureText: '' }),
@@ -930,6 +968,7 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
       notify({
         type: 'media', state: mediaState, muted, reason: cause, offsetMs: offset(),
         browserTimeMs: mediaState === 'speech_started' ? browserTime(body.browserTimeMs) : undefined,
+        ...(mediaState === 'speech_started' && scenarioId === 'recent-scam-transfer' && body.clip === 'scam-transfer' && { clip: body.clip }),
       });
       if (mediaState === 'disconnected' && providerState !== 'closed') finish(cause ?? 'sideband_lost');
       if (activeSpeech && activeSpeech === currentSpeech && wasMediaHeld !== mediaHoldsSpeech(activeSpeech) &&
@@ -959,7 +998,6 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
         if (status === 'started') {
           setProviderSegment(id);
           interruption = undefined;
-          for (const fragment of heldProviderCaptions.splice(0)) appendFragment(fragment);
         }
         if (status !== 'started' && segment === id) setProviderSegment(null);
       }
@@ -1032,6 +1070,11 @@ export function createSpfSessions({ provider, observability, sse, createPolicy, 
 
     const scoped = {
       id, liveSpeech, snapshot: originalSnapshot, update, speak, cancelSpeech, deferRoutineSpeech, holdProviderSpeech, closeProvider, end: finish, diagnostic,
+      recordRecoveredCaption({ text, offsetMs, endMs }) {
+        if (scenarioId !== 'recent-scam-transfer' || typeof text !== 'string' || !text.trim() || text.length > 500) return;
+        return appendFragment({ eventId: 'backup_' + makeToken(8), speaker: 'caller', text, offsetMs, endMs,
+          streamId: 'caller:scenario', source: 'backup-asr' });
+      },
       cutoffReplay() {
         replayClosed = true;
       },

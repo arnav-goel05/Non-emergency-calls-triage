@@ -28,6 +28,7 @@ const CORRECTION = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|ha
 const UNCERTAIN = /\b(?:maybe|might|could|perhaps|i guess|i think|(?:not|aren't|wasn't|am not)\s+sure|(?:don't|do not)\s+(?:know|remember)|can't\s+remember|possibly|probably|either)\b/i;
 const THEFT = /\b(?:stol(?:e|en)|theft|pickpocket(?:ed)?|snatched|(?:someone|somebody|anyone|anybody|(?:a|the)\s+person|they)\s+took|(?:was|got|been)\s+taken)\b/i;
 const THEFT_DENIED = /\b(?:no (?:suspected )?theft|(?:i|we) (?:didn't|did not|don't|do not) (?:have (?:any )?reason to )?(?:think|suspect|believe)|no (?:reason|sign|evidence) (?:of|to (?:think|suspect|believe))|(?:wasn't|was not|not|never|didn't get|did not get) (?:stolen|theft|taken|pickpocketed)|(?:nobody|no one) (?:took|stole|snatched))\b/i;
+const COLLOQUIAL_THEFT_DENIAL = /^(?:no[, ]+)?(?:didn't|did not|don't|do not) (?:think|suspect|believe)\b/i;
 const NO_ONE_TOOK_ITEM = /\b(?:nobody|no one) (?:took|stole|snatched) (?:it\b|(?:my|our)\s+\p{L})/iu;
 const HEDGED_DENIAL = /\b(?:assumed?|hoped?|not convinced)\b/i;
 const WITNESSED_THEFT = /^(?:i|we) (?:saw|have seen) (?:someone|somebody|(?:a|the) person|them) (?:take|steal|snatch) (?:it|this|my|our|the)\b/i;
@@ -250,7 +251,7 @@ function latestTheftAssertion(text) {
       return { ...span, value: 'no', uncertain: UNCERTAIN.test(statement) || HEDGED_DENIAL.test(intro) };
     }
     if (THEFT.test(statement)) {
-      if (THEFT_DENIED.test(statement)) return { ...span, value: 'no' };
+      if (THEFT_DENIED.test(statement) || COLLOQUIAL_THEFT_DENIAL.test(statement)) return { ...span, value: 'no' };
       if (SCOPED_THEFT.test(statement)) {
         const directConcern = /\b(?:think|suspect|believe|saw|seen)\b/i.test(statement);
         return { ...span, value: 'yes', uncertain: UNCERTAIN.test(statement) && !directConcern };

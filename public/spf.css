@@ -63,6 +63,7 @@ body.spf {
 .spf-overview h2,
 .incident-column > .spf-captured-details > h2,
 .spf-next-steps h3,
+.spf .spf-setup :is(h1, h2),
 .spf .transcript h2 {
   margin: 0;
   font-size: var(--dashboard-heading-size);

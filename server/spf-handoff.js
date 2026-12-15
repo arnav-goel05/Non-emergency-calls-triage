@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createSpfDeadline } from './spf-deadline.js';
-import { callerClauses, malayAttribution, omitQuotedSpeech } from './spf-caller-text.js';
+import { callerAssertions, callerClauses, malayAttribution, omitQuotedSpeech } from './spf-caller-text.js';
 
 export const SPF_EMERGENCY_SOURCE = Object.freeze({
   name: 'Singapore Police Force emergency contact numbers',
@@ -86,7 +86,26 @@ const independentSubject = new RegExp(String.raw`^(?:${negativeActor}|${positive
 const safeAnswer = /^(?:(?:no|nope)\b(?:[.!?]|$)|(?:(?:no|nope),? )?(?:(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|every(?:one|body) is) (?:safe|fine)\b|(?:nobody|no one) (?:is |was )?(?:hurt|in danger)|no (?:immediate |real )?danger\b))/i;
 const noCurrentDanger = /^(?:(?:yes|no|yeah|nope)[, ]+)?(?:i(?:'m| am)|we(?:'re| are)|they(?:'re| are)|(?:he|she|someone|everyone|my \w+|our \w+) is) not (?:in (?:immediate )?danger|at risk)\b|^(?:(?:yes|no|yeah|nope)[, ]+)?(?:he|she|someone|everyone|my \w+|our \w+) isn't in (?:immediate )?danger\b/i;
 const yesAnswer = /^(?:(?:yes|yeah|yep)(?:[,]? (?:i am|we are|(?:my|our) (?:child(?:ren)?|son|daughter|partner|friend|neighbou?r)|someone|he is|she is|they are))?|i am|we are)[.!,\s]*$/i;
+const restrainedPerson = /\b(?:(?:has|have|got) (?:me|us|him|her|them|my \w+|our \w+) pinned|pinning (?:me|us|him|her|them|my \w+|our \w+)) (?:against (?:a|the) wall|to the (?:floor|ground))\b/i;
+const currentRestraint = /\b(?:right now|currently|as we speak|still)\b/i;
+const directRestraintActor = /^(?:i (?:can see|see) )?(?:\b(?:he|she|they|someone|somebody|(?:my|our|the) neighbou?r) (?:has|have|got)|\b(?:he|she|they|someone|somebody|(?:my|our|the) neighbou?r)(?: (?:is|are|has|have)|'(?:s|re|ve))\s+(?:got|pinning))\b/i;
+const alternativeOperatorRequest = /^(?:please |(?:can|could|would) you )?put me through to (?:an? |the )?(?:real person|human|operator|officer)[.!?]*$/i;
+
+function corroboratedDangerCue(text) {
+  return clearDangerCue(text) ?? (currentRestraint.test(text) && directRestraintActor.test(text) ? restrainedPerson.exec(text) : null);
+}
+
 const terminalStates = new Set(['missed', 'failed', 'disconnected', 'completed']);
+const peerSteps = new Set([
+  'peer_created', 'operator_audio_requested', 'operator_audio_acquired', 'operator_setup_failed',
+  'local_description_set', 'description_sent', 'remote_description_set', 'signaling_changed', 'signaling_failed',
+  'ice_gathering_changed', 'ice_connection_changed', 'peer_connection_changed', 'peer_connection_failed',
+  'peer_connection_lost', 'local_track_ended', 'remote_track_ended', 'remote_audio_track',
+  'remote_audio_muted', 'remote_audio_unmuted', 'audio_play_requested', 'audio_play_started', 'audio_play_failed',
+  'transport_reported_ready', 'transport_report_failed', 'caller_cutoff_requested', 'track_activation_started',
+  'tracks_replaced', 'tracks_reported_active', 'track_activation_failed', 'playback_unmuted', 'media_failed',
+]);
+const maxPeerDiagnostics = 80;
 const callerUnavailable = new Set(['disconnected', 'ended', 'lost', 'closed', 'failed']);
 const terminalLabels = { missed: 'Operator did not answer', failed: 'Operator audio connection failed', disconnected: 'Handoff disconnected' };
 
@@ -105,8 +124,8 @@ function clearDangerCue(text) {
   return impact && bodyImpact.test(text.slice(0, impact.index)) ? impact : null;
 }
 
-const malayLeadIn = /^(?:(?:wait|tunggu|tolong|sekarang)[, ]+)*/i;
-const malayDanger = /^(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) )?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan)|(?<intent>nak|mahu|akan)) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
+const malayLeadIn = /^(?:(?:(?:wait|tunggu|tolong|sekarang)[, ]+|(?:don't|do not) move, *))*/i;
+const malayDanger = /^(?:dia|mereka|jiran(?: saya)?|ada orang|orang itu) (?:(?:tengah|sedang|masih) |ternyata (?=(?:menendang|tendang)\b[^.!;]*\bsekarang\b))?(?:(?:menendang|tendang) pintu(?: rumah)? (?:saya|kami|aku)|(?:(?:mengugut|ugut)(?: saya)? (?:nak|mahu|untuk|akan)|(?<intent>nak|mahu|akan)) (?:men)?cederakan (?:saya|kami|aku))(?: (?:sekarang|lagi|ni|ini|sekarang ni|sekarang ini))?[.!;]*$/i;
 
 const malayHistoricalQualifier = /^(?:itu|tu) (?:berlaku )?(?:semalam|tadi|dulu|malam tadi)\b/i;
 
@@ -123,7 +142,7 @@ function unfinishedAttribution(fragment) {
   return fragment?.completeExcerpt && malayAttribution.test(fragment.text.trimEnd().replace(/(?:…+|\.{2,})$/, ''));
 }
 
-function dangerAssertion(value, attributed = false) {
+function dangerAssertion(value, attributed = false, findCue = clearDangerCue) {
   const visible = omitQuotedSpeech(value, { preserveSentenceBoundary: true, speechIntroduction: fictionalQuoteIntroduction });
   const clauses = [];
   let start = 0;
@@ -136,7 +155,7 @@ function dangerAssertion(value, attributed = false) {
     if (/^actually$/i.test(boundary[0]) && negativeSubject.test(normalise(visible.slice(start, end)))) continue;
     if (boundary.groups.coordination) {
       const leading = normalise(visible.slice(start, end));
-      const clearCue = clearDangerCue(leading);
+      const clearCue = findCue(leading);
       const cue = clearCue ?? unspecifiedThreat.exec(leading) ?? unsafeStatement.exec(leading);
       const beforeCue = cue ? leading.slice(0, cue.index) : '';
       const following = normalise(visible.slice(after));
@@ -146,7 +165,7 @@ function dangerAssertion(value, attributed = false) {
       const nextAssertion = normalise(visible.slice(after, boundaries[index + 1]?.index));
       if (!retraction.test(leading) && !negativeSubject.test(beforeCue) && !denial.test(beforeCue) &&
           !(cue && afterCue && (negativeSubject.test(beforeFollowingCue) || denial.test(beforeFollowingCue))) &&
-          !(clearCue && independentSubject.test(leading) && clearDangerCue(nextAssertion)) &&
+          !(clearCue && independentSubject.test(leading) && findCue(nextAssertion)) &&
           !(safeAnswer.test(leading) && unsafeStatement.test(following))) continue;
     }
     clauses.push(clause);
@@ -214,7 +233,7 @@ function dangerAssertion(value, attributed = false) {
       remember('door-impact', { ...previousImpact, end: clause.end, bounded });
       continue;
     }
-    const clearCue = clearDangerCue(text);
+    const clearCue = findCue(text);
     const bodyImpactCue = clearCue && forceAgainstDoor.test(clearCue[0]);
     const possibleCue = unspecifiedThreat.exec(text) ?? unsafeStatement.exec(text) ?? qualifiedDanger.exec(text);
     const cue = clearCue ?? possibleCue;
@@ -281,9 +300,10 @@ export function createSpfHandoff(call, {
   const answerDeadline = createSpfDeadline({ setTimeout: setTimer, clearTimeout: clearTimer, now });
   let transfer;
   let timer;
-  let addressAckTimer;
+  let scenarioPaused = false;
   let pendingSafety;
   let safetyAsked = false;
+  let proposedSafetyChecks = 0;
   let lastFragment;
   let callActive = false;
   let closed = false;
@@ -299,13 +319,12 @@ export function createSpfHandoff(call, {
   const activeTrackRoles = new Set();
   const playingRoles = new Set();
   const signalled = new Set();
+  const peerDiagnosticCounts = new Map();
 
   function stopTimer() {
     answerDeadline.cancel();
     if (timer !== undefined) clearTimer(timer);
     timer = undefined;
-    if (addressAckTimer !== undefined) clearTimer(addressAckTimer);
-    addressAckTimer = undefined;
   }
 
   function schedule(ms, callback) {
@@ -393,6 +412,7 @@ export function createSpfHandoff(call, {
     const providerClose = call.closeProvider('human_takeover');
     function requestCallerCutoff() {
       if (closed || terminating || transfer.status !== 'connecting') return;
+      call.diagnostic('handoff.provider_released', { transferId: transfer.transferId });
       transfer = { ...transfer, cutoffPending: true };
       call.update({ handoff: { ...transfer } });
     }
@@ -482,22 +502,17 @@ export function createSpfHandoff(call, {
 
   function finishAddressAcknowledgement(status) {
     if (transfer?.addressAcknowledgement !== 'pending') return;
-    if (addressAckTimer !== undefined) clearTimer(addressAckTimer);
-    addressAckTimer = undefined;
     transfer = { ...transfer, addressAcknowledgement: status };
+    answerDeadline.setPaused(scenarioPaused);
     call.update({ handoff: { ...transfer } });
   }
 
   function acknowledgeDemoAddress() {
     if (call.snapshot().scenario?.id !== 'neighbour-turns-urgent' || transfer?.priority !== 'urgent' ||
         transfer.status !== 'waiting' || transfer.noticePlayback !== 'played' || transfer.addressAcknowledgement) return;
-    transfer = { ...transfer, addressAcknowledgement: 'pending' };
+    transfer = { ...transfer, confirmedDemoAddress: true, addressAcknowledgement: 'pending' };
+    answerDeadline.setPaused(true);
     call.update({ handoff: { ...transfer } });
-    addressAckTimer = setTimer(() => {
-      call.cancelSpeech('address_acknowledgement_timeout', addressAckId);
-      finishAddressAcknowledgement('unavailable');
-    }, 6000);
-    addressAckTimer?.unref?.();
     if (call.speak({ id: addressAckId, text: 'Baik, saya dah catat alamatnya.', language: 'ms',
       priority: 'urgent', deferDuringCallerTurn: true }) === false) finishAddressAcknowledgement('unavailable');
   }
@@ -510,15 +525,23 @@ export function createSpfHandoff(call, {
     return offsetMs === undefined || (fragment.speechStartMs ?? fragment.offsetMs) >= offsetMs;
   }
 
-  function checkSafety(ids) {
-    if (safetyAsked) return escalate(ids, 'Plausible immediate danger remains after one safety check');
-    safetyAsked = true;
-    pendingSafety = { ids };
+  function expireSafety() {
+    pendingSafety = null;
+    call.diagnostic('handoff.safety_answer', { reason: 'danger_unconfirmed' });
+  }
+
+  function checkSafety(ids, { confirmedOnly = false } = {}) {
+    if (!confirmedOnly && safetyAsked) return escalate(ids, 'Plausible immediate danger remains after one safety check');
+    if (!confirmedOnly) safetyAsked = true;
+    const id = confirmedOnly ? safetyId + ':luna-' + ++proposedSafetyChecks : safetyId;
+    pendingSafety = { id, ids, confirmedOnly };
     call.cancelSpeech('safety_check');
     call.update({ urgency: 'uncertain', nextSteps: [], outcome: null });
     call.diagnostic('handoff.safety_question', { reason: 'ambiguous_danger' });
-    call.speak({ id: safetyId, text: SAFETY_QUESTION, priority: 'urgent' });
-    schedule(safetyMs * 2, () => escalate(ids, 'Plausible immediate danger remains after one safety check'));
+    call.speak({ id, text: SAFETY_QUESTION, priority: 'urgent' });
+    schedule(safetyMs * 2, confirmedOnly ? expireSafety :
+      () => escalate(ids, 'Plausible immediate danger remains after one safety check'));
+    return true;
   }
 
   function onFragment(fragment) {
@@ -526,7 +549,9 @@ export function createSpfHandoff(call, {
     const outsideQuotes = omitQuotedSpeech(fragment.text, { preserveSentenceBoundary: true });
     const text = normalise(outsideQuotes);
     const prior = lastFragment;
-    if (!prior || fragment.offsetMs >= prior.offsetMs) lastFragment = fragment;
+    if (!prior || fragment.offsetMs >= prior.offsetMs) {
+      lastFragment = { ...fragment, followsAttribution: unfinishedAttribution(prior) };
+    }
     const nearby = !fragment.completeExcerpt && prior && fragment.offsetMs >= prior.offsetMs && fragment.offsetMs - prior.offsetMs <= 2_500;
     const combined = nearby ? prior.text + ' ' + fragment.text : fragment.text;
     const joined = nearby ? normalise(omitQuotedSpeech(combined, { preserveSentenceBoundary: true })) : text;
@@ -551,7 +576,7 @@ export function createSpfHandoff(call, {
       });
       const validReply = fresh && !historic.test(text) && !nonLiteral.test(text);
       const confirmedDanger = validReply && yesAnswer.test(text);
-      if (validReply && (confirmedDanger || !safelyAnswered &&
+      if (validReply && (confirmedDanger || !pendingSafety.confirmedOnly && !safelyAnswered &&
           (ownDanger === 'unclear' || joinedDanger === 'unclear' || uncertainty.test(text)))) {
         return escalate(evidence, confirmedDanger ? 'Caller confirmed present danger'
           : 'Plausible immediate danger remains after one safety check', [], confirmedDanger);
@@ -628,13 +653,14 @@ export function createSpfHandoff(call, {
           noticeFinished = true;
           queueMicrotask(maybeStartTakeover);
         }
-      } else if (event.id === addressAckId && status && status !== 'playing') {
-        finishAddressAcknowledgement(status);
-      } else if (event.id === safetyId && pendingSafety && status && event.state !== 'started') {
+      } else if (event.id === addressAckId && status && transfer?.addressAcknowledgement === 'pending') {
+        if (event.state !== 'started') finishAddressAcknowledgement(status);
+      } else if (pendingSafety && event.id === pendingSafety.id && status && event.state !== 'started') {
         if (event.state === 'completed') pendingSafety.completed = {
           ...event, priorIds: new Set((call.snapshot().transcript ?? []).map(fragment => fragment.eventId)),
         };
-        schedule(safetyMs, () => escalate(pendingSafety.ids, 'Plausible immediate danger remains after one safety check'));
+        schedule(safetyMs, pendingSafety.confirmedOnly ? expireSafety :
+          () => escalate(pendingSafety.ids, 'Plausible immediate danger remains after one safety check'));
       } else if (event.id === fallbackId && transfer?.fallback && status &&
         ['pending', 'playing'].includes(transfer.fallback.playbackStatus)) {
         setFallbackPlayback(status);
@@ -646,11 +672,22 @@ export function createSpfHandoff(call, {
   }
 
   function onRequest({ route, role, method, body = {} }) {
-    if (!['handoff/answer', 'handoff/signal', 'handoff/media'].includes(route)) return;
+    if (!['handoff/answer', 'handoff/signal', 'handoff/media', 'handoff/diagnostic'].includes(route)) return;
     if (method !== 'POST') throw asError(405, 'Handoff commands require POST.');
     if (route === 'handoff/answer' && role !== 'operator') throw asError(403, 'Operator authorization required.');
     if (!['operator', 'caller'].includes(role)) throw asError(403, 'Call authorization required.');
     if (closed || !callActive || !transfer || body.transferId !== transfer.transferId) throw asError(409, 'This handoff is no longer available.');
+
+    if (route === 'handoff/diagnostic') {
+      if (!peerSteps.has(body.step)) throw asError(400, 'Invalid handoff diagnostic.');
+      const count = peerDiagnosticCounts.get(role) ?? 0;
+      if (count < maxPeerDiagnostics) {
+        peerDiagnosticCounts.set(role, count + 1);
+        call.diagnostic('handoff.peer.' + body.step, { ...body, transferId: transfer.transferId, role },
+          body.step.endsWith('_failed') ? 'warn' : 'info');
+      }
+      return { ok: true };
+    }
 
     if (route === 'handoff/answer') {
       if (transfer.status !== 'waiting') throw asError(409, 'This handoff has already been answered or closed.');
@@ -659,7 +696,16 @@ export function createSpfHandoff(call, {
         throw asError(409, 'A simulated operator is unavailable for this call.');
       }
       publish('connecting', 'operator_answered', {}, simulated ? { simulated } : {});
-      schedule(connectionMs, () => fail('failed', 'audio_connection_timeout'));
+      schedule(connectionMs, () => {
+        for (const peerRole of ['caller', 'operator']) {
+          call.diagnostic('handoff.connection_timeout', {
+            transferId: transfer.transferId, role: peerRole, descriptionSent: signalled.has(peerRole),
+            transportReady: readyRoles.has(peerRole), tracksInstalled: activeTrackRoles.has(peerRole),
+            providerCutoffStarted: takeoverStarted, durationMs: connectionMs,
+          }, 'warn');
+        }
+        fail('failed', 'audio_connection_timeout');
+      });
       if (transfer.addressAcknowledgement === 'pending') {
         call.cancelSpeech('operator_answered', addressAckId);
         finishAddressAcknowledgement('unavailable');
@@ -677,6 +723,7 @@ export function createSpfHandoff(call, {
       if (signalled.has(role)) return { ok: true };
       if (role === 'caller' && !signalled.has('operator')) throw asError(409, 'Handoff audio offer is pending.');
       signalled.add(role);
+      call.diagnostic('handoff.signal_forwarded', { transferId: transfer.transferId, role, descriptionType: expected });
       call.broadcast('spf-handoff-signal', role === 'operator' ? 'caller' : 'operator', {
         transferId: transfer.transferId,
         description: { type: expected, sdp: description.sdp },
@@ -723,12 +770,42 @@ export function createSpfHandoff(call, {
     return { ok: true };
   }
 
+  function handoffProposalEvidence(text, quote, priority) {
+    if (typeof quote !== 'string' || !quote.trim()) return;
+    const literal = quote.trim();
+    const assertions = callerAssertions(text, { omitReportedClaims: true });
+    const start = assertions.indexOf(literal);
+    const end = start + literal.length;
+    if (start < 0) return;
+    if (priority === 'ordinary') {
+      if (callerClauses(assertions).some(clause => normalise(clause.text) === normalise(literal) &&
+          alternativeOperatorRequest.test(normalise(literal)))) return { start, end };
+      return;
+    }
+    if (lastFragment?.text === text && lastFragment.followsAttribution) return;
+    const current = dangerAssertion(text, false, corroboratedDangerCue);
+    const cited = dangerAssertion(literal, false, corroboratedDangerCue);
+    if (current?.level !== 'urgent' || cited?.level !== 'urgent' || start < current.start || end > current.end) return;
+    const safetyCorrection = callerClauses(assertions.slice(current.end)).some(clause => {
+      const statement = normalise(clause.text);
+      return !clause.question && (safeAnswer.test(statement) || noCurrentDanger.test(statement));
+    });
+    if (!safetyCorrection) return { start, end };
+  }
+
   return {
     onEvent,
     onRequest,
-    setPlaybackPaused: answerDeadline.setPaused,
+    setPlaybackPaused(paused) {
+      scenarioPaused = paused;
+      answerDeadline.setPaused(paused || transfer?.addressAcknowledgement === 'pending');
+    },
     request,
     acknowledgeDemoAddress,
+    handoffProposalEvidence,
+    canCheckSafety: () => callActive && !closed && !transfer && !pendingSafety,
+    checkUnconfirmedSafety: ids => callActive && !closed && !transfer && !pendingSafety &&
+      checkSafety(ids, { confirmedOnly: true }),
     findImmediateDangerClause: text => findImmediateDangerClause(text, unfinishedAttribution(lastFragment)),
     requestImmediateDanger(evidence) {
       return request({

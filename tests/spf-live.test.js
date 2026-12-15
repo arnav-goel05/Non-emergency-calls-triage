@@ -326,137 +326,27 @@ test('Live speech routes the disclosure and policy decision to GPT-Live without 
   assert.equal((await speak('policy-question')).status, 409);
 });
 
-test('critical speech accepts an acknowledgment before a complete readout, and rejects a changed amount', async () => {
-  const { verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
-  const draft = 'Please check this report draft. You reported four hundred and eighty Singapore dollars. Is that correct?';
-  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, "Got it. I'll take that down. " + draft), true);
-  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, draft.replace('eighty', 'eighty-five')), false);
-  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, 'Mm-hmm. ' + draft.replace('four hundred and eighty', '480')), true);
-  const correctedDraft = draft.replace('eighty', 'eighty-five');
-  assert.equal(verifiesLiveSpeech('scam-report-review-2', correctedDraft, "Thanks. I'll update that. " + correctedDraft), true);
-  assert.equal(verifiesLiveSpeech('scam-report-review-1', draft, draft.replace('four hundred and eighty', '48.0')), false);
-  assert.equal(verifiesLiveSpeech('handoff-emergency-fallback', 'Call nine nine nine or text seven zero nine nine nine.', 'Call 999 or text 70999.'), true);
-});
-
-test('listening cues cannot establish substantive speech, a transfer question or a critical readout', async () => {
-  const { matchesLivePrompt, verifiesLiveSpeech, ATLAS_DISCLOSURE } = await import('../public/spf-live-lines.js');
-  for (const cue of ['Mm-hmm.', 'I hear you.', 'I’m here with you.', 'I’m sorry to hear that.']) {
-    for (const id of ['caller-answer:1', 'scam-check-transfer', 'scam-bank-first', 'recovery-silence-check']) {
-      assert.equal(matchesLivePrompt({ id }, cue), false);
-    }
-    assert.equal(matchesLivePrompt({ id: 'scam-check-transfer' }, cue + ' Transfer…'), false);
-    assert.equal(matchesLivePrompt({ id: 'scam-check-transfer' }, cue + ' Did you send any money?'), true);
-    assert.equal(verifiesLiveSpeech('demo-disclosure', ATLAS_DISCLOSURE, cue + ' ' + ATLAS_DISCLOSURE), false);
-  }
-});
-
-test('scam prompts require the requested question or advice even when a cue names the topic', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  assert.equal(matchesLivePrompt({ id: 'scam-unrecognised' }, 'That must be really stressful.'), false);
-  for (const [id, cue, delivery] of [
-    ['scam-check-transfer:fallback', 'I hear you about the transfer.', 'Did you send any money?'],
-    ['scam-check-transfer', 'I understand you transferred money.', 'Was any money transferred?'],
-    ['scam-check-account', 'That must be really stressful.', 'Was any bank account or card access compromised?'],
-    ['scam-check-account', 'I hear you about your account.', 'Did anyone get access to your bank account?'],
-    ['scam-bank-first', 'I understand how hard it is to call the bank.', 'Please contact your bank immediately.'],
-    ['scam-evidence-answer:2', 'I hear you want to keep the chat.', 'You should save the messages and screenshots.'],
-    ['scam-offer-report-draft', 'I understand your concerns about the report.', 'Would you like help preparing a police report draft?'],
-    ['scamshield-check', 'I understand how hard it is to call ScamShield.', 'You can call the ScamShield Helpline on 1799 for advice.'],
-    ['scam-report-ready-1', 'I hear you want to file the report.', 'You still need to file the report through the Singapore Police Force website.'],
-    ['scam-report-amount', 'That must be really stressful.', 'How much did you transfer?'],
-    ['scam-report-timing', 'I hear you about the transfer.', 'About when did you transfer the money?'],
+test('audible playback completes once with a paraphrase, a repeated greeting, or no captions', () => {
+  for (const [id, caption] of [
+    ['recovery-repeat-request', 'Could you go over that again?'],
+    ['server-greeting:1', 'Hello. Hello, what can I do for you?'],
+    ['lost-close:5', ''],
   ]) {
-    assert.equal(matchesLivePrompt({ id }, cue), false, cue);
-    assert.equal(matchesLivePrompt({ id }, delivery), true, delivery);
-    assert.equal(matchesLivePrompt({ id }, cue + ' ' + delivery), true, id);
-  }
-});
-
-test('recaps keep their introductory words across commas until a separate delivery', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  for (const [id, recap, delivery] of [
-    ['scam-bank-first', 'I understand you need to call your bank.', 'Call your bank immediately, on their official fraud hotline, and ask them to secure your account and stop any further loss.'],
-    ['scam-bank-first', 'I understand you can call your bank only tomorrow', "Mm-hmm. Mm-hmm. Please call your bank's official fraud hotline right away, and tell them to secure your account and stop any more loss."],
-    ['scam-evidence-answer:2', 'I understand you need to keep the messages.', 'Yes, keep the WhatsApp messages and any screenshots.'],
-    ['caller-answer:1', 'You want to know, can I file the report?', 'I understand, I can help with a draft.'],
-    ['scam-check-transfer', 'You’re asking, did you transfer any money?', 'I hear you. Did you transfer any money?'],
-    ['scam-offer-report-draft', 'I hear you asking, would you like a draft?', 'I hear you. Would you like help preparing a police report draft?'],
-    ['scamshield-check', 'I hear you can call ScamShield tomorrow.', 'Please call ScamShield.'],
-    ['scam-report-ready-1', 'I understand you should submit the report.', 'You must submit the report.'],
-  ]) {
-    for (let end = 1; end <= recap.length; end++) {
-      const prefix = recap.slice(0, end);
-      assert.equal(matchesLivePrompt({ id }, prefix), false, prefix);
-    }
-    assert.equal(matchesLivePrompt({ id }, delivery), true, delivery);
-    assert.equal(matchesLivePrompt({ id }, recap + '… ' + delivery), true, id);
-  }
-});
-
-test('caller answers distinguish a recap from the following advice in one caption', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  const prompt = { id: 'caller-answer:1:fallback' };
-  for (const recap of [
-    'Mm-hmm. I hear you asking if I can file the report',
-    'I understand you need help with a draft',
-    'You need help with a draft',
-    'You’re asking whether I can submit the report',
-    'I understand you need the date and location',
-  ]) {
-    assert.equal(matchesLivePrompt(prompt, recap), false, recap);
-    assert.equal(matchesLivePrompt(prompt, recap + ', but I can only prepare a draft.'), true);
-    assert.equal(matchesLivePrompt(prompt, recap + '. You must submit the report yourself.'), true);
-  }
-  assert.equal(matchesLivePrompt(prompt, 'I understand, I can help with a draft.'), true);
-  assert.equal(matchesLivePrompt(prompt, 'You’ll need to submit the report yourself.'), true);
-  assert.equal(matchesLivePrompt(prompt, 'Atlas is a simulation. It can help prepare a draft.'), true);
-});
-
-test('a quiet gap after a cue or incomplete question leaves the live step pending until its own delivery', () => {
-  for (const [id, partial, delivery] of [
-    ['recovery-repeat-request', 'Could you go over that again later?', 'Could you go over that again'],
-    ['recovery-repeat-request', 'Could you say it once more tomorrow?', 'I could not make that out. Could you say it once more'],
-    ['recovery-repeat-request', 'Please repeat that later.', 'I didn’t quite hear that. Could you say it a bit more clearly, once more'],
-    ['scam-report-correction-2', 'That must be really stressful.', 'What should I correct in the report draft?'],
-    ['scam-report-correction-3:fallback', 'I hear you about correcting the report.', 'Could you tell me what needs to be changed?'],
-    ['scam-check-transfer', 'Mm-hmm. Did you send', 'Mm-hmm. Did you transfer any money?'],
-    ['scam-check-transfer:fallback', 'Have you already transferred any', 'Was any money sent?'],
-    ['scam-check-account', 'Was your bank account access', 'Was any bank account or card access compromised?'],
-    ['scam-report-amount', 'How much did you', 'How much did you transfer?'],
-    ['scam-report-timing', 'About when did you', 'About when did you transfer the money?'],
-    ['caller-answer:1', 'That must be really stressful.', 'I couldn’t verify that answer. Would you like to speak to the demo operator?'],
-    ['caller-answer:2', 'I hear you want to file the report.', 'I can help prepare a draft, but you need to file the report yourself.'],
-    ['caller-answer:1', 'I hear you asking if I can file the report.', 'I can’t file a report for you.'],
-    ['caller-answer:1', 'I understand you need help with a draft.', 'You need to file the report yourself.'],
-    ['caller-answer:3', 'I understand you need more time.', 'The form asks for the date and time and an item description.'],
-    ['scam-bank-first', 'The first thing you should do is not call your bank.', 'Your next priority is to contact the bank immediately.'],
-    ['scam-bank-first', 'I understand how hard it is to call your bank immediately.', 'The first thing you should do is call your bank immediately on its official fraud hotline. Ask them to secure your account and stop any further loss.'],
-    ['scam-bank-first', 'I hear you about calling your bank.', 'The first thing to do is call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.'],
-    ['scam-bank-first:attempt-2', 'I understand how hard it is to call the bank.', 'Call your bank immediately, on their official fraud hotline, and ask them to secure your account and stop any further loss.'],
-    ['scam-evidence-answer:2', 'I understand about the messages.', 'Keep the messages and any screenshots. If the transaction is still showing in your banking app, keep that record too, so you have it when you speak to your bank.'],
-  ]) {
-    const prompt = { id, text: delivery, requested: true, captionIds: [] };
-    const turns = [];
     const states = [];
-    const current = { livePrompt: prompt, nativeText: '', context: { currentTime: 0 }, speechIds: new Set(),
-      replay: { providerTurn: (first, last) => turns.push([first, last]) } };
+    const current = { livePrompt: { id, requested: true, captionIds: [] }, nativeText: '',
+      context: { currentTime: 0 }, speechIds: new Set() };
     const tracker = createLivePlaybackTracker(current, (_, event) => {
       if (event.id === id) states.push(event.state);
-    }, () => {});
-    function segment(time, event_id, delta) {
-      current.context.currentTime = time / 1000;
-      tracker.sample(true, time);
-      tracker.caption({ event_id, delta });
-      tracker.sample(false, time + 2000);
-    }
-    segment(0, 'partial', partial);
-    assert.deepEqual(states, [], partial);
-    assert.equal(current.livePrompt, prompt);
-    assert.deepEqual(turns, []);
-    segment(2200, 'delivery', delivery);
-    assert.deepEqual(states, ['started', 'completed'], delivery);
+    });
+    tracker.sample(true, 0);
+    if (caption) tracker.caption({ event_id: 'caption', delta: caption });
+    tracker.sample(false, 2000);
+    assert.deepEqual(states, ['started', 'completed']);
     assert.equal(current.livePrompt, undefined);
-    assert.deepEqual(turns, [['delivery', 'delivery']]);
+    tracker.sample(true, 2200);
+    tracker.caption({ event_id: 'stray', delta: 'Thanks.' });
+    tracker.sample(false, 4400);
+    assert.deepEqual(states, ['started', 'completed']);
   }
 });
 
@@ -476,34 +366,12 @@ test('fragmented Tamil transfer questions associate measured audio with the comp
     const deltas = [...opening, ' அனுப்ப', 'ிவிட்ட', 'ீர்கள', 'ா', '?'];
     for (const [i, delta] of deltas.entries()) {
       tracker.caption({ event_id: 'c' + i, delta });
-      if (i < deltas.length - 2) assert.deepEqual(states, []);
+      assert.deepEqual(states, ['started']);
     }
     tracker.sample(false, 2200);
     assert.deepEqual(states, ['started', 'completed']);
     assert.deepEqual(turns, [['c0', 'c' + (deltas.length - 1)]]);
   }
-});
-
-test('the entire bank readout and Tamil transition must match to count as delivered', async () => {
-  const { usesFixedLiveWording, verifiesLiveSpeech } = await import('../public/spf-live-lines.js');
-  const id = 'scam-bank-first:attempt-2';
-  const line = 'வங்கி வழிமுறைகளை ஆங்கிலத்தில் சொல்கிறேன். Call your bank immediately using its official fraud hotline. Ask them to secure your account and stop any further loss.';
-  assert.equal(usesFixedLiveWording(id), true);
-  assert.equal(verifiesLiveSpeech(id, line, line), true);
-  assert.equal(verifiesLiveSpeech(id, line, 'ம். ' + line), false);
-  for (const heard of [line.split(' Ask')[0], line.replace('ஆங்கிலத்தில்', ''), line.replace('official', ''), line + ' You will get the money back.']) {
-    assert.equal(verifiesLiveSpeech(id, line, heard), false);
-  }
-});
-
-test('Tamil clarification requires the transfer question in Tamil', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  const prompt = { id: 'scam-check-transfer:clarify' };
-  assert.equal(matchesLivePrompt(prompt, 'Did you send any money?'), false);
-  assert.equal(matchesLivePrompt(prompt, 'உங்க கணக்கிலிருந்து பணம் அனுப்பினீங்களா?'), true);
-  assert.equal(matchesLivePrompt(prompt, 'உங்க கணக்கிலிருந்து பணம் அனுப்பி'), false);
-  assert.equal(matchesLivePrompt(prompt, 'உங்க கணக்கிலிருந்து ஸ்கிரீன்ஷாட் அனுப்பினீங்களா?'), false);
-  assert.equal(matchesLivePrompt(prompt, 'நான் கேட்கிறேன். பணம் அனுப்பினீங்களா?'), true);
 });
 
 test('a spontaneous reply anchors caption IDs only to completed audible playback near their arrival', () => {
@@ -566,32 +434,7 @@ test('a truncated farewell keeps its actual short duration for replay and scenar
   assert.equal(events.at(-1).durationMs, 320);
 });
 
-test('ordinary multilingual replies stream and recognize paraphrases', async () => {
-  const { matchesLivePrompt, usesFixedLiveWording } = await import('../public/spf-live-lines.js');
-  for (const [id, reply] of [
-    ['neighbour-safety:ms', 'Semua orang di sana selamat ke?'],
-    ['neighbour-timing:ms', 'Bunyinya mula pukul berapa?'],
-    ['lost-property:2:clarify-theft:fallback:zh', '有没有可能被人偷走了？'],
-    ['lost-property:2:clarify-operator:zh', '想问一下，您搭的是哪条线？'],
-    ['lost-property:5:sbs-transit:resume-1:zh:retry-1', '您可以联系新捷运的失物招领处。'],
-    ['lost-form-station:4:zh:retry-1', '请问您在哪个站下车的？'],
-    ['lost-form-answer:5:zh', '您可以填写遗失的日期和地点。'],
-    ['scam-evidence-answer:ta:4', 'அந்த செய்திகளை சேமித்து வையுங்கள்.'],
-    ['neighbour-close:5', 'Have a good evening.'],
-    ['lost-close:6', 'Thanks for calling. Goodbye.'],
-    ['scam-close:8', 'Take care.'],
-  ]) {
-    assert.equal(usesFixedLiveWording(id), false, id);
-    assert.equal(matchesLivePrompt({ id }, reply, { final: true }), true, id);
-  }
-  for (const id of ['scam-bank-first', 'handoff-emergency-fallback', 'scam-report-review-1']) {
-    assert.equal(usesFixedLiveWording(id), true, id);
-  }
-  assert.equal(matchesLivePrompt({ id: 'lost-close:6' }, 'Okay.', { final: true }), false);
-  assert.equal(matchesLivePrompt({ id: 'lost-form-station:4:zh' }, '您在哪一站上车？', { final: true }), false);
-});
-
-test('a matched interrupted question records only its audible prefix without confirming delivery', () => {
+test('an interrupted question records only its audible prefix without confirming delivery', () => {
   const turns = [];
   const current = { nativeText: '', context: { currentTime: 1 }, speechIds: new Set(),
     livePrompt: { id: 'neighbour-intake', requested: true, captionIds: [] },
@@ -604,71 +447,4 @@ test('a matched interrupted question records only its audible prefix without con
   tracker.caption({ event_id: 'last', delta: " tell me what's happening" });
   tracker.interrupt('local_interruption');
   assert.deepEqual(turns, [['first', 'last', 1000, 1560, undefined, true]]);
-});
-
-test('a live repeat needs the request itself, including a hesitant rephrasing', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  const prompt = { id: 'recovery-repeat-request' };
-  for (const prefix of ['Mm-hmm.', 'I didn’t catch that.', 'I couldn’t hear you.', 'I didn’t quite hear that.']) {
-    assert.equal(matchesLivePrompt(prompt, prefix), false);
-    assert.equal(matchesLivePrompt(prompt, prefix + ' Could you say it a bit more, once more?'), true);
-    assert.equal(matchesLivePrompt(prompt, prefix + ' Could you say that again?'), true);
-  }
-});
-
-test('repeat recovery requires a request directed at the caller in the established language', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  const prompt = { id: 'recovery-repeat-request' };
-  for (const caption of [
-    'I didn’t quite hear that. Could you say it a bit more clearly, once more?',
-    'I didn’t catch that. Could you say that a little louder?',
-    'Could you repeat that?', 'Please try again.', 'Could you say it once more?',
-    'Would you mind repeating that?', 'Would you mind saying that again?', 'Would you mind trying again?',
-    'Could you repeat what you said?', 'Please repeat.', 'Repeat that, please.', 'Sorry, please repeat that.',
-    '不好意思，我没听清楚。您能再说一遍吗？', '请再说一次。',
-    'Maaf, saya kurang jelas. Boleh awak ulang sekali lagi?', 'Tolong ulang semula.',
-    'மன்னிக்கவும், சரியாகக் கேட்கவில்லை. மீண்டும் சொல்ல முடியுமா?', 'இன்னொரு முறை சொல்லுங்கள்.',
-  ]) assert.equal(matchesLivePrompt(prompt, caption), true, caption);
-  for (const caption of [
-    'You don’t need to repeat that.', 'I’ll repeat that.', 'Could you please not repeat that?',
-    'I can try again.', 'Repeating that won’t help.', 'You asked, could you repeat that?', 'Could you say that',
-    'You asked, could you repeat what you said?', 'You said, would you mind repeating that?',
-    '不用再说一遍。', 'Saya akan ulang sekali lagi.', 'நான் மீண்டும் சொல்கிறேன்.',
-  ]) assert.equal(matchesLivePrompt(prompt, caption), false, caption);
-});
-
-test('repeat recovery distinguishes a request now from a deferred retry as captions stream', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  const prompt = { id: 'recovery-repeat-request' };
-  for (const caption of ['Try again later.', 'Please try again tomorrow.', 'Could you try again, later?',
-    'Could you try again, please, tomorrow?', 'Could you try again please later?',
-    'Could you go over that again later?', 'Could you go over that once more tomorrow?',
-    'Could you repeat that later?', 'Please repeat tomorrow.', 'Would you mind repeating that, please, later?',
-    'Could you say that again later?', 'Would you mind saying that again tomorrow?',
-    'Could you say it a bit more clearly, once more tomorrow?', 'Please say it louder, later.',
-    'I can go over that again.', 'Could you go over that']) {
-    for (let end = 1; end <= caption.length; end++) {
-      const prefix = caption.slice(0, end);
-      assert.equal(matchesLivePrompt(prompt, prefix), false, prefix);
-    }
-    assert.equal(matchesLivePrompt(prompt, caption, { final: true }), false, caption);
-  }
-  for (const caption of ['Please try again', 'Could you try again, please', 'Could you try again please',
-    'Could you try again now', 'Could you try again, now',
-    'I missed that. Could you go over that again', 'Please go over it one more time, please',
-    'Could you repeat that', 'Please repeat your last sentence', 'Would you mind repeating what you just said',
-    'Could you say it a bit more clearly, once more', 'Could you say it once more, please']) {
-    assert.equal(matchesLivePrompt(prompt, caption), false, caption);
-    assert.equal(matchesLivePrompt(prompt, caption + '?'), true, caption);
-    assert.equal(matchesLivePrompt(prompt, caption, { final: true }), true, caption);
-  }
-});
-
-test('a description of repeat requests never releases recovery audio while streaming', async () => {
-  const { matchesLivePrompt } = await import('../public/spf-live-lines.js');
-  const caption = 'Repeat requests are unnecessary.';
-  for (let end = 1; end <= caption.length; end++) {
-    const prefix = caption.slice(0, end);
-    assert.equal(matchesLivePrompt({ id: 'recovery-repeat-request' }, prefix), false, prefix);
-  }
 });

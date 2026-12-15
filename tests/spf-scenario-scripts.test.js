@@ -45,51 +45,24 @@ test('unclear speech waits for the spoken repeat and ordinary handoff notice', (
   }), true);
 });
 
-test('neighbour waits for a complete Malay location question in the urgent notice itself', () => {
-  const address = scenarioScripts['neighbour-turns-urgent'].steps[2];
-  const notice = 'Okay. Saya sedang hubungkan operator sekarang.';
-  const live = notice + ' Blok atau jalan mana kejadian ni berlaku?';
-  const ready = (output, handoff = waiting('urgent')) => accepted(address, { snapshot: { handoff }, output });
-  for (const text of [live, notice + ' Blok yang mana?', notice + ' Berapa nombor blok awak?',
-    notice + ' Apa alamat penuh awak?', notice + ' Boleh beritahu saya nombor blok?']) {
-    assert.equal(ready([ended('handoff-notice', text)]), true, text);
-  }
-  const complete = ended('handoff-notice', live);
-  assert.equal(ready([complete], waiting('ordinary')), false);
-  assert.equal(ready([complete], { ...waiting('urgent'), status: 'connected' }), false);
-  assert.equal(ready([playing('handoff-notice', live)]), false);
-  assert.equal(ready([{ ...complete, state: 'interrupted' }]), false);
-  assert.equal(ready([ended('handoff-notice', notice), ended('provider-1', live)]), false);
-  for (const fragment of ['Blok atau jalan', 'Saya dah terima alamat.', 'Saya akan beri alamat.', 'Mana dia sekarang?', 'Blok 183.']) {
-    assert.equal(ready([ended('handoff-notice', notice + ' ' + fragment)]), false, fragment);
-  }
-});
-
-test('neighbour interrupts the live intake, asks for the block while waiting, and answers with the exact point', async () => {
-  const [, interrupt, address, answer, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
-  const location = precision => ({
-    id: precision === 'area' ? 'callerLocation' : 'incidentLocation', precision, label: precision === 'area' ? 'Toa Payoh' : 'Blk 183 Toa Payoh Central',
-  });
-  const area = { details: [{ location: location('area') }] };
-  const live = [playing('neighbour-intake', 'What’s happening right now?')];
-  assert.equal(accepted(interrupt, { output: live }), false);
-  assert.equal(accepted(interrupt, { snapshot: area, output: live }), true);
-  assert.equal(accepted(interrupt, { snapshot: area, output: [ended('neighbour-intake', live[0].text)] }), false);
+test('neighbour waits for the routine question and urgent notice to end before playing the next clip', async () => {
+  const [, danger, address, answer, operator, caller] = scenarioScripts['neighbour-turns-urgent'].steps;
+  assert.equal(accepted(danger, { output: [playing('neighbour-intake')] }), false);
+  assert.equal(accepted(danger, { output: [ended('neighbour-intake')] }), true);
   const handoff = waiting('urgent');
-  const notice = 'Saya sedang menghubungi operator. Blok berapa?';
-  assert.equal(accepted(address, { snapshot: { handoff }, output: [playing('handoff-notice', notice)] }), false);
-  for (const incomplete of ['Saya sedang menghubungi operator.', 'Blok berapa?', 'Which block are you at?']) {
-    assert.equal(accepted(address, { snapshot: { handoff }, output: [ended('handoff-notice', incomplete)] }), false);
-  }
-  assert.equal(accepted(address, { snapshot: { handoff }, output: [ended('handoff-notice', notice)] }), true);
-  const point = { details: [{ location: location('point') }] };
-  const answerReady = (snapshot, addressAcknowledgement) => accepted(answer, {
-    snapshot: { ...snapshot, handoff: { ...handoff, addressAcknowledgement } },
+  const readyForAddress = (output, transfer = handoff) => accepted(address, { snapshot: { handoff: transfer }, output });
+  assert.equal(readyForAddress([playing('handoff-notice')]), false);
+  assert.equal(readyForAddress([{ id: 'handoff-notice', state: 'interrupted' }]), false);
+  assert.equal(readyForAddress([ended('provider-1')]), false);
+  assert.equal(readyForAddress([ended('handoff-notice')], waiting('ordinary')), false);
+  assert.equal(readyForAddress([ended('handoff-notice', 'Which block?')]), true);
+  const answerReady = (confirmedDemoAddress, addressAcknowledgement) => accepted(answer, {
+    snapshot: { handoff: { ...handoff, confirmedDemoAddress, addressAcknowledgement } },
   });
-  assert.equal(answerReady(area, 'played'), false);
-  assert.equal(answerReady(point, 'pending'), false);
-  assert.equal(answerReady(point, 'played'), true);
-  assert.equal(answerReady(point, 'unavailable'), true);
+  assert.equal(answerReady(false, 'played'), false);
+  assert.equal(answerReady(true, 'pending'), false);
+  assert.equal(answerReady(true, 'played'), true);
+  assert.equal(answerReady(true, 'unavailable'), true);
   const snapshot = { handoff: { ...handoff, status: 'connected' } };
   const ready = transferId => ({ type: 'spf-scenario-handoff-ready', data: { transferId } });
   assert.equal(accepted(operator, { snapshot, events: [ready('old-transfer')] }), false);
@@ -102,40 +75,30 @@ test('neighbour interrupts the live intake, asks for the block while waiting, an
   assert.equal(lines[1], 'Yes, that’s right. I’m still inside.');
 });
 
-test('every scripted voice action has a packaged recording', async () => {
+test('every scripted voice action has a packaged recording', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signal = new AbortController().signal;
   for (const script of [mrtScenario, ...Object.values(scenarioScripts)]) {
     for (const step of script.steps) {
-      await step.run?.({
+      const action = step.run?.({
+        signal,
         answer: async () => {},
         speak: async url => {
           const file = await stat(new URL(`../public${url}`, import.meta.url));
           assert.ok(file.size > 500, url);
         },
       });
+      t.mock.timers.runAll();
+      await action;
     }
   }
 });
 
-test('scam close accepts a completed spontaneous reply only after the final caller turn', () => {
+test('scam waits for its named goodbye playback and fails at the deadline', () => {
   const close = scenarioScripts['recent-scam-transfer'].steps.at(-1);
   assert.ok(accepted(close, { output: [ended('scam-close:5')] }));
-  const reply = { ...ended('provider-3', ' Goodbye, take care.'), spontaneousReply: true, startedThisTurn: true, durationMs: 1200 };
-  const context = { snapshot: { transcript: [{ speaker: 'caller', eventId: 'last' }] },
-    closingCallerCaptionIds: new Set(['first']) };
-  for (const change of [{ state: 'playing' }, { spontaneousReply: false }, { startedThisTurn: false }]) {
-    assert.equal(close.until({ ...context, output: [{ ...reply, ...change }] }), false);
-  }
-  assert.equal(close.until({ ...context, output: [reply] }), true);
-  for (const text of ['Okay.', 'Good…', 'Goodbye, take', 'Take care of what?', 'You’re welcome.', undefined]) {
-    assert.equal(close.until({ ...context, output: [{ ...reply, text }] }), false, text);
-  }
-  for (const text of ['Goodbye.', 'You’re welcome. Take care.', 'Take care, bye!']) {
-    assert.equal(close.until({ ...context, output: [{ ...reply, text }] }), true, text);
-  }
-  for (const durationMs of [undefined, Infinity, 320, 600]) {
-    assert.equal(close.until({ ...context, output: [{ ...reply, durationMs }] }), false);
-  }
-  assert.equal(close.until({ ...context, output: [{ ...reply, text: 'Goodbye.', durationMs: 600 }] }), true);
-  context.closingCallerCaptionIds.add('last');
-  assert.equal(close.until({ ...context, output: [reply] }), false);
+  assert.equal(accepted(close, { output: [playing('scam-close:5')] }), false);
+  assert.equal(accepted(close, { output: [ended('provider-3', 'Goodbye.')] }), false);
+  assert.equal(close.timeoutMs, 14_000);
+  assert.match(close.timeoutFailure, /audible goodbye/);
 });

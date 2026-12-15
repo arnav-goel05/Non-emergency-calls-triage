@@ -32,7 +32,7 @@ function harness(script, voiceOverrides = {}, runnerOverrides = {}) {
   return { runner, clips, statuses, requests };
 }
 
-test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh caller closing', async t => {
+test('the MRT correction interrupts the SMRT reply while the remaining clips wait for playback', async t => {
   const { runner, clips, statuses } = harness(mrtScenario, { preloadScenarioClips: async () => {} });
   t.after(() => runner.cancel());
   await runner.start();
@@ -41,12 +41,19 @@ test('the MRT replay waits for the active SMRT reply, the Bugis pin and a fresh 
     runner.observeOutput({ id, state, text });
     await settle();
   }
+  await output('lost-property:1:clarify-theft', 'playing');
+  assert.deepEqual(names(), ['backpack.mp3']);
   await output('lost-property:1:clarify-theft');
+  await output('lost-property:2:clarify-operator', 'playing');
+  assert.deepEqual(names(), ['backpack.mp3', 'left-behind.mp3']);
   await output('lost-property:2:clarify-operator');
-  await output('lost-property:3:smrt', 'playing', 'For the North South Line');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await output('lost-property:3:smrt', 'playing');
   assert.deepEqual(names(), ['backpack.mp3', 'left-behind.mp3', 'north-south-line.mp3']);
-  await output('lost-property:3:smrt', 'playing', 'Contact SMRT Lost and Found');
+  t.mock.timers.tick(2800);
+  await settle();
   assert.equal(names().at(-1), 'downtown-line.mp3');
+  await output('lost-property:3:smrt', 'interrupted');
   const outcome = { route: 'sbs-transit' };
   const old = { eventId: 'old', speaker: 'caller', text: 'I’ll do that.' };
   runner.observeSnapshot({ state: 'active', outcome, transcript: [old] });
@@ -98,20 +105,19 @@ test('the MRT referral accepts both Mandarin resume formats only once playback e
   }
 });
 
-test('the MRT rehearsal continues after the final Mandarin referral failure', async t => {
+test('the MRT rehearsal only advances after the corrected Mandarin guidance is delivered', async t => {
   const referral = mrtScenario.steps.find(step => step.expect.includes('Downtown Line'));
-  const { runner, clips, statuses } = harness({ steps: [{ ...referral, timeoutMs: 0 }] }, {}, { autoResume: true });
+  const { runner, clips, statuses } = harness({ steps: [referral] });
   t.after(() => runner.cancel());
   await runner.start();
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(statuses.at(-1).status, 'waiting');
   const id = 'lost-property:4:sbs-transit:zh';
-  runner.observeSnapshot({ nextSteps: [{ playbackId: id + ':retry-1', playbackStatus: 'pending' }] });
+  runner.observeSnapshot({ nextSteps: [{ playbackId: id, playbackStatus: 'unavailable' }] });
   runner.observeOutput({ id, state: 'stalled' });
-  runner.observeSnapshot({ nextSteps: [{ playbackId: 'lost-property:3:smrt', playbackStatus: 'unavailable' }] });
   await settle();
   assert.deepEqual(clips, []);
-  runner.observeSnapshot({ nextSteps: [{ playbackId: id + ':retry-1', playbackStatus: 'unavailable' }] });
+  assert.equal(statuses.some(({ status }) => status === 'completed'), false);
+  runner.observeSnapshot({ outcome: { route: 'sbs-transit' } });
+  runner.observeOutput({ id: id + ':retry-1', state: 'ended' });
   await settle();
   assert.equal(clips.filter(clip => clip.endsWith('/form-question.mp3')).length, 1);
   assert.equal(statuses.at(-1).status, 'completed');

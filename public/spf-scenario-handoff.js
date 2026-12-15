@@ -84,7 +84,7 @@ export function createSpfScenarioHandoff({ callerVoice, request, subscribeSignal
     const audio = document.createElement('audio');
     audio.playsInline = true;
     const peer = createSpfHandoffPeer({
-      role, audio,
+      role, audio, allowSilentSetup: true,
       request: (route, body, options) => request(role, route, body, options),
       subscribe: (_event, callback) => subscribeSignal(role, callback),
       microphone: () => callerVoice.microphone(),

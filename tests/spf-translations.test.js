@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { createOperatorTranslations } from '../server/spf-translations.js';
-import { matchesLivePrompt } from '../public/spf-live-lines.js';
 import { transcriptGroups } from '../public/spf-turns.js';
 
 function fixture(t, translate) {
@@ -148,17 +147,6 @@ test('bounded failure keeps originals, masks split secrets before sending and av
   assert.equal(view().transcript[0].text, 'எனக்கு OTP is ••');
   await f.settle();
   assert.equal(f.requests.length, 3);
-});
-
-test('the Tamil transfer question requires both money and a completed question', () => {
-  const match = text => matchesLivePrompt({ id: 'scam-check-transfer:1' }, text);
-  assert(match('நான் கேட்கிறேன். பணம் அனுப்பினீங்களா?'));
-  assert(match('நீங்கள் பணம் அனுப்பினீர்களா?'));
-  assert(match('Mm-hmm. நீங்கள் ஏதும் பணம் அனுப்பிவிட்டீர்களா?'));
-  assert(match('நீங்கள் ஏதும் பணத்தை அனுப்பிவிட்டீர்களா?'));
-  assert(!match('நான் கேட்கிறேன்.'));
-  assert(!match('பணம் அனுப்பி'));
-  assert(!match('தகவல் அனுப்பினீங்களா?'));
 });
 
 test('a password before its label stays out of operator fields and translation requests', async t => {

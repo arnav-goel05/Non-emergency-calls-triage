@@ -27,7 +27,7 @@ function gatherIce(peer, signal) {
 }
 
 export function createSpfHandoffPeer({
-  role, request, subscribe, microphone, audio, rtcConfiguration,
+  role, request, subscribe, microphone, audio, rtcConfiguration, allowSilentSetup = false,
   operatorMicrophone = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false }),
   onState = () => {}, onCutoff = () => {}, onDiagnostic = () => {},
 }) {
@@ -35,6 +35,28 @@ export function createSpfHandoffPeer({
   let negotiation;
   let answering = false;
   let closed = false;
+
+  function trace(transferId, step, current, extra = {}) {
+    const peer = current?.peer;
+    const details = {
+      ...(peer && {
+        elapsedMs: Math.round(performance.now() - current.startedAt),
+        connectionState: peer.connectionState,
+        iceState: peer.iceConnectionState,
+        gatheringState: peer.iceGatheringState,
+        signalingState: peer.signalingState,
+        trackState: current.remoteTrack?.readyState,
+        remoteTrackMuted: current.remoteTrack?.muted,
+        audioStarted: current.audioStarted,
+        audioReadyState: audio.readyState,
+        playbackMuted: audio.muted,
+        descriptionSent: Boolean(current.descriptionSent),
+        tracksInstalled: Boolean(current.tracksInstalled),
+      }),
+      ...extra,
+    };
+    void request('handoff/diagnostic', { transferId, step, ...details }).catch(() => {});
+  }
 
   function release() {
     if (!negotiation) return;
@@ -72,6 +94,7 @@ export function createSpfHandoffPeer({
       return;
     }
     current.cutoffRequested = true;
+    trace(current.transferId, 'caller_cutoff_requested', current);
     const confirmation = Promise.resolve().then(() => {
       if (negotiation !== current || handoff?.status !== 'connecting') throw abortError();
       return postState(current.transferId, 'caller_cutoff');
@@ -85,6 +108,7 @@ export function createSpfHandoffPeer({
   async function installMicrophones(current) {
     if (current.activationStarted || role === 'caller' && !current.cutoffRequested) return;
     current.activationStarted = true;
+    trace(current.transferId, 'track_activation_started', current);
     try {
       await Promise.all(current.outgoing.map(({ sender, track }) => sender.replaceTrack(track)));
       if (negotiation !== current) return;
@@ -92,16 +116,18 @@ export function createSpfHandoffPeer({
         throw new Error('Handoff microphone audio is unavailable.');
       }
       for (const { silence } of current.outgoing) silence.stop();
-      current.tracksActive = true;
-      await postState(current.transferId, 'tracks_active');
-    } catch {
-      if (negotiation === current) await reportFailure(current.transferId);
+      current.tracksInstalled = true;
+      trace(current.transferId, 'tracks_replaced', current);
+      current.reportReady();
+    } catch (error) {
+      if (negotiation === current) await reportFailure(current.transferId, 'track_activation_failed', error);
     }
   }
 
   function unmutePlayback(current) {
     if (!current.tracksActive) return;
     audio.muted = false;
+    trace(current.transferId, 'playback_unmuted', current);
     onDiagnostic({ event: 'playback_unmuted', transferId: current.transferId, role });
     void postState(current.transferId, 'playback_unmuted').catch(() => {});
   }
@@ -110,9 +136,10 @@ export function createSpfHandoffPeer({
     await request('handoff/media', { transferId, state }, options);
   }
 
-  async function reportFailure(transferId) {
+  async function reportFailure(transferId, step = 'media_failed', error) {
     if (closed || !handoff || handoff.transferId !== transferId || terminalStates.has(handoff.status)) return;
     const state = handoff.status === 'connected' ? 'disconnected' : 'failed';
+    trace(transferId, step, negotiation, { errorName: error?.name });
     release();
     try {
       await postState(transferId, state);
@@ -127,17 +154,31 @@ export function createSpfHandoffPeer({
     const abort = new AbortController();
     const current = {
       transferId, stream, peer, abort, outgoing: [], audioStarted: false,
-      reported: false, remoteTrack: null, disconnectTimer: null,
+      reported: false, remoteTrack: null, disconnectTimer: null, startedAt: performance.now(),
     };
     negotiation = current;
     audio.muted = true;
 
+    trace(transferId, 'peer_created', current);
+
     function reportReady() {
-      if (negotiation !== current || current.reported || !current.descriptionSent || peer.connectionState !== 'connected' || !current.audioStarted || current.remoteTrack?.muted || current.remoteTrack?.readyState !== 'live') return;
+      if (negotiation !== current || !current.descriptionSent || peer.connectionState !== 'connected' ||
+          current.remoteTrack?.readyState !== 'live') return;
       if (!stream.getAudioTracks().some(track => track.readyState === 'live')) return;
-      current.reported = true;
-      onDiagnostic({ event: 'media_ready', transferId, role, incomingTrack: true, outgoingTrack: true });
-      postState(transferId, 'connected').catch(() => reportFailure(transferId));
+      const receiverReady = current.audioStarted && !current.remoteTrack.muted;
+      if (!current.reported) {
+        // A simulated peer can have a live but muted receiver until the scenario tracks replace the placeholders.
+        if (!receiverReady && !allowSilentSetup) return;
+        current.reported = true;
+        trace(transferId, 'transport_reported_ready', current);
+        onDiagnostic({ event: 'media_ready', transferId, role, incomingTrack: true, outgoingTrack: true });
+        postState(transferId, 'connected').catch(error => reportFailure(transferId, 'transport_report_failed', error));
+      }
+      if (current.tracksInstalled && !current.tracksActive && (receiverReady || !allowSilentSetup)) {
+        current.tracksActive = true;
+        trace(transferId, 'tracks_reported_active', current);
+        postState(transferId, 'tracks_active').catch(error => reportFailure(transferId, 'track_activation_failed', error));
+      }
     }
 
     current.reportReady = reportReady;
@@ -146,27 +187,45 @@ export function createSpfHandoffPeer({
       current.remoteTrack = event.track;
       current.receiver = event.receiver;
       audio.srcObject = new MediaStream([event.track]);
-      event.track.addEventListener('unmute', reportReady, { signal: abort.signal });
-      event.track.addEventListener('ended', () => reportFailure(transferId), { signal: abort.signal });
-      try {
-        await audio.play();
-        current.audioStarted = true;
+      trace(transferId, 'remote_audio_track', current);
+      event.track.addEventListener('unmute', () => {
+        trace(transferId, 'remote_audio_unmuted', current);
         reportReady();
-      } catch {
-        if (negotiation === current) await reportFailure(transferId);
+      }, { signal: abort.signal });
+      event.track.addEventListener('mute', () => trace(transferId, 'remote_audio_muted', current), { signal: abort.signal });
+      event.track.addEventListener('ended', () => reportFailure(transferId, 'remote_track_ended'), { signal: abort.signal });
+      try {
+        trace(transferId, 'audio_play_requested', current);
+        const starting = audio.play();
+        reportReady();
+        await starting;
+        if (negotiation !== current) return;
+        current.audioStarted = true;
+        trace(transferId, 'audio_play_started', current);
+        reportReady();
+      } catch (error) {
+        if (negotiation === current) await reportFailure(transferId, 'audio_play_failed', error);
       }
     });
+    for (const [name, step] of [
+      ['icegatheringstatechange', 'ice_gathering_changed'],
+      ['iceconnectionstatechange', 'ice_connection_changed'],
+      ['signalingstatechange', 'signaling_changed'],
+    ]) {
+      peer.addEventListener(name, () => trace(transferId, step, current), { signal: abort.signal });
+    }
     peer.addEventListener('connectionstatechange', () => {
       if (negotiation !== current) return;
+      trace(transferId, 'peer_connection_changed', current);
       clearTimeout(current.disconnectTimer);
       if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
-        void reportFailure(transferId);
+        void reportFailure(transferId, 'peer_connection_failed');
       } else if (peer.connectionState === 'disconnected') {
-        current.disconnectTimer = setTimeout(() => void reportFailure(transferId), 1_500);
+        current.disconnectTimer = setTimeout(() => void reportFailure(transferId, 'peer_connection_lost'), 1_500);
       } else {
         reportReady();
       }
-    });
+    }, { signal: abort.signal });
     const silentStream = new MediaStream();
     for (const track of liveTracks) {
       const silence = track.clone();
@@ -175,18 +234,20 @@ export function createSpfHandoffPeer({
       current.outgoing.push(outgoing);
       silentStream.addTrack(silence);
       outgoing.sender = peer.addTrack(silence, silentStream);
-      track.addEventListener('ended', () => reportFailure(transferId), { signal: abort.signal });
+      track.addEventListener('ended', () => reportFailure(transferId, 'local_track_ended'), { signal: abort.signal });
     }
     return current;
   }
 
   async function sendDescription(current, description) {
     await current.peer.setLocalDescription(description);
+    trace(current.transferId, 'local_description_set', current, { descriptionType: description.type });
     await gatherIce(current.peer, current.abort.signal);
     if (closed || current !== negotiation) throw abortError();
     const { type, sdp } = current.peer.localDescription;
     await request('handoff/signal', { transferId: current.transferId, description: { type, sdp } });
     current.descriptionSent = true;
+    trace(current.transferId, 'description_sent', current, { descriptionType: type });
     current.reportReady();
   }
 
@@ -197,12 +258,15 @@ export function createSpfHandoffPeer({
       if (role === 'caller' && description.type === 'offer' && !negotiation) {
         const current = prepare(transferId, microphone());
         await current.peer.setRemoteDescription(description);
+        trace(transferId, 'remote_description_set', current, { descriptionType: description.type });
         await sendDescription(current, await current.peer.createAnswer());
       } else if (role === 'operator' && description.type === 'answer' && negotiation && !negotiation.peer.remoteDescription) {
-        await negotiation.peer.setRemoteDescription(description);
+        const current = negotiation;
+        await current.peer.setRemoteDescription(description);
+        if (negotiation === current) trace(transferId, 'remote_description_set', current, { descriptionType: description.type });
       }
     } catch (error) {
-      if (error.name !== 'AbortError') await reportFailure(transferId);
+      if (error.name !== 'AbortError') await reportFailure(transferId, 'signaling_failed', error);
     }
   }
 
@@ -244,7 +308,9 @@ export function createSpfHandoffPeer({
         accepted = true;
         if (closed || handoff?.transferId !== transferId || terminalStates.has(handoff.status)) return;
         if (handoff.status === 'waiting') update({ ...handoff, status: 'connecting' });
+        trace(transferId, 'operator_audio_requested');
         stream = await operatorMicrophone();
+        trace(transferId, 'operator_audio_acquired');
         if (closed || handoff?.transferId !== transferId || handoff.status !== 'connecting') {
           stream.getTracks().forEach(track => track.stop());
           return;
@@ -253,7 +319,7 @@ export function createSpfHandoffPeer({
         await sendDescription(current, await current.peer.createOffer());
       } catch (error) {
         if (stream) stream.getTracks().forEach(track => track.stop());
-        if (accepted && error.name !== 'AbortError') await reportFailure(transferId);
+        if (accepted && error.name !== 'AbortError') await reportFailure(transferId, 'operator_setup_failed', error);
         if (!accepted) throw error;
       } finally {
         answering = false;

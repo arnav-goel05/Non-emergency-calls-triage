@@ -15,7 +15,6 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
   const events = [];
   const resumeWaiters = new Set();
   let snapshot;
-  let closingCallerCaptionIds;
   let position = 0;
   let status = 'playing';
   let remaining;
@@ -142,10 +141,6 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
     const play = { ...options, signal };
     function prepare() {
       if (step.live && !step.until?.(state())) throw missedLiveCheckpoint;
-      if (options.captureReply || options.closingReply) {
-        closingCallerCaptionIds = new Set(snapshot?.transcript?.filter(fragment => fragment.speaker === 'caller')
-          .map(fragment => fragment.eventId));
-      }
       for (const id of output.keys()) retiredOutput.add(id);
       output.clear();
     }
@@ -170,7 +165,7 @@ export function createSpfScenarioRunner({ script, voice, request, onStatus, answ
   }
 
   function state() {
-    return { snapshot, output: [...output.values()], events, closingCallerCaptionIds };
+    return { snapshot, output: [...output.values()], events };
   }
 
   function awaitingHandoffReview() {

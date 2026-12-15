@@ -1,9 +1,9 @@
 import { createPauseObserver } from './spf-observations.js';
-import { matchesLivePrompt, usesFixedLiveWording, verifiesLiveSpeech } from './spf-live-lines.js';
 import { createSpfReplayCapture } from './spf-replay-capture.js';
 
 const sampleMs = 40;
 const outputQuietMs = 1900;
+const routineDrainQuietMs = 950;
 const outputDrainMs = 240;
 const spontaneousCaptionToleranceMs = 240;
 const spontaneousCaptionLeadMs = 600;
@@ -55,7 +55,7 @@ export function createSpfPlaybackTracker(emit) {
   };
 }
 
-export function createLivePlaybackTracker(current, playback, scenarioOutput) {
+export function createLivePlaybackTracker(current, playback) {
   let spontaneous;
   function checkOnset() {
     if (Math.abs(spontaneous.lastReceipt - spontaneous.start) <= spontaneousCaptionToleranceMs) {
@@ -77,51 +77,39 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
       spontaneous = undefined;
     }
     const prompt = current.livePrompt;
-    if (prompt?.requested && event.state === 'started') {
-      prompt.segment = event.id;
-      prompt.firstAudible = prompt.lastAudible = current.context.currentTime * 1000;
-    }
-    if (prompt?.segment === event.id && event.state !== 'started') {
-      const matched = event.state === 'completed' && (usesFixedLiveWording(prompt.id)
-        ? verifiesLiveSpeech(prompt.id, prompt.text, current.nativeText)
-        : matchesLivePrompt(prompt, current.nativeText, { final: true }));
-      if (event.state !== 'completed' || matched) {
-        current.livePrompt = undefined;
-        current.speechIds.add(prompt.id);
-        const state = event.state === 'completed' ? 'completed' : event.state;
-        let confirmReply;
-        if (state === 'interrupted' && prompt.started && prompt.firstCaption && prompt.lastCaption) {
-          const cutoff = Math.min(current.context.currentTime * 1000, prompt.lastAudible + sampleMs);
-          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, cutoff, undefined, true);
-        }
-        if (state === 'completed' && prompt.firstCaption && prompt.lastCaption) {
-          confirmReply = current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, prompt.lastAudible + sampleMs, prompt.captionIds);
-        }
-        if (prompt.started || state === 'completed') {
-          if (!prompt.started) void playback(current, {
-            id: prompt.id, state: 'started', captionIds: prompt.captionIds,
-          }, current.nativeText);
-          const completion = playback(current, { id: prompt.id, state, reason: event.reason,
-            browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
-          if (typeof confirmReply === 'function') void completion.then(ok => { if (ok) confirmReply(); });
-        } else {
-          void playback(current, { id: prompt.id, state, reason: event.reason }, current.nativeText);
-        }
-      } else {
-        prompt.segment = undefined;
-        prompt.firstCaption = prompt.lastCaption = undefined;
-        prompt.captionIds = [];
+    if (event.state === 'started') {
+      void playback(current, event);
+      if (prompt?.requested) {
+        prompt.segment = event.id;
+        prompt.firstAudible = prompt.lastAudible = current.context.currentTime * 1000;
+        void playback(current, { id: prompt.id, state: 'started' });
       }
+      return;
+    }
+    if (prompt?.segment === event.id) {
+      current.livePrompt = undefined;
+      current.speechIds.add(prompt.id);
+      let confirmReply;
+      if (prompt.firstCaption && prompt.lastCaption) {
+        const end = Math.min(current.context.currentTime * 1000, prompt.lastAudible + sampleMs);
+        if (event.state === 'completed') {
+          confirmReply = current.replay?.providerTurn(
+            prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, end, prompt.captionIds);
+        } else if (event.state === 'interrupted') {
+          current.replay?.providerTurn(prompt.firstCaption, prompt.lastCaption, prompt.firstAudible, end, undefined, true);
+        }
+      }
+      const completion = playback(current, { id: prompt.id, state: event.state, reason: event.reason,
+        browserTimeMs: Math.round(performance.now()), captionIds: prompt.captionIds }, current.nativeText);
+      if (typeof confirmReply === 'function') void completion.then(ok => { if (ok) confirmReply(); });
     }
     void playback(current, event);
-    if (event.state !== 'started') current.nativeText = '';
+    current.nativeText = '';
   });
 
   function caption(event) {
     if (tracker.playing() || !current.local?.startedAt && !current.scenarioClip) {
       current.nativeText += event.delta;
-      const id = tracker.currentId();
-      if (id) scenarioOutput(current, { id, state: 'started' });
       const prompt = current.livePrompt;
       if (!prompt && event.delta.trim()) {
         spontaneous ??= {};
@@ -136,14 +124,6 @@ export function createLivePlaybackTracker(current, playback, scenarioOutput) {
         prompt.firstCaption ??= event.event_id;
         prompt.lastCaption = event.event_id;
         if (prompt.captionIds.length < 256) prompt.captionIds.push(event.event_id);
-      }
-      if (id && prompt?.segment === id && prompt.started) {
-        scenarioOutput(current, { id: prompt.id, state: 'started' }, current.nativeText);
-      }
-      if (id && prompt?.segment === id && !prompt.started &&
-          !usesFixedLiveWording(prompt.id) && matchesLivePrompt(prompt, current.nativeText)) {
-        prompt.started = true;
-        void playback(current, { id: prompt.id, state: 'started', captionIds: prompt.captionIds }, current.nativeText);
       }
     }
   }
@@ -488,7 +468,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         if (!current.speaking && now - current.micStart >= 120) {
           current.speaking = true;
           current.callerTurn += 1;
-          void media(current, 'speech_started', undefined, current.micStart);
+          void queued(current, 'media', { kind: 'media', state: 'speech_started', browserTimeMs: current.micStart, clip: current.scenarioInputClip }).catch(() => {});
         }
         if (current.speaking) current.lastCallerSpeech = now;
       } else if (now - current.lastMicSignal >= 270) {
@@ -516,10 +496,12 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         const callerMightStart = newProviderSegment && micSignal;
         const applicationHasFloor = current.local?.startedAt || current.local?.priority === 'urgent';
         const waitingToSpeak = newProviderSegment && !livePrompt?.requested &&
-          (livePrompt || current.providerSpeechHeld && !current.scenarioClosingReply);
+          (current.liveSpeech || current.providerSpeechHeld);
         if (waitingToSpeak && (remoteSignal || outputLevel > 0.003)) current.providerNeedsDrain = true;
+        const quietForDrain = current.synthetic && current.liveSpeech && livePrompt &&
+          !current.interruption && !current.tracker.playing() ? routineDrainQuietMs : outputQuietMs;
         const drainUntil = current.liveSpeech
-          ? Math.max(current.lastRemoteSignal, current.lastProviderCaption ?? -Infinity) + outputQuietMs
+          ? Math.max(current.lastRemoteSignal, current.lastProviderCaption ?? -Infinity) + quietForDrain
           : current.lastRemoteSignal + outputDrainMs;
         if (now >= drainUntil && outputLevel <= 0.003) {
           current.providerNeedsDrain = false;
@@ -545,6 +527,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           !current.providerClosed && !current.providerClosing && !current.providerLost && !current.remoteStalled &&
           !remoteAudio.paused && (!current.routineSpeechHeld || livePrompt.priority === 'urgent' && !livePrompt.deferDuringCallerTurn) &&
           !micSignal && current.micStart === undefined && !current.tracker.playing() &&
+          now >= (livePrompt.retryAfter ?? -Infinity) &&
           !current.providerNeedsDrain && outputLevel <= 0.003 &&
           (current.synthetic || now - current.lastCallerSpeech >= callerFloorMs) &&
           now - current.lastRemoteSignal >= outputDrainMs) {
@@ -553,7 +536,12 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
         current.providerNeedsDrain = false;
         current.interruption = undefined;
         muteProvider(current, false);
-        void queued(current, 'media', { kind: 'live-speech', id: livePrompt.id }).catch(() => {
+        void queued(current, 'media', { kind: 'live-speech', id: livePrompt.id }).then(result => {
+          if (current.livePrompt !== livePrompt || result?.outcome !== 'held') return;
+          livePrompt.requested = false;
+          livePrompt.retryAfter = performance.now() + outputDrainMs;
+          muteProvider(current, true);
+        }).catch(() => {
           if (current.livePrompt !== livePrompt) return;
           current.livePrompt = undefined;
           current.speechIds.add(livePrompt.id);
@@ -742,7 +730,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       scenarioClips: new Map(), scenarioClipNumber: 0,
       lastMicSignal: -Infinity, lastCallerSpeech: -Infinity, lastRemoteSignal: -Infinity, gateSequence: 0, callerTurn: 0,
     };
-    current.tracker = createLivePlaybackTracker(current, playback, scenarioOutput);
+    current.tracker = createLivePlaybackTracker(current, playback);
     run = current;
     onError('');
     onStatus(synthetic ? 'Preparing scenario audio…' : 'Requesting microphone…');
@@ -812,8 +800,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           const now = performance.now();
           current.tracker.noteProviderSpeech(now);
           current.lastProviderCaption = now;
-          if (current.liveSpeech && current.disclosed && current.providerMuted && !current.livePrompt?.requested &&
-              (current.livePrompt || current.providerSpeechHeld && !current.scenarioClosingReply)) {
+          if (current.liveSpeech && current.disclosed && current.providerMuted && !current.livePrompt?.requested) {
             current.providerNeedsDrain = true;
           }
           if ((synthetic || current.liveSpeech) && typeof event.delta === 'string' && !current.seenNativeCaptions.has(event.event_id)) {
@@ -951,7 +938,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     return run.syntheticOperator.stream;
   }
 
-  async function playScenarioClip(url, { signal, beforePlay, id, speaker, closingReply = false } = {}) {
+  async function playScenarioClip(url, { signal, beforePlay, id, speaker } = {}) {
     const current = run;
     if (!current?.synthetic || !current.mediaReady) throw new Error('The scenario audio connection is unavailable.');
     if (current.scenarioClip || current.scenarioOperatorClip) throw new Error('A scenario clip is already playing.');
@@ -973,13 +960,13 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       source.connect(current.syntheticOperator);
       if (current.replay) source.connect(current.replay.node, 0, 2);
     } else {
-      current.scenarioClosingReply = false;
       source.connect(current.syntheticInput);
       if (!id) source.connect(current.context.destination);
     }
     const playing = speaker === 'operator' ? 'scenarioOperatorClip' : 'scenarioClip';
     const replayId = id ?? `caller-clip:${++current.scenarioClipNumber}`;
     current[playing] = source;
+    if (speaker !== 'operator') current.scenarioInputClip = url === '/assets/spf-scenarios/recent-scam-transfer/transfer.mp3' ? 'scam-transfer' : undefined;
     try {
       await new Promise((resolve, reject) => {
         const cancel = () => {
@@ -1003,9 +990,9 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
       source.disconnect();
       current.replay?.endLocal(replayId);
       current[playing] = undefined;
+      if (speaker !== 'operator') current.scenarioInputClip = undefined;
       if (speaker !== 'operator') {
         current.lastMicSignal = -Infinity;
-        current.scenarioClosingReply = closingReply && !active.aborted;
       }
     }
   }

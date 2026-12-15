@@ -15,18 +15,59 @@
 .spf-scenario-options { display: grid; gap: 8px; margin-top: 14px; }
 .spf-scenario-options button { min-height: 44px; text-align: start; white-space: normal; }
 .spf-setup {
-  width: min(100%, 520px);
-  padding: clamp(18px, 4vw, 32px);
+  --home-card-padding: clamp(18px, 4vw, 32px);
+  display: grid;
+  gap: var(--gap);
+  flex: none;
+  width: min(100%, 960px);
+  padding: clamp(28px, 6vh, 64px) 0;
+  font-size: var(--dashboard-copy-size);
 }
-.spf-setup h1 { font-size: clamp(1.65rem, 3vw, 2rem); line-height: 1.1; }
+.spf-home-card { padding: var(--home-card-padding); }
+.spf .spf-setup h1 { font-size: clamp(1.875rem, 3vw, 2.5rem); line-height: 1.1; }
+.spf-setup p { margin: 8px 0 0; line-height: 1.45; }
+.spf-home-context {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.spf-home-context ul {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding-inline-start: 1.15em;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+.spf-home-context strong { color: var(--ink); }
+.spf-home-context a { color: var(--blue-dark); }
+
+@media (min-width: 760px) {
+  .spf-setup {
+    /* Both columns' inner padding contributes to the visible gap. */
+    column-gap: calc((var(--gap) + 2 * var(--home-card-padding)) * 1.15 - 2 * var(--home-card-padding));
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.spf-home-scenario-options {
+  gap: 12px;
+  margin-top: 22px;
+}
 .spf-home-scenario-options button {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 50.6px;
+  padding: 10px 16px;
   border-color: #dce7fb;
-  background: #f2f6ff;
+  background: var(--dashboard-card-surface);
+  font-size: var(--dashboard-copy-size);
 }
-.spf-home-scenario-options button:not(:disabled):hover { border-color: #b8cbf5; background: #e7efff; }
+.spf-home-scenario-options button:not(:disabled):hover {
+  border-color: #b8cbf5;
+  background: var(--dashboard-card-surface);
+}
 .spf-home-scenario-options button::before {
   content: "";
   border-block: 5px solid transparent;

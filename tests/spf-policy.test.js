@@ -186,7 +186,7 @@ for (const interrupted of [true, false]) {
     assert.equal(run.state.outcome.status, 'guidance-given');
     run.fragment('Thank you.');
     run.advance(3_300);
-    assert.equal(run.speech.at(-1).id, 'scam-evidence-answer:2');
+    assert.equal(run.speech.at(-1).id, 'server-thanks:3');
     run.fragment('Please help me prepare a police report draft.');
     run.advance(4_150);
     assert.equal(run.speech.at(-1).id, 'scam-report-amount');
@@ -1348,7 +1348,7 @@ test('a comma before the Tamil retention question preserves the records assertio
   }
 });
 
-test('SMRT sign-off only queues a closing when the provider has not replied to this turn', () => {
+test('SMRT sign-off queues one named server reply regardless of raw provider events', () => {
   for (const native of ['none', 'started', 'completed']) {
     const run = fixture({ liveSpeech: true });
     run.fragment('I left my bag on the North South Line MRT. Nobody took it.');
@@ -1362,7 +1362,7 @@ test('SMRT sign-off only queues a closing when the provider has not replied to t
     if (native === 'completed') run.playback('provider-3', 'completed');
     run.advance(1800);
     const closings = run.speech.filter(item => item.id.startsWith('lost-close:'));
-    assert.equal(closings.length, native === 'none' ? 1 : 0, native);
+    assert.equal(closings.length, 1, native);
   }
 });
 
@@ -1385,7 +1385,7 @@ test('mic records survive an unpunctuated Tamil question and a coordinated Engli
     const row = scamRows(run.state).find(row => row.label === 'Supporting records');
     assert.equal(row?.value, 'Chat and screenshot');
     assert.equal(row.evidence[0].text, statement);
-    assert.equal(run.speech.filter(item => item.id.startsWith('scam-close:')).length, nativeReply === 'none' ? 1 : 0, nativeReply);
+    assert.equal(run.speech.filter(item => item.id.startsWith('scam-close:')).length, nativeReply === 'started' ? 0 : 1, nativeReply);
   }
 });
 
@@ -1804,7 +1804,7 @@ test('an explicit goodbye after played neighbour guidance gets one reply and lea
     if (native === 'completed') run.playback('provider-3', 'completed');
     run.advance(5400);
     const replies = run.speech.filter(item => item.id.startsWith('neighbour-close:'));
-    assert.equal(replies.length, native === 'none' ? 1 : 0, native);
+    assert.equal(replies.length, native === 'started' ? 0 : 1, native);
     assert.equal(run.state.outcome.status, 'guidance-given');
     if (replies.length) {
       run.playback(replies[0].id, 'started');

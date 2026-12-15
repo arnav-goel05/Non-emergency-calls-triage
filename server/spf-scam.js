@@ -557,7 +557,7 @@ function captureReply(ledger, field, value, evidence) {
   }));
 }
 
-export function createScamIntake(ledger, { offerDraft = true, separateTamilBankIntro = false } = {}) {
+export function createScamIntake(ledger, { offerDraft = true, tamilDemo = false } = {}) {
   const playbackState = new Map();
   const questionRetries = new Set();
   let bankStatus = 'not-required';
@@ -567,6 +567,7 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
   let offerSuperseded = false;
   let tamil = false;
   let clarifyTransfer = false;
+  let retryUnclearTransfer = false;
   let consent;
   let consentEvidence = [];
   let draft = null;
@@ -649,8 +650,7 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
       if (bankInterruption) return null;
       return {
         kind: 'guidance', id: bankSpeechId(), revision,
-        text: tamil && !separateTamilBankIntro ? tamilBankIntro + ' ' + bankText : bankText,
-        ...(tamil && separateTamilBankIntro && bankAttempt === 1 && { intro: tamilBankIntro }),
+        text: tamil ? tamilBankIntro + ' ' + bankText : bankText,
         evidence: bankEvidence, sources: bankSources, ruleVersion,
       };
     }
@@ -683,8 +683,13 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
     const next = checklistQuestion(statusChecks, fields);
     const evidence = evidenceFrom(transferFact ?? fields[SCAM_FIELDS.transferStatus], account ?? fields[SCAM_FIELDS.accountCompromised]);
     if (next?.route === 'scam-check-transfer' && clarifyTransfer) {
+      const clarificationId = retryUnclearTransfer ? 'scam-check-transfer:clarify:unclear' : 'scam-check-transfer:clarify';
       return { ...question(next.route, 'பணம் அனுப்பினீங்களா?', evidence, revision),
-        id: 'scam-check-transfer:clarify', retry: true };
+        id: questionRetries.has(clarificationId) ? clarificationId + ':retry-1' : clarificationId, retry: true };
+    }
+    if (next?.route === 'scam-check-transfer' && retryUnclearTransfer) {
+      return { ...question(next.route, 'Just to confirm, did you send any money?', evidence, revision),
+        id: 'scam-check-transfer:repeat', retry: true };
     }
     if (next) return question(next.route, next.text, evidence, revision);
     return {
@@ -756,7 +761,7 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
     return true;
   }
 
-  function receive(current, { question: delivered, canConfirmDraft, speechStartMs, answeringQuestion } = {}) {
+  function receive(current, { question: delivered, canConfirmDraft, speechStartMs, answeringQuestion, classifyUnclear } = {}) {
     const questionId = delivered?.questionId;
     const before = decision();
     const text = normalise(callerAssertions(current.text));
@@ -780,7 +785,11 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
     if (/\p{Script=Tamil}{2,}|\bin Tamil\b/iu.test(consentText)) tamil = true;
     if (/\bin English\b/i.test(consentText) || !/\p{Script=Tamil}/u.test(consentText) &&
         /\b(?:I|we|my|our|please|can you|should|did|what|how)\b/i.test(consentText)) tamil = false;
-    if (answerField === SCAM_FIELDS.transferStatus && tamilFear.test(consentText)) clarifyTransfer = true;
+    if (answerField === SCAM_FIELDS.transferStatus && (tamilFear.test(consentText) ||
+        tamilDemo && /^(?:and )?(?:i(?:'m| am| feel) )(?:(?:really|very|so) )?(?:scared|afraid)[.! ]*$/i.test(consentText.trim()))) {
+      clarifyTransfer = true;
+      if (tamilDemo) tamil = true;
+    }
     const priorRevision = ledger.snapshot().revision;
     const englishTransferStart = !reply ? captureFacts(ledger, current, answerField) : undefined;
     const facts = tamilScamFacts(consentText, answerField === SCAM_FIELDS.transferStatus,
@@ -803,6 +812,15 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
         confirmDraft({ revision: draftAtReply, evidence, speechStartMs })) return true;
     if (bankRepeatRequest.test(text) || bankInterruption?.byCaller &&
         correctionPhrase.test(text) && ledger.snapshot().revision !== priorRevision) repeatBankGuidance();
+    const tamilQuestion = /^scam-check-transfer:clarify(?::retry-1)?$/.test(delivered?.id ?? '');
+    if ((classifyUnclear && (!clarifyTransfer || tamilQuestion) || tamilDemo && tamilQuestion) &&
+        answerField === SCAM_FIELDS.transferStatus && !answeringQuestion &&
+        !confirmed(ledger, SCAM_FIELDS.transferStatus) && !retryUnclearTransfer) {
+      if (classifyUnclear) return 'classify-transfer';
+      retryUnclearTransfer = true;
+      tamil = true;
+      return true;
+    }
     return Boolean(facts.length || currentOffer && optedIn);
   }
 
@@ -881,5 +899,36 @@ export function createScamIntake(ledger, { offerDraft = true, separateTamilBankI
     if (!readyEvidence && review && !review.rejected) review = null;
   }
 
-  return { decision, playback, confirmDraft, repeatBankGuidance, receive, snapshot, project, deactivate };
+  function resolveTransferClassification(current, result) {
+    const evidence = typeof result?.evidence === 'string' ? result.evidence.trim() : '';
+    const assertions = callerAssertions(current.text, { omitReportedClaims: true });
+    const start = evidence ? assertions.indexOf(evidence) : -1;
+    const denied = /^(?:no(?:pe)?\b|இல்லை)|அனுப்பல|\b(?:didn't|did not|never|haven't|have not) (?:send|transfer|pay)\b/iu;
+    const affirmative = /^(?:affirmative\b|yes\b|ஆமா|ஆம்)/iu;
+    const evidenceClause = callerClauses(assertions).find(clause => clause.start <= start && start < clause.end);
+    if (result?.action === 'denied' && evidenceClause && !evidenceClause.question &&
+        denied.test(evidence) && !uncertainWords.test(evidenceClause.text) &&
+        !/\b(?:he|she|they|you|someone|somebody) (?:didn't|did not|never|hadn't|haven't)\b/iu.test(evidenceClause.text)) {
+      captureReply(ledger, SCAM_FIELDS.transferStatus, 'not_transferred', current.evidence(start, start + evidence.length));
+    } else if (result?.action === 'confirmed' && evidenceClause && !evidenceClause.question &&
+        affirmative.test(evidence) && affirmative.test(assertions.trim()) && !uncertainWords.test(assertions) &&
+        !/\b(?:no|not|never|said|told|maybe|if)\b|அனுப்பல|இல்லை|சொன்ன/iu.test(current.text)) {
+      captureReply(ledger, SCAM_FIELDS.transferStatus, 'transferred', current.evidence(start, start + evidence.length));
+      offerSuperseded = true;
+    } else if (!clarifyTransfer && (result?.language === 'ta' ||
+        result?.language !== 'en' && (tamil || tamilDemo))) {
+      clarifyTransfer = true;
+      tamil = true;
+    } else {
+      retryUnclearTransfer = true;
+      if (clarifyTransfer) tamil = true;
+    }
+  }
+
+  function retryTamilQuestion(id) {
+    if (!/^scam-check-transfer:clarify(?::unclear)?$/.test(id) || questionRetries.has(id)) return false;
+    questionRetries.add(id);
+    return true;
+  }
+  return { decision, playback, confirmDraft, repeatBankGuidance, receive, snapshot, project, deactivate, resolveTransferClassification, retryTamilQuestion };
 }

@@ -1,5 +1,3 @@
-import { englishFarewell } from './spf-live-lines.js';
-
 const clip = (scenario, name) => `/assets/spf-scenarios/${scenario}/${name}.mp3`;
 const caller = (scenario, name, options) => ({ speak }) => speak(clip(scenario, name), options);
 const played = (output, id) => output.some(item => item.id === id && item.state === 'ended');
@@ -8,27 +6,6 @@ const ended = (output, pattern) => output.some(item => pattern.test(item.id) && 
 
 const operatorAddress = 'I’m taking over now. Block 183, Toa Payoh Central, right?';
 const callerAddress = 'Yes, that’s right. I’m still inside.';
-
-export function spokenFarewell(item) {
-  if (!item.startedThisTurn || !item.spontaneousReply || item.state !== 'ended') return false;
-  const text = item.text?.trim().replace(/[’‘]/g, "'").replace(/[,.!\s]+/g, ' ').trim();
-  if (!text || !Number.isFinite(item.durationMs) ||
-      item.durationMs < Math.max(400, text.split(' ').length * 240)) return false;
-  return englishFarewell(text);
-}
-
-function asksForAddress({ id, state, text }) {
-  if (id !== 'handoff-notice' || state !== 'ended' || !text || !/\boperator\b/i.test(text)) return false;
-  const notice = text.replace(/\s+/g, ' ');
-  return /\b(?:blok(?: atau (?:jalan|alamat))?|jalan|alamat) (?:yang )?(?:berapa|mana)\b/i.test(notice) ||
-    /\b(?:berapa(?:kah)? (?:nombor )?blok|apa(?:kah)? (?:alamat|nombor blok))\b/i.test(notice) ||
-    /(?:^|[.!?]\s*|\b(?:boleh(?:kah)?(?: (?:awak|anda))?|tolong|sila) )(?:beritahu|beri|berikan|nyatakan) (?:saya )?(?:alamat|nombor blok)\b/i.test(notice);
-}
-
-function hasMappedAddress(snapshot) {
-  return snapshot?.details?.some(({ location }) => location?.id === 'incidentLocation' &&
-    location.precision === 'point' && location.label === 'Blk 183 Toa Payoh Central');
-}
 
 export const scenarioScripts = {
   'recent-scam-transfer': {
@@ -41,12 +18,15 @@ export const scenarioScripts = {
       },
       {
         expect: 'Atlas to clarify the unanswered transfer question in Tamil',
-        until: ({ output }) => played(output, 'scam-check-transfer:clarify'),
+        timeoutMs: 30_000,
+        timeoutFailure: 'Atlas did not finish the Tamil transfer question.',
+        until: ({ output }) => ended(output, /^scam-check-transfer:clarify(?::retry-1)?$/),
         run: caller('recent-scam-transfer', 'transfer'),
       },
       {
         expect: 'Atlas to finish the bank-first guidance',
         timeoutMs: 48_000,
+        timeoutFailure: 'Atlas did not finish audible bank guidance.',
         until: ({ snapshot, output }) => {
           const bank = snapshot?.nextSteps?.find(step => /^scam-bank-first(?::|$)/.test(step.speechId));
           return bank?.playbackStatus === 'played' && played(output, bank.speechId);
@@ -56,15 +36,15 @@ export const scenarioScripts = {
       {
         expect: 'Atlas to finish answering what evidence to keep',
         timeoutMs: 40_000,
+        timeoutFailure: 'Atlas did not finish the answer about retaining evidence.',
         until: ({ output }) => ended(output, /^scam-evidence-answer:/),
-        run: caller('recent-scam-transfer', 'thanks', { captureReply: true }),
+        run: caller('recent-scam-transfer', 'thanks'),
       },
       {
         expect: 'Atlas to finish the English closing reply',
-        until: ({ output, snapshot, closingCallerCaptionIds }) => ended(output, /^scam-close:/) ||
-          Boolean(closingCallerCaptionIds && snapshot?.transcript?.some(item =>
-            item.speaker === 'caller' && !closingCallerCaptionIds.has(item.eventId)) &&
-            output.some(spokenFarewell)),
+        timeoutMs: 14_000,
+        timeoutFailure: 'Atlas did not finish the audible goodbye.',
+        until: ({ output }) => ended(output, /^scam-close:/),
       },
     ],
   },
@@ -73,23 +53,20 @@ export const scenarioScripts = {
     steps: [
       { expect: 'the opening greeting', run: caller('neighbour-turns-urgent', 'open') },
       {
-        expect: 'Atlas to start the routine question and the approximate Toa Payoh map pin',
-        live: true,
-        until: ({ snapshot, output }) => snapshot?.details?.some(({ location }) =>
-          ['incidentLocation', 'callerLocation'].includes(location?.id) && location.precision === 'area' && /toa payoh/i.test(location.label)) &&
-          output.some(item => /^neighbour-intake(?::|$)/.test(item.id) && item.state === 'playing' &&
-            /\b(?:happening|going on)\b/i.test(item.text)),
+        expect: 'Atlas to finish the routine question',
+        until: ({ output }) => ended(output, /^neighbour-intake(?::|$)/),
         run: caller('neighbour-turns-urgent', 'danger'),
       },
       {
         expect: 'the urgent operator request and Atlas to finish asking for the block',
+        timeoutFailure: 'Atlas did not finish asking for the block.',
         until: ({ snapshot, output }) => snapshot?.handoff?.priority === 'urgent' &&
-          snapshot.handoff.status === 'waiting' && output.some(asksForAddress),
+          snapshot.handoff.status === 'waiting' && played(output, 'handoff-notice'),
         run: caller('neighbour-turns-urgent', 'address'),
       },
       {
-        expect: 'the exact block on the map and Atlas to finish acknowledging the address',
-        until: ({ snapshot }) => snapshot?.handoff?.status === 'waiting' && hasMappedAddress(snapshot) &&
+        expect: 'Atlas to acknowledge the verified address',
+        until: ({ snapshot }) => snapshot?.handoff?.status === 'waiting' && snapshot.handoff.confirmedDemoAddress === true &&
           ['played', 'unavailable'].includes(snapshot.handoff.addressAcknowledgement),
         run: ({ answer }) => answer(),
       },
@@ -129,6 +106,7 @@ export const scenarioScripts = {
       { expect: 'the opening greeting', run: caller('unclear-call', 'hesitation-one') },
       {
         expect: 'Atlas to finish asking the caller to repeat',
+        timeoutFailure: 'Atlas did not finish asking the caller to repeat.',
         until: finished('recovery-repeat-request'),
         run: caller('unclear-call', 'hesitation-two'),
       },

@@ -14,6 +14,8 @@ import { asksForVoiceGuidance, mentionsScamRecords, voiceGuidanceForQuestion } f
 import { createScamIntake, isScamIntake } from './spf-scam.js';
 
 const quietClock = { setTimeout, clearTimeout };
+const audioFailure = event => event.state === 'stalled' &&
+  ['audio_unavailable', 'playback_timeout', 'media_stall'].includes(event.reason);
 const correction = /\b(?:actually|sorry|correction|i mean|rather|instead|wait|hang on|not)\b/i;
 const neighbourCue = /\b(?:neighbou?rs?|jiran|next door|(?:shouting|noise) (?:in the corridor|outside my flat))\b/i;
 const neighbourComplaint = /^(?:(?:my|our|the) neighbou?rs?|(?:the )?(?:people|person) next door)\s+(?:(?:is|are|was|were|keeps?|has been|have been)\s+)?(?:shouting|yelling|banging|quarrelling|making (?:a racket|noise)|playing loud music)\b/i;
@@ -24,6 +26,25 @@ const unresolvedTopic = /\b(?:maybe|might|could be|heard about|example|training|
 const recoveryPreface = /^(?:(?:hi|hello|sorry|ah+|uh+|um+)[\s.…,!?\p{Dash}]+){1,5}/iu;
 const incompleteRequest = /^(?:it(?:'s| is) about what happened at|i(?:'m| am) (?:calling|trying to call) (?:about|because)|i (?:need|want) (?:to|help with)|can you help (?:me )?with)[\s.…,!?\p{Dash}]*$/iu;
 const vagueAssistance = /^(?:i (?:need|want) (?:some )?help|can you help (?:me|us)|(?:i think )?there (?:is|might be|may be|could be) (?:a problem|something wrong))[\s.!?]*$/i;
+const transferActions = [
+  { id: 'confirmed', description: 'The caller confirms their own completed transfer. A direct affirmative with a payment method or elapsed time counts.', requiresEvidence: true },
+  { id: 'denied', description: 'The caller explicitly denies sending money. Use the latest correction.', requiresEvidence: true },
+  { id: 'clarify', description: 'Ask if the caller sent money. Fear, uncertainty, a third party’s claim, payment instructions, and a payment method alone leave the answer open.' },
+];
+const urgentHandoffAction = {
+  id: 'start-urgent-handoff',
+  description: 'Start the urgent operator handoff. Quote a direct, current caller assertion of immediate danger, including the person at risk and the words indicating what is happening now. Exclude speculation, denials, past events, and quoted or hypothetical examples.',
+  requiresEvidence: true,
+};
+const ordinaryHandoffAction = {
+  id: 'start-ordinary-handoff',
+  description: 'Connect the caller to an operator when they ask to be put through to a person. Quote their request.',
+  requiresEvidence: true,
+};
+const safetyQuestionAction = {
+  id: 'check-immediate-danger',
+  description: 'Ask whether anyone is in immediate danger now when the caller raises a possible safety concern and the evidence does not establish its immediacy.',
+};
 const clarification = { id: 'clarify-request', kind: 'question', text: 'What do you need help with?' };
 const jokeCue = /\b(?:just kidding|only kidding|just joking|only joking|this is (?:just |only )?a prank|made (?:that|it) up)\b/i;
 const unclearCue = /^\s*(?:(?:\[\s*(?:inaudible|unintelligible|unclear)\s*\]|\(\s*(?:inaudible|unintelligible|unclear)\s*\)|uh+|um+|hm+|ah+|eh+|erm+|mm+|huh|mhm|ahem|inaudible|unintelligible)(?:[,?.!…\p{Dash}\s]+|$))+$/iu;
@@ -96,6 +117,7 @@ export function createSpfPolicy(call, {
   recovery: recoverySettings,
   handoff: handoffSettings,
   resolveLocation,
+  resolveTurn,
 } = {}) {
   const ledger = createEvidenceLedger();
   const locations = createSpfLocationProjection({ resolve: resolveLocation, onChange: () => project() });
@@ -122,7 +144,7 @@ export function createSpfPolicy(call, {
   const lostPlayback = createLostPropertyPlayback(ledger, (event, { guidanceId, revision, reason }) =>
     call.diagnostic(`policy.${event}`, { id: guidanceId, revision, reason }));
   const scamDemo = call.snapshot().scenario?.id === 'recent-scam-transfer';
-  const scam = createScamIntake(ledger, { offerDraft: !scamDemo, separateTamilBankIntro: scamDemo });
+  const scam = createScamIntake(ledger, { offerDraft: !scamDemo, tamilDemo: scamDemo });
   const pending = new Map();
   const delegates = new Map();
   const lastQuestions = new Set();
@@ -148,12 +170,15 @@ export function createSpfPolicy(call, {
   let urgentRequested = false;
   let neighbourResumptions = 0;
   let neighbourRetry = false;
-  let nativeReplyUtterance;
   let pendingForm;
+  let pendingResolution;
+  let clarificationSpeech;
+  let correctionCaptionDeadline;
   let completedFormUtterance;
   let referralUtterance;
   let mandarin = false;
   let mentionedRecords = false;
+  let lastCourtesy;
 
   function schedule(callback, wait) {
     const timer = clock.setTimeout(callback, wait);
@@ -186,18 +211,15 @@ export function createSpfPolicy(call, {
 
   function scheduleDecision(decision, localized) {
     if (localized) referralUtterance = utterance;
-    const next = { ...decision };
+    const next = { ...decision, ...(localized && { spokenText: localized }) };
     spoken.set(next.id, next);
     if (domain !== 'lost' && next.kind === 'question') lastQuestions.add(next.text);
     currentSpeech = next;
     call.diagnostic('policy.decision_scheduled', { id: next.id, revision: next.revision });
     let language;
     if (scamDemo && domain === 'scam') {
-      if (next.intro) call.speak({
-        id: 'scam-bank-language-transition', text: next.intro, language: 'ta', deferDuringCallerTurn: true,
-      });
-      if (next.id === 'scam-check-transfer:clarify') language = 'ta';
-      else if (/^(?:scam-check-transfer|scam-bank-first)(?::|$)/.test(next.id)) language = 'en';
+      if (next.id.startsWith('scam-check-transfer:clarify')) language = 'ta';
+      else if (/^(?:scam-check-transfer|scam-bank-first)(?::|$)/.test(next.id) && !/\p{Script=Tamil}/u.test(next.text)) language = 'en';
     }
     if (neighbourDemo && next.route === 'neighbour-intake') language = 'en';
     call.speak({ ...next, text: localized || next.text, ...(language && { language }), deferDuringCallerTurn: true });
@@ -345,6 +367,76 @@ export function createSpfPolicy(call, {
     urgentRequested = handoff.requestImmediateDanger(current.evidence(clause.start, clause.end));
   }
 
+  function resolveAmbiguity({ current, question, actions, clip }, apply) {
+    const controller = new AbortController();
+    pendingResolution = controller;
+    const thisUtterance = utterance;
+    const thisDomain = domain;
+    call.diagnostic('policy.luna_started', {});
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5500)]);
+    const finish = result => {
+      if (pendingResolution !== controller || !active || utterance !== thisUtterance || callerStream !== undefined ||
+          pending.size || domain !== thisDomain || handoff.ownsConversation()) return;
+      pendingResolution = undefined;
+      call.diagnostic('policy.luna_finished', {});
+      apply(actions.some(action => action.id === result?.action) ? result : undefined);
+    };
+    Promise.resolve().then(() => resolveTurn({ text: current.text, question: question?.spokenText ?? question?.text, actions, signal, clip }))
+      .then(finish, () => finish(undefined));
+  }
+
+  function clarifyTurn(current, question, unverifiedGuidance, evidenceIds) {
+    const actions = [{ id: 'clarify', description: 'Ask the caller to clarify what they need help with.' }];
+    if (question) actions.push({ id: 'repeat-question', description: 'Ask the pending question again when the caller seems to be trying to answer it.' });
+    if (unverifiedGuidance) actions.push({ id: 'unverified-guidance', description: 'Say Atlas could not verify the answer and offer help from the demo operator.' });
+    const checkSafety = domain === 'neighbour' && handoff.canCheckSafety();
+    if (domain === 'neighbour') actions.push(urgentHandoffAction, ordinaryHandoffAction);
+    if (checkSafety) actions.push(safetyQuestionAction);
+    resolveAmbiguity({ current, question, actions }, result => {
+      if (result?.action === urgentHandoffAction.id || result?.action === ordinaryHandoffAction.id) {
+        const urgent = result.action === urgentHandoffAction.id;
+        const cited = handoff.handoffProposalEvidence(current.text, result.evidence, urgent ? 'urgent' : 'ordinary');
+        if (cited) {
+          const evidence = current.evidence(cited.start, cited.end);
+          const started = urgent ? handoff.requestImmediateDanger(evidence) : handoff.request({
+            priority: 'ordinary', reason: 'Caller asked to speak with a person',
+            evidenceIds: evidence.map(ref => ref.eventId), evidence,
+          });
+          if (started) {
+            if (urgent) {
+              urgentRequested = true;
+              urgentIntake.capture(current, { urgent: true });
+              projectNeighbour();
+            }
+            return;
+          }
+        }
+      }
+      const needsSafetyCheck = result?.action === urgentHandoffAction.id || result?.action === safetyQuestionAction.id;
+      if (needsSafetyCheck && handoff.checkUnconfirmedSafety(evidenceIds)) {
+        recovery.stopSilence('handoff');
+        return;
+      }
+      const repeat = result?.action === 'repeat-question' && question;
+      const guidance = unverifiedGuidance && result?.action === 'unverified-guidance';
+      const id = 'luna-clarification:' + utterance;
+      const text = guidance
+        ? 'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.'
+        : repeat ? question.spokenText ?? question.text
+          : needsSafetyCheck ? 'Is anyone in immediate danger right now?' : clarification.text;
+      const language = ['ta', 'en', 'zh', 'ms'].includes(result?.language) ? result.language : undefined;
+      if (call.speak({ id, text, language, deferDuringCallerTurn: true })) {
+        clarificationSpeech = { id, question: repeat || undefined };
+      }
+    });
+  }
+
+  function speakCourtesy(prefix, text, kind) {
+    if (call.speak({ id: prefix + ':' + utterance, text, language: 'en', deferDuringCallerTurn: true })) {
+      lastCourtesy = kind;
+    }
+  }
+
   function processExcerpt() {
     const fragments = orderedFragments();
     const last = fragments.at(-1);
@@ -410,7 +502,7 @@ export function createSpfPolicy(call, {
     }
     const noise = providerNoiseCue.test(current.text.trim());
     if (noise && (!speechActivity || !fragments.every(fragment => fragment.speechActivity === speechActivity))) return;
-    const recoveryText = text.replace(embeddedNoise, ' ').trim().replace(/\s+/g, ' ');
+    const recoveryText = text.replace(embeddedNoise, ' ').trim().replace(/^[.…,!?\p{Dash}\s]+/u, '').replace(/\s+/g, ' ');
     if (noise || unclearCue.test(recoveryText) || incompleteRequest.test(recoveryText.replace(recoveryPreface, ''))) {
       const assessment = { ...analysis, intent: 'unclear_speech' };
       if (recovery.assess(assessment)) return;
@@ -419,6 +511,18 @@ export function createSpfPolicy(call, {
         return;
       }
     } else if (text) recovery.resume(analysis);
+    const greeting = /^(?:hello|hi|hey|good morning|good afternoon|good evening)[.! ]*$/i.test(recoveryText);
+    const thanks = /^(?:thanks|thank you)(?: for your help)?[.! ]*$/i.test(recoveryText);
+    const goodbye = /^(?:bye|goodbye)[.! ]*$/i.test(recoveryText);
+    if (call.liveSpeech && !speechActivity && (greeting && lastCourtesy === 'greeting' ||
+        thanks && ['thanks', 'goodbye'].includes(lastCourtesy) || goodbye && lastCourtesy === 'goodbye')) return;
+    if (!greeting && !thanks && !goodbye) lastCourtesy = undefined;
+    if (call.liveSpeech && greeting) {
+      speakCourtesy('server-greeting', 'Hello. How can I help you?', 'greeting');
+      return;
+    }
+    const previousDomain = domain;
+    const priorRevision = ledger.snapshot().revision;
     const nextDomain = domain ? correctedDomain(current.text)
       : isScamIntake(text) ? 'scam'
       : identifiesMrtLoss(text) ? 'lost'
@@ -451,30 +555,51 @@ export function createSpfPolicy(call, {
         mention.id === line.value && /\p{Script=Han}/u.test(text.slice(mention.start, mention.end)));
       if (chineseLine || asksMandarinForm(text) || mrtCorrection.test(text) || /(?:被偷|地铁|地鐵|我坐|我搭|我在|下车|下車|中文|华语|華語)/u.test(text)) mandarin = true;
       if (/\bin English\b|\b(?:I|we|please|what|how|thanks for)\b/i.test(text) && !/\p{Script=Han}/u.test(text)) mandarin = false;
-      if (stationReply) lastCompletedQuestion = undefined;
+      if (stationReply && ledger.get('mrtAlightingStation')?.status === 'confirmed') lastCompletedQuestion = undefined;
     } else if (domain === 'neighbour') {
       urgentIntake.capture(current, { urgent: false, ...safety });
     }
+    let consumed;
     const next = call.liveSpeech && domain === 'lost' ? evaluateLostProperty(ledger) : undefined;
     const answer = call.liveSpeech && voiceGuidanceForQuestion(current.text, domain,
       domain === 'neighbour' ? urgentIntake.referral() : next, previousRecords);
     if (domain === 'scam') {
       mentionedRecords = call.liveSpeech && !answer && mentionsScamRecords(callerAssertions(current.text, { omitReportedClaims: true }));
-      const consumed = scam.receive(current, {
+      consumed = scam.receive(current, {
         question: afterQuestion ? question : undefined,
         canConfirmDraft: followsBrowserPlayback,
         answeringQuestion: Boolean(answer),
         speechStartMs: speechStart,
+        classifyUnclear: Boolean(resolveTurn),
       });
-      if (consumed) lastCompletedQuestion = undefined;
+      if (consumed && consumed !== 'classify-transfer') lastCompletedQuestion = undefined;
+      if (consumed === 'classify-transfer') {
+        resolveAmbiguity({ current, question, actions: transferActions, clip: speechActivity?.clip }, result => {
+          lastCompletedQuestion = undefined;
+          let citedTurn = current;
+          if (result?.recoveredText && speechActivity?.clip === 'scam-transfer') {
+            const recovered = call.recordRecoveredCaption?.({ text: result.recoveredText,
+              offsetMs: fragments[0].offsetMs, endMs: last.endMs ?? last.offsetMs });
+            if (recovered) {
+              ledger.appendFragment({ ...recovered, streamId, sequence: fragmentSequence++ });
+              citedTurn = excerpt([recovered]);
+            } else {
+              result = undefined;
+            }
+          }
+          scam.resolveTransferClassification(citedTurn, result);
+          project();
+        });
+        return;
+      }
     }
     if (domain) project();
     if (call.liveSpeech) {
       if (domain === 'lost' && next?.route === 'sbs-transit' && (stationReply || answer)) {
         const station = ledger.get('mrtAlightingStation');
         const exit = station?.status === 'confirmed' ? station.value : null;
-        if (stationReply || (mandarin && exit && asksMandarinForm(text))) {
-          const journey = exit ? ` The caller got off at ${exit}. Explain that they can include it as their exit station.` : '';
+        if (exit && (stationReply || mandarin && asksMandarinForm(text))) {
+          const journey = ` You can include ${exit} as your exit station.`;
           speakForm({ id: 'lost-form-answer:' + utterance + (mandarin ? ':zh' : ''),
             ...(!mandarin && { language: 'en' }),
             text: mandarin ? mandarinForm(exit) : question.text + journey, deferDuringCallerTurn: true });
@@ -487,27 +612,44 @@ export function createSpfPolicy(call, {
           text: mandarin ? mandarinStation : 'Where did you get off?', deferDuringCallerTurn: true }, answer);
         return;
       }
-      const canClose = !currentSpeech && nativeReplyUtterance !== utterance;
+      const canClose = !currentSpeech;
       const finishedLostGuidance = domain === 'lost' && (lostPlayback.getOutcome() ||
         completedFormUtterance === utterance - 1 && next?.route === 'sbs-transit');
       if (finishedLostGuidance && canClose && !mandarin &&
           /\b(?:thanks for|thank you for|(?:thank you|thanks)[, ]+goodbye|i(?:'| wi)ll do that)\b/i.test(text) && !text.includes('?')) {
-        call.speak({ id: 'lost-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
+        speakCourtesy('lost-close', 'You’re welcome. Happy to help.', 'goodbye');
         return;
       }
       if (domain === 'scam' && canClose && !answer && !recovery.hasActivePlayback() && scam.snapshot().bank.status === 'advice-delivered' &&
           /\b(?:i(?:’|'| wi)ll|i am going to|i['’]m going to) (?:keep (?:them|both|it) and )?(?:call|contact|ring|phone) (?:them|(?:my |the )?bank)\b/i.test(callerAssertions(current.text, { omitReportedClaims: true }))) {
-        call.speak({ id: 'scam-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
+        speakCourtesy('scam-close', 'You’re welcome. Take care.', 'goodbye');
         return;
       }
       if (domain === 'neighbour' && canClose && !answer && !recovery.hasActivePlayback() &&
           call.snapshot().outcome?.status === 'guidance-given' &&
           /^(?:(?:thanks|thank you)(?: for explaining)?[,.!\s]+)?(?:goodbye|bye)[.!]*$/i.test(current.text.trim())) {
-        call.speak({ id: 'neighbour-close:' + utterance, text: 'You’re welcome. Take care.', deferDuringCallerTurn: true });
+        speakCourtesy('neighbour-close', 'You’re welcome. Take care.', 'goodbye');
+        return;
+      }
+      if (!answer && !currentSpeech && !recovery.hasActivePlayback() && thanks) {
+        speakCourtesy('server-thanks', 'You’re welcome. Happy to help.', 'thanks');
+        return;
+      }
+      if (!answer && !currentSpeech && goodbye) {
+        speakCourtesy('server-goodbye', 'Goodbye. Take care.', 'goodbye');
         return;
       }
       if (answer && domain === 'neighbour' && currentSpeech?.id === answer.id) return;
-      if (!answer && (currentSpeech || !asksForVoiceGuidance(current.text))) return;
+      if (!answer) {
+        const unverifiedGuidance = asksForVoiceGuidance(current.text);
+        if (currentSpeech) return;
+        if (resolveTurn && text && !consumed && previousDomain === domain &&
+            (domain === 'neighbour' || priorRevision === ledger.snapshot().revision) && !recovery.hasActivePlayback()) {
+          clarifyTurn(current, afterQuestion ? question : undefined, unverifiedGuidance, evidenceIds);
+          return;
+        }
+        if (!unverifiedGuidance) return;
+      }
       const reply = answer?.text ??
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
       const id = domain === 'scam' && answer ? (answer.tamil ? 'scam-evidence-answer:ta:' : 'scam-evidence-answer:') : 'caller-answer:';
@@ -519,6 +661,20 @@ export function createSpfPolicy(call, {
   function flush() {
     captionTimer = undefined;
     if (active && callerStream === undefined) {
+      if (domain === 'lost' && pending.size) {
+        const text = excerpt(orderedFragments()).text.trim();
+        const unfinishedDenial = text.match(/[，,]\s*(?:不是|并非|並非)\s*([^，,。！？.!?;；\n]{0,12})$/u);
+        if (unfinishedDenial && findMrtLines(text.slice(0, unfinishedDenial.index)).length &&
+            !findMrtLines(unfinishedDenial[1]).length) {
+          correctionCaptionDeadline ??= clock.now() + noCaptionMs;
+          const remaining = correctionCaptionDeadline - clock.now();
+          if (remaining > 0) {
+            captionTimer = schedule(flush, remaining);
+            return;
+          }
+        }
+      }
+      correctionCaptionDeadline = undefined;
       processExcerpt();
       recovery.settleCaptions();
       if (projectAfterUtterance) {
@@ -574,15 +730,23 @@ export function createSpfPolicy(call, {
   }
 
   function canRetryLostSpeech(event, started, requestedAt) {
-    return event.state === 'stalled' && !started && !event.id.endsWith(':retry-1') &&
+    return audioFailure(event) && !started && !event.id.endsWith(':retry-1') &&
       active && domain === 'lost' && !handoff.ownsConversation() &&
       requestedAt === utterance && !pending.size && callerStream === undefined && !firstExcerptActivity &&
       evaluateLostProperty(ledger)?.route === 'sbs-transit';
   }
 
   function onPlayback(event) {
-    if (event.state === 'started' && event.id?.startsWith('provider-') && (pending.size || firstExcerptActivity)) {
-      nativeReplyUtterance = utterance + 1;
+    if (clarificationSpeech?.id === event.id) {
+      if (event.state === 'started') {
+        clarificationSpeech.started = true;
+        lastCompletedQuestion = undefined;
+      } else {
+        if (event.state === 'completed' && clarificationSpeech.question) {
+          lastCompletedQuestion = completedQuestion(clarificationSpeech.question, event);
+        }
+        clarificationSpeech = undefined;
+      }
     }
     if (pendingForm?.command.id === event.id) {
       if (event.state === 'started') {
@@ -593,13 +757,11 @@ export function createSpfPolicy(call, {
         pendingForm = undefined;
         if (event.state === 'completed' && form.started) {
           if (form.question) {
-            lastCompletedQuestion = completedQuestion({ ...form.question, id: event.id, route: 'form-station' }, event);
+            lastCompletedQuestion = completedQuestion({ ...form.question, id: event.id, route: 'form-station', spokenText: form.command.text }, event);
           } else {
             completedFormUtterance = form.utterance;
           }
-        } else if ((event.reason === 'audio_unavailable' ||
-            form.command.language === 'en' && event.reason === 'playback_timeout') &&
-            canRetryLostSpeech(event, form.started, form.utterance)) {
+        } else if (canRetryLostSpeech(event, form.started, form.utterance)) {
           speakForm({ ...form.command, id: event.id + ':retry-1' }, form.question);
         }
       }
@@ -636,29 +798,42 @@ export function createSpfPolicy(call, {
       else project();
     } else if (domain === 'lost' && lostPlayback.interrupt(next.id, event.reason ?? event.state)) {
       if (next.kind === 'guidance' && !pendingForm && !currentSpeech &&
-          event.id.endsWith(':zh') && event.reason === 'audio_unavailable' &&
+          event.id.endsWith(':zh') &&
           canRetryLostSpeech(event, next.started, referralUtterance)) {
         const retry = lostPlayback.retryUnheardReferral(next.id);
         if (retry) scheduleDecision(retry, mandarinReferral);
       }
       if (active && next.kind === 'guidance' && event.reason !== 'superseded') project();
       if (!handoffActive && lostPlayback.relevantQuestion(next) &&
-          (event.reason === 'local_interruption' || event.state === 'stalled')) {
+          (event.reason === 'local_interruption' || !next.started && audioFailure(event))) {
         projectAfterUtterance = true;
         if (callerStream === undefined) settleCaption();
       }
     } else if (domain === 'scam') {
-      const safetyInterruption = event.reason === 'safety_check';
+      const resumeUnheard = event.reason === 'safety_check' && !next.started;
       const retry = next.kind === 'question' && !next.started && !next.retry &&
-        (safetyInterruption || !handoffActive && event.state === 'stalled');
+        (resumeUnheard || !handoffActive && audioFailure(event));
       if (scam.playback({ ...event, questionId: next.questionId, retry }) && !handoffActive) call.update(scam.project());
-      if (retry && !handoffActive) scheduleQuestionFallback();
+      const canRetryDemoSpeech = scamDemo && !next.started && audioFailure(event) && !handoffActive && callerStream === undefined && !pending.size;
+      const retryDemoSpeech = canRetryDemoSpeech && (scam.retryTamilQuestion(event.id) ||
+        event.id === 'scam-bank-first' && scam.repeatBankGuidance());
+      if (retryDemoSpeech || retry && !handoffActive) scheduleQuestionFallback();
     } else if (!handoffActive && domain === 'neighbour' && next.kind === 'guidance') {
       projectNeighbour();
     } else if (!handoffActive && domain === 'neighbour' && next.route === 'neighbour-intake' &&
-        !next.started && !next.retry && event.state === 'stalled') {
+        !next.started && !next.retry && audioFailure(event)) {
       neighbourRetry = true;
       scheduleQuestionFallback();
+    }
+  }
+
+  function cancelPendingResolution() {
+    pendingResolution?.abort();
+    pendingResolution = undefined;
+    if (clarificationSpeech && !clarificationSpeech.started) {
+      const { id } = clarificationSpeech;
+      clarificationSpeech = undefined;
+      call.cancelSpeech('superseded', id);
     }
   }
 
@@ -667,6 +842,7 @@ export function createSpfPolicy(call, {
       const continuingExcerpt = firstExcerptActivity && (captionTimer !== undefined || pending.size);
       clock.clearTimeout(captionTimer);
       captionTimer = undefined;
+      cancelPendingResolution();
       callerStream = event.offsetMs;
       if (!continuingExcerpt) {
         firstExcerptActivity = event;
@@ -716,6 +892,8 @@ export function createSpfPolicy(call, {
     if (event.type === 'call') {
       active = event.state === 'active';
       if (!active) {
+        pendingResolution?.abort();
+        pendingResolution = undefined;
         pendingForm = undefined;
         referralUtterance = undefined;
       }
@@ -731,6 +909,7 @@ export function createSpfPolicy(call, {
     }
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {
+      cancelPendingResolution();
       pending.set(event.eventId, { ...event, speechActivity: latestExcerptActivity });
       const start = providerStart(event);
       if (start !== undefined) {
@@ -754,6 +933,7 @@ export function createSpfPolicy(call, {
     onRequest: handoff.onRequest,
     close() {
       active = false;
+      pendingResolution?.abort();
       locations.clear();
       urgentLocations.clear();
       clock.clearTimeout(captionTimer);

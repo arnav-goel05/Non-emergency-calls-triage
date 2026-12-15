@@ -403,7 +403,7 @@ class FixtureStream {
   getAudioTracks() { return this.tracks; }
 }
 
-async function browserFixture(t, { simulated = false, manual = false, beforeSourceStart } = {}) {
+async function browserFixture(t, { simulated = false, manual = false, beforeSourceStart, waitForActiveAudio = false } = {}) {
   const intake = fixture();
   const callerMic = new FixtureStream([new FixtureTrack()]);
   const operatorMic = new FixtureStream([new FixtureTrack()]);
@@ -444,6 +444,15 @@ async function browserFixture(t, { simulated = false, manual = false, beforeSour
           events.push(role + ':replace');
           assert.equal(track, (role === 'operator' ? operatorMic : callerMic).getAudioTracks()[0]);
           await replaceGate[role]?.promise;
+          if (waitForActiveAudio && fixtures.every(peer => peer.realTrackInstalled || peer === this)) {
+            for (const peer of fixtures) {
+              peer.incomingTrack.muted = false;
+              peer.incomingTrack.dispatchEvent(new Event('unmute'));
+            }
+            media.operator.audioGate.resolve();
+            media.caller.audioGate.resolve();
+          }
+          this.realTrackInstalled = true;
         },
       };
     }
@@ -467,7 +476,9 @@ async function browserFixture(t, { simulated = false, manual = false, beforeSour
           jitterBufferEmittedCount: emitted, totalAudioEnergy: energy,
         }]]);
       } };
-      this.dispatchEvent(Object.assign(new Event('track'), { track: new FixtureTrack(), receiver }));
+      this.incomingTrack = new FixtureTrack();
+      this.incomingTrack.muted = waitForActiveAudio;
+      this.dispatchEvent(Object.assign(new Event('track'), { track: this.incomingTrack, receiver }));
     }
   }
 
@@ -513,7 +524,11 @@ async function browserFixture(t, { simulated = false, manual = false, beforeSour
     media[role] = {
       muted: true, paused: true, volume: 1, readyState: 4,
       currentTime: 0, packets: 0, emitted: 0, energy: 0,
-      async play() { this.paused = false; },
+      audioGate: waitForActiveAudio ? Promise.withResolvers() : undefined,
+      async play() {
+        await this.audioGate?.promise;
+        this.paused = false;
+      },
       pause() { this.paused = true; },
     };
     if (simulated || manual) continue;
@@ -596,7 +611,7 @@ async function browserFixture(t, { simulated = false, manual = false, beforeSour
   await nextTask();
   if (!manual) intake.playback('handoff-notice');
   await nextTask();
-  assert.equal(intake.updates.handoff.cutoffPending, true);
+  assert.equal(intake.updates.handoff.cutoffPending, true, 'the caller should be released after transport setup');
 
   return { intake, deliver, media, replaceGate, events, nextTask, scenario, captions, sources, ready, operatorMic };
 }
@@ -654,6 +669,19 @@ test('Operator-first updates preserve the caller cutoff and hold both receivers 
   deliver('caller');
   assert.equal(media.caller.muted, false);
   assert.deepEqual(events.slice(-2), ['operator:playback_unmuted', 'caller:playback_unmuted']);
+});
+
+test('simulated handoff connects when placeholder audio stays muted until the real tracks are installed', async t => {
+  const { intake, deliver, media, events, nextTask } = await browserFixture(t, { simulated: true, waitForActiveAudio: true });
+  for (let i = 0; i < 4; i++) {
+    deliver('caller');
+    deliver('operator');
+    await nextTask();
+  }
+  assert.equal(intake.updates.handoff.status, 'connected');
+  assert.equal(media.caller.muted, false);
+  assert.equal(media.operator.muted, false);
+  assert.equal(events.filter(event => event.endsWith(':tracks_active')).length, 2);
 });
 
 test('replaceTrack rejection reports a failure while both receivers remain muted', async t => {

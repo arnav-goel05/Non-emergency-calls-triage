@@ -11,6 +11,7 @@ import { createSpfPolicy } from './spf-policy.js';
 import { createSpfLocationResolver } from './spf-triage-location.js';
 import { createSpfSessions } from './spf-sessions.js';
 import { createSpfSpeechAudio } from './spf-speech-audio.js';
+import { createSpfTurnResolver } from './spf-turn-resolver.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -150,6 +151,13 @@ export function createAtlasServer(options = {}) {
     ...(options.logJson !== undefined ? { logJson: options.logJson } : {}),
   };
   const publicDir = options.publicDir ?? DEFAULT_PUBLIC_DIR;
+  const apiKey = options.openaiApiKey ?? config.openaiApiKey;
+  const resolveTurn = apiKey && !options.spfProvider
+    ? createSpfTurnResolver({
+      apiKey,
+      fallbackAudio: () => fs.promises.readFile(path.join(publicDir, 'assets/spf-scenarios/recent-scam-transfer/transfer.mp3')),
+    })
+    : undefined;
   const mapFetcher = options.mapFetcher ?? globalThis.fetch;
   const mapTimeoutMs = options.mapTimeoutMs;
   const mapMinIntervalMs = options.mapMinIntervalMs;
@@ -159,8 +167,10 @@ export function createAtlasServer(options = {}) {
   const spfSessions = createSpfSessions({
     sse,
     observability,
-    provider: options.spfProvider ?? createGptLiveProvider({ apiKey: options.openaiApiKey ?? config.openaiApiKey }),
+    provider: options.spfProvider ?? createGptLiveProvider({ apiKey }),
     createPolicy: options.spfPolicy ?? (call => createSpfPolicy(call, {
+      resolveTurn,
+      fragmentQuietMs: call.snapshot().scenario ? 650 : undefined,
       resolveLocation: createSpfLocationResolver({
         fetcher: mapFetcher, timeoutMs: mapTimeoutMs, minIntervalMs: mapMinIntervalMs,
       }),

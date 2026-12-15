@@ -12,7 +12,7 @@ const payment = /^(?:பணம்|பணத்தை|காசு|காசை)\
 const anyPayment = /^(?:(?:எந்த(?:ப்)?\s*)?பணமும்|எந்த(?:க்)?\s*காசும்|(?:பணம்|காசு)\s+(?:எதுவும்|எதையும்|ஏதும்))\s+/u;
 const negative = /^(?:அனுப்ப|செலுத்த|கட்ட|மாற்ற)(?:வே(?:\s*இல்லை|யில்லை)(?:ங்க)?|(?:வே)?(?:வில்லை|ல|லை|வில்லைங்க|லே|லங்க|லையே))$/u;
 const positive = /^(?:அனுப்பி|செலுத்தி|கட்டி|மாற்றி)(?:னேன்|\s*விட்டேன்|ட்டேன்|யிருக்கேன்|யிருக்கிறேன்|னோம்|ட்டோம்)$/u;
-const yes = /^(?:ஆமா(?:ம்|ங்க)?|ஆம்|yes)(?:[,.!…\s]+|$)/iu;
+const yes = /^(?:ஆமா(?:ம்|ங்க)?|ஆம்|yes)(?:[,:.!…\s]+|$)/iu;
 const no = /^(?:இல்லை|இல்ல|இல்லங்க|no)(?:[,.!…\s]+|$)/iu;
 const contrast = /^(?:ஆனால்|ஆனா|ஆனாலும்|இருந்தாலும்|but)[,\s]+/iu;
 const adverb = /^(?:இன்னும்|இன்னமும்|இதுவரை|இதுவரைக்கும்|இதுவரையில்|இப்போ|இப்போது)\s+/u;
@@ -34,7 +34,7 @@ function transferStatement(statement, answering) {
   }
   if (!answering) return;
   if (no.test(words) && !body) return { status: 'not_transferred' };
-  if (yes.test(words) && !object) return { status: 'transferred', method };
+  if (yes.test(words) && (!object || method && /^தான்$/u.test(object))) return { status: 'transferred', method };
 }
 
 export function tamilScamFacts(text, answering, timingReply, englishTransferStart) {
