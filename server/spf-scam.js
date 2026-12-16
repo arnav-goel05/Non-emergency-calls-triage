@@ -761,9 +761,20 @@ export function createScamIntake(ledger, { offerDraft = true, tamilDemo = false 
     return true;
   }
 
-  function receive(current, { question: delivered, canConfirmDraft, speechStartMs, answeringQuestion, classifyUnclear } = {}) {
-    const questionId = delivered?.questionId;
+  function checkpointReply() {
     const before = decision();
+    const saved = { consent, consentEvidence, offerSuperseded, tamil, clarifyTransfer, retryUnclearTransfer,
+      draft, review: review && { ...review }, readyEvidence };
+    return () => {
+      ({ consent, consentEvidence, offerSuperseded, tamil, clarifyTransfer, retryUnclearTransfer,
+        draft, readyEvidence } = saved);
+      review = saved.review && { ...saved.review };
+      return before;
+    };
+  }
+
+  function receive(current, { before = decision(), question: delivered, canConfirmDraft, speechStartMs, answeringQuestion, classifyUnclear } = {}) {
+    const questionId = delivered?.questionId;
     const text = normalise(callerAssertions(current.text));
     const evidence = current.evidence();
     const reply = binaryReply.exec(text) ?? (unknownReply.test(text) ? 'unknown' : null);
@@ -930,5 +941,5 @@ export function createScamIntake(ledger, { offerDraft = true, tamilDemo = false 
     questionRetries.add(id);
     return true;
   }
-  return { decision, playback, confirmDraft, repeatBankGuidance, receive, snapshot, project, deactivate, resolveTransferClassification, retryTamilQuestion };
+  return { checkpointReply, decision, playback, confirmDraft, repeatBankGuidance, receive, snapshot, project, deactivate, resolveTransferClassification, retryTamilQuestion };
 }

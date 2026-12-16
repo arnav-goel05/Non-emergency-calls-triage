@@ -150,6 +150,10 @@ export function createSpfPolicy(call, {
   const lastQuestions = new Set();
   const spoken = new Map();
   let captionTimer;
+  let recentTurn;
+  let turnExpiry;
+  let continuation;
+  const seenCaptions = new Set();
   let transcriptTimer;
   let expiredTranscriptActivity;
   let domain;
@@ -304,6 +308,7 @@ export function createSpfPolicy(call, {
     if (domain) lastQuestions.clear();
     if (domain === 'lost') {
       cancelForm();
+      forgetTurn();
       locations.clear();
       lostPlayback.deactivate();
     }
@@ -361,7 +366,7 @@ export function createSpfPolicy(call, {
     if (urgentRequested) return;
     const fragments = orderedFragments();
     if (fragments.at(-1).offsetMs < latestOffset) return;
-    const current = excerpt(fragments);
+    const current = excerpt(continuation ? [...continuation.fragments, ...fragments] : fragments);
     const clause = handoff.findImmediateDangerClause(current.text);
     if (!clause) return;
     urgentRequested = handoff.requestImmediateDanger(current.evidence(clause.start, clause.end));
@@ -431,27 +436,61 @@ export function createSpfPolicy(call, {
     });
   }
 
+  function speakReply(command) {
+    const previous = recentTurn?.previousReply;
+    if (previous && previous.text === command.text && previous.language === command.language) {
+      recentTurn.reply = previous;
+      return true;
+    }
+    if (!call.speak(command)) return false;
+    if (recentTurn) recentTurn.reply = command;
+    return true;
+  }
+
   function speakCourtesy(prefix, text, kind) {
-    if (call.speak({ id: prefix + ':' + utterance, text, language: 'en', deferDuringCallerTurn: true })) {
+    if (speakReply({ id: prefix + ':' + utterance, text, language: 'en', deferDuringCallerTurn: true })) {
       lastCourtesy = kind;
     }
   }
 
+  function forgetTurn() {
+    clock.clearTimeout(turnExpiry);
+    recentTurn = undefined;
+  }
+
+  function continuesTurn(event) {
+    if (!recentTurn || firstExcerptActivity || callerStream !== undefined || event.offsetMs < latestOffset) return false;
+    const last = recentTurn.fragments.at(-1);
+    const start = event.providerStartMs;
+    if (Number.isFinite(start) && Number.isFinite(last.providerStartMs)) {
+      return start - (last.endMs ?? last.providerStartMs) <= noCaptionMs;
+    }
+    return !/[.!?。！？]\s*$/u.test(last.text);
+  }
+
+  function rememberTurn(turn) {
+    forgetTurn();
+    recentTurn = turn;
+    turnExpiry = schedule(forgetTurn, noCaptionMs);
+  }
+
   function processExcerpt() {
-    const fragments = orderedFragments();
-    const last = fragments.at(-1);
+    const incoming = orderedFragments();
+    const last = incoming.at(-1);
     if (!last) return;
     pending.clear();
-    const speechActivity = firstExcerptActivity;
-    const speechStart = speechActivity?.offsetMs;
-    const micOnsetMs = speechActivity?.browserTimeMs;
+    const prior = continuation;
+    continuation = undefined;
+    const fragments = prior ? [...prior.fragments, ...incoming] : incoming;
+    const speechActivity = prior?.activity ?? firstExcerptActivity;
     firstExcerptActivity = undefined;
     latestExcerptActivity = undefined;
-    const previousRecords = mentionedRecords;
+    const previousRecords = prior ? prior.previousRecords : mentionedRecords;
     mentionedRecords = false;
     const stale = last.offsetMs < latestOffset;
-    const streamId = `caller:excerpt-${++utterance}`;
-    for (const { speechActivity, ...fragment } of fragments) {
+    utterance += 1;
+    const streamId = prior?.streamId ?? `caller:excerpt-${utterance}`;
+    for (const { speechActivity, ...fragment } of incoming) {
       ledger.appendFragment({ ...fragment, streamId, sequence: fragmentSequence++ });
       if (!stale) recovery.onEvent({ type: 'fragment', ...fragment, streamId, speechActivity });
     }
@@ -460,7 +499,34 @@ export function createSpfPolicy(call, {
       call.diagnostic('policy.stale_excerpt', { eventId: last.eventId });
       return;
     }
+    const turn = {
+      fragments, activity: speechActivity, streamId, previousRecords,
+      question: prior ? prior.question : lastCompletedQuestion,
+      previousReply: prior?.reply,
+      playingForm: prior?.playingForm,
+      restoreFacts: prior?.restoreFacts ?? (speechActivity && ledger.checkpointFacts()),
+      restoreScam: prior?.restoreScam,
+      mandarin: prior?.mandarin ?? mandarin,
+    };
+    if (speechActivity) rememberTurn(turn);
     latestOffset = last.offsetMs;
+    if (prior) {
+      prior.restoreFacts();
+      mandarin = prior.mandarin;
+    }
+    decideExcerpt(turn, current, prior);
+    if (turn.previousReply && !prior.replyStarted && turn.reply !== turn.previousReply) {
+      call.cancelSpeech('superseded', turn.previousReply.id);
+    }
+    turn.previousReply = undefined;
+    if (prior?.playbackStarted) forgetTurn();
+  }
+
+  function decideExcerpt(turn, current, prior) {
+    const { fragments, activity: speechActivity, streamId, previousRecords } = turn;
+    const last = fragments.at(-1);
+    const speechStart = speechActivity?.offsetMs;
+    const micOnsetMs = speechActivity?.browserTimeMs;
     pendingRecoveryAssessment = undefined;
     const assertions = callerAssertions(current.text);
     const text = assertions.trim().replace(/[’‘]/g, "'");
@@ -533,7 +599,7 @@ export function createSpfPolicy(call, {
       return;
     }
 
-    const question = lastCompletedQuestion;
+    const question = prior ? prior.question : lastCompletedQuestion;
     const browserTiming = micOnsetMs !== undefined || question?.browserTimeMs !== undefined;
     const followsBrowserPlayback = micOnsetMs > question?.browserTimeMs;
     const followsAudibleEnd = browserTiming ? followsBrowserPlayback : speechStart >= question?.offsetMs;
@@ -565,7 +631,10 @@ export function createSpfPolicy(call, {
       domain === 'neighbour' ? urgentIntake.referral() : next, previousRecords);
     if (domain === 'scam') {
       mentionedRecords = call.liveSpeech && !answer && mentionsScamRecords(callerAssertions(current.text, { omitReportedClaims: true }));
+      const before = prior?.restoreScam?.();
+      if (speechActivity) turn.restoreScam ??= scam.checkpointReply();
       consumed = scam.receive(current, {
+        before,
         question: afterQuestion ? question : undefined,
         canConfirmDraft: followsBrowserPlayback,
         answeringQuestion: Boolean(answer),
@@ -574,6 +643,7 @@ export function createSpfPolicy(call, {
       });
       if (consumed && consumed !== 'classify-transfer') lastCompletedQuestion = undefined;
       if (consumed === 'classify-transfer') {
+        if (prior && currentSpeech) project();
         resolveAmbiguity({ current, question, actions: transferActions, clip: speechActivity?.clip }, result => {
           lastCompletedQuestion = undefined;
           let citedTurn = current;
@@ -593,6 +663,7 @@ export function createSpfPolicy(call, {
         return;
       }
     }
+    if (prior && pendingForm && !pendingForm.started && next?.route !== 'sbs-transit') cancelForm();
     if (domain) project();
     if (call.liveSpeech) {
       if (domain === 'lost' && next?.route === 'sbs-transit' && (stationReply || answer)) {
@@ -654,7 +725,7 @@ export function createSpfPolicy(call, {
         'Explain briefly that you could not verify an answer to the question. Offer the demo operator if the caller would like help.';
       const id = domain === 'scam' && answer ? (answer.tamil ? 'scam-evidence-answer:ta:' : 'scam-evidence-answer:') : 'caller-answer:';
       const language = scamDemo && domain === 'scam' && answer && !answer.tamil ? 'en' : undefined;
-      call.speak({ id: id + utterance, text: reply, ...(language && { language }), deferDuringCallerTurn: true });
+      speakReply({ id: id + utterance, text: reply, ...(language && { language }), deferDuringCallerTurn: true });
     }
   }
 
@@ -726,6 +797,13 @@ export function createSpfPolicy(call, {
   }
 
   function speakForm(command, question) {
+    const existing = pendingForm?.command ?? recentTurn?.playingForm;
+    if (existing && existing.text === command.text && existing.language === command.language) {
+      if (pendingForm) pendingForm.utterance = utterance;
+      else if (!question) completedFormUtterance = utterance;
+      return;
+    }
+    if (pendingForm && !pendingForm.started) cancelForm();
     pendingForm = call.speak(command) ? { command, question, utterance } : undefined;
   }
 
@@ -839,6 +917,11 @@ export function createSpfPolicy(call, {
 
   function onMedia(event) {
     if (event.state === 'speech_started' && !lastActivity) {
+      if (continuation) {
+        clock.clearTimeout(captionTimer);
+        processExcerpt();
+      }
+      forgetTurn();
       const continuingExcerpt = firstExcerptActivity && (captionTimer !== undefined || pending.size);
       clock.clearTimeout(captionTimer);
       captionTimer = undefined;
@@ -892,6 +975,9 @@ export function createSpfPolicy(call, {
     if (event.type === 'call') {
       active = event.state === 'active';
       if (!active) {
+        forgetTurn();
+        continuation = undefined;
+        seenCaptions.clear();
         pendingResolution?.abort();
         pendingResolution = undefined;
         pendingForm = undefined;
@@ -904,11 +990,25 @@ export function createSpfPolicy(call, {
       if (['connected', 'recovered', 'unmuted'].includes(event.state)) drainRecovery();
     }
     if (event.type === 'playback') {
+      if (event.state === 'started') {
+        forgetTurn();
+        if (continuation) {
+          continuation.playbackStarted = true;
+          if (continuation.reply?.id === event.id) continuation.replyStarted = true;
+          if (pendingForm?.command.id === event.id) continuation.playingForm = pendingForm.command;
+        }
+      }
       onPlayback(event);
       if (['completed', 'interrupted', 'stalled'].includes(event.state)) drainRecovery();
     }
     if (!active) return;
     if (event.type === 'fragment' && event.speaker === 'caller') {
+      if (seenCaptions.has(event.eventId)) return;
+      seenCaptions.add(event.eventId);
+      if (!pending.size) {
+        if (continuesTurn(event)) continuation = recentTurn;
+        forgetTurn();
+      }
       cancelPendingResolution();
       pending.set(event.eventId, { ...event, speechActivity: latestExcerptActivity });
       const start = providerStart(event);
@@ -918,7 +1018,7 @@ export function createSpfPolicy(call, {
       }
       if (event.offsetMs >= latestOffset) recovery.observeBufferedCaption(event);
       call.deferRoutineSpeech?.(true);
-      if (!pendingForm?.started) cancelForm();
+      if (!continuation && !pendingForm?.started) cancelForm();
       checkImmediateDanger();
       if (callerStream === undefined) settleCaption();
     }
@@ -934,6 +1034,7 @@ export function createSpfPolicy(call, {
     close() {
       active = false;
       pendingResolution?.abort();
+      forgetTurn();
       locations.clear();
       urgentLocations.clear();
       clock.clearTimeout(captionTimer);

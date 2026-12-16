@@ -41,8 +41,8 @@ export function latestCallerStream(fragments) {
 
 export function createEvidenceLedger() {
   const fragments = new Map();
-  const fields = new Map();
-  const observations = new Map();
+  let fields = new Map();
+  let observations = new Map();
   const changes = [];
   let revision = 0;
   let routingRevision = 0;
@@ -213,7 +213,25 @@ export function createEvidenceLedger() {
     return { ok: true, changed: true, fact, revision, routingRevision };
   }
 
+  // Re-evaluate only the latest, still-revisable speech turn. Keep the raw
+  // caption history and never reuse a published revision number.
+  function checkpointFacts() {
+    const previousFields = new Map(fields);
+    const previousObservations = new Map(observations);
+    const length = changes.length;
+    return () => {
+      fields = new Map(previousFields);
+      observations = new Map(previousObservations);
+      if (changes.length > length) {
+        changes.length = length;
+        revision += 1;
+        routingRevision += 1;
+      }
+    };
+  }
+
   return {
+    checkpointFacts,
     appendFragment: (input) => append(input, false),
     recordGap: (input) => append(input, true),
     resolveEvidence,

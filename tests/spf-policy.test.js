@@ -5,7 +5,7 @@ import { createSpfPolicy } from '../server/spf-policy.js';
 
 const scamRows = state => state.details.flatMap(group => group.rows ?? []);
 
-function fixture({ liveSpeech = false, resolveLocation } = {}) {
+function fixture({ liveSpeech = false, resolveLocation, fragmentQuietMs, resolveTurn } = {}) {
   const timers = new Map();
   const transcript = [];
   const state = { transcript };
@@ -45,13 +45,13 @@ function fixture({ liveSpeech = false, resolveLocation } = {}) {
     diagnostic() {},
     broadcast() {},
     end(reason) { endings.push(reason); },
-  }, { clock, resolveLocation, handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout } });
+  }, { clock, resolveLocation, fragmentQuietMs, resolveTurn, handoff: { setTimer: clock.setTimeout, clearTimer: clock.clearTimeout } });
   policy.onEvent({ type: 'call', state: 'active' });
   policy.onEvent({ type: 'media', state: 'connected', offsetMs: now });
-  function fragment(text, offsetMs = now, speaker = 'caller') {
+  function fragment(text, offsetMs = now, speaker = 'caller', providerStartMs) {
     const sequence = transcript.length;
     const eventId = `fragment-${sequence}`;
-    const item = { eventId, offsetMs, endMs: offsetMs + 200, speaker, text, sequence };
+    const item = { eventId, offsetMs, endMs: offsetMs + 200, speaker, text, sequence, ...(providerStartMs !== undefined && { providerStartMs }) };
     transcript.push(item);
     policy.onEvent({ type: 'fragment', ...item });
     return eventId;
@@ -1437,8 +1437,8 @@ test('Mandarin interrupts SMRT, preserves separate evidence and maps an answer o
   assert.match(say("Okay, I'll do that. Thanks for helping me sort out which line it was.").id, /^lost-close:/);
 });
 
-function pendingMandarinReferral(correction = '我说错了，是滨海市区线。') {
-  const run = fixture({ liveSpeech: true });
+function pendingMandarinReferral(correction = '我说错了，是滨海市区线。', options) {
+  const run = fixture({ liveSpeech: true, ...options });
   run.fragment('I left my bag on the North South Line MRT. Nobody took it.');
   run.advance(1000);
   const smrt = run.speech.at(-1);
@@ -1864,4 +1864,166 @@ test('a comma after the Malay request preserves the original complaint and safet
   assert.equal(row('Complaint').value, 'jiran saya selalu buat bising pada waktu malam');
   assert.equal(row('Current safety').value, 'Tiada sesiapa dalam bahaya');
   assert.equal(row('Caller location').evidence.map(e => e.text).join(''), 'Blok seratus lapan puluh tiga, Toa Payoh Central');
+});
+
+function mrtCaptionFixture(fragmentQuietMs) {
+  const run = pendingMandarinReferral(undefined, { fragmentQuietMs, resolveTurn: async () => ({ action: 'clarify' }) });
+  run.playback(run.speech[0].id, 'interrupted');
+  const referral = run.speech.at(-1);
+  run.playback(referral.id, 'started');
+  run.playback(referral.id, 'completed');
+  return run;
+}
+
+for (const quiet of [650, 850]) {
+  test(`a delayed Mandarin suffix completes the same form question (${quiet} ms)`, async () => {
+    const run = mrtCaptionFixture(quiet);
+    run.media('speech_started');
+    run.fragment(' 那,填表');
+    run.media('speech_ended');
+    run.advance(3183);
+    run.fragment('的时候要写什么');
+    run.advance(4300);
+    await new Promise(setImmediate);
+    assert.match(run.speech.at(-1).id, /^lost-form-station:\d+:zh$/);
+    assert.equal(run.speech.filter(s => s.id.startsWith('luna-clarification')).length, 0);
+  });
+
+  test(`late "station" preserves the queued Bugis form answer (${quiet} ms)`, async () => {
+    const run = mrtCaptionFixture(quiet);
+    run.fragment('那,填表的时候要写什么');
+    run.advance(3000);
+    const question = run.speech.at(-1);
+    run.playback(question.id, 'started');
+    run.playback(question.id, 'completed');
+    run.advance(3100);
+    run.media('speech_started');
+    run.fragment(' I got off at Bugis. I only noticed my bag was gone once I left the');
+    run.media('speech_ended');
+    run.advance(4067);
+    const answer = run.speech.at(-1);
+    assert.match(answer.id, /^lost-form-answer:/);
+    run.fragment(' station');
+    if (quiet === 850) run.playback(answer.id, 'started');
+    run.advance(5200);
+    await new Promise(setImmediate);
+    assert.equal(run.cancelledIds.includes(answer.id), false);
+    assert.equal(run.speech.at(-1), answer);
+    assert.equal(run.speech.filter(s => s.id.startsWith('lost-form-answer')).length, 1);
+    assert.match(answer.text, /Bugis/);
+  });
+}
+
+test('late scam evidence question retains one answer as more words arrive', () => {
+  const run = fixture({ liveSpeech: true });
+  run.fragment('I was scammed. I transferred money by PayNow ten minutes ago.');
+  run.advance(900);
+  run.playback('scam-bank-first', 'started');
+  run.playback('scam-bank-first', 'completed');
+  run.playback('scam-offer-report-draft', 'started');
+  run.media('speech_started');
+  run.playback('scam-offer-report-draft', 'interrupted');
+  run.fragment('Should I keep');
+  run.media('speech_ended');
+  run.advance(1800);
+  run.fragment(' the screenshots');
+  run.advance(2700);
+  run.fragment(' too?');
+  run.advance(3600);
+  const answers = run.speech.filter(s => s.id.startsWith('scam-evidence-answer'));
+  assert.equal(answers.length, 1);
+  assert.ok(!run.cancelledIds.includes(answers[0].id));
+});
+
+test('a late danger suffix triggers an immediate handoff before the next caption timeout', () => {
+  const run = fixture();
+  run.media('speech_started');
+  const first = run.fragment('My neighbour is kicking');
+  run.media('speech_ended');
+  run.advance(900);
+  const second = run.fragment(' my door right now.');
+  assert.equal(run.state.handoff?.priority, 'urgent');
+  assert.deepEqual(run.state.handoff.evidenceIds, [first, second]);
+});
+
+test('a fresh onset separates an incomplete question from the next reply', () => {
+  const run = mrtCaptionFixture(650);
+  run.media('speech_started');
+  run.fragment('那,填表');
+  run.media('speech_ended');
+  run.advance(2800);
+  run.media('speech_started');
+  run.fragment('的时候要写什么');
+  run.media('speech_ended');
+  run.advance(3800);
+  assert.ok(!run.speech.some(s => s.id.startsWith('lost-form-station')));
+});
+
+test('late qualification withdraws the provisional transfer and bank advice', async () => {
+  const run = fixture({ liveSpeech: true, fragmentQuietMs: 650, resolveTurn: async () => ({ action: 'clarify' }) });
+  run.fragment('Is this a scam?');
+  run.advance(850);
+  run.playback('scam-check-transfer', 'started');
+  run.playback('scam-check-transfer', 'completed');
+  run.advance(900);
+  run.media('speech_started');
+  run.fragment('Yes', 900, 'caller', 900);
+  run.media('speech_ended');
+  run.advance(1600);
+  assert.equal(run.speech.at(-1).id, 'scam-bank-first');
+  run.fragment(' but I’m not sure.', 1100, 'caller', 1100);
+  run.advance(2450);
+  await new Promise(setImmediate);
+  assert.ok(!scamRows(run.state).some(row => row.value === 'Transferred'));
+  assert.equal(run.speech.at(-1).id, 'scam-check-transfer:repeat');
+  assert.equal(run.state.nextSteps.some(step => step.title === 'Contact your bank first'), false);
+  assert.ok(run.cancellations.includes('superseded'));
+});
+
+test('late provider punctuation does not repeat a courtesy', () => {
+  const run = fixture({ liveSpeech: true, fragmentQuietMs: 650 });
+  run.media('speech_started');
+  run.fragment('Thanks', 10, 'caller', 10);
+  run.media('speech_ended');
+  run.advance(700);
+  run.fragment('.', 210, 'caller', 210);
+  run.playback('server-thanks:1', 'started');
+  run.playback('server-thanks:1', 'completed');
+  run.advance(1450);
+  assert.deepEqual(run.speech.map(item => item.id), ['server-thanks:1']);
+  assert.deepEqual(run.cancellations, []);
+});
+
+test('a delayed route correction replaces pending form guidance with the revised referral', () => {
+  const run = mrtCaptionFixture(650);
+  run.fragment('那,填表的时候要写什么');
+  run.advance(3000);
+  const question = run.speech.at(-1);
+  run.playback(question.id, 'started');
+  run.playback(question.id, 'completed');
+  run.advance(3100);
+  run.media('speech_started');
+  run.fragment('I got off at Bugis', 3100, 'caller', 3100);
+  run.media('speech_ended');
+  run.advance(4100);
+  const form = run.speech.at(-1);
+  assert.match(form.id, /^lost-form-answer:/);
+  run.fragment('. Actually it was the North South Line.', 3500, 'caller', 3500);
+  run.advance(4900);
+  assert.ok(run.cancelledIds.includes(form.id));
+  assert.equal(run.speech.at(-1).route, 'smrt');
+});
+
+test('a distant audio timestamp or expired turn cannot complete a previous form question', async () => {
+  for (const [arrival, start] of [[2750, 5500], [4700, 2300]]) {
+    const run = mrtCaptionFixture(650);
+    run.media('speech_started');
+    run.fragment('那,填表', 2000, 'caller', 2000);
+    run.media('speech_ended');
+    run.advance(arrival);
+    run.fragment('的时候要写什么', start, 'caller', start);
+    run.advance(arrival + 700);
+    await new Promise(setImmediate);
+    assert.ok(!run.speech.some(s => s.id.startsWith('lost-form-station')));
+  }
 });
