@@ -222,17 +222,22 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     current.providerMuted = muted;
   }
 
-  function finishReplay(current, cutoffConfirmation) {
+  function finishReplay(current, { handoffConfirmation, hangupConfirmation } = {}) {
     if (!current.replay || current.replayFinished) return current.replayFinished;
     const transport = current.transport;
     const recording = current.replay.finish();
     current.replayFinished = recording;
     pendingReplay = current;
-    void recording.then(async body => {
-      if (!body || current.replayAbort.signal.aborted) return;
-      await cutoffConfirmation;
+    // A handoff needs an accepted audio boundary before playback. Ordinary hangup
+    // confirmation only gates upload, so the local recording can play immediately.
+    void Promise.all([recording, handoffConfirmation]).catch(() => []).then(async ([result]) => {
+      if (current.replayAbort.signal.aborted) return;
+      // A local player failure must not keep a remote operator from receiving the recording.
+      try { transport?.local?.(result?.wav, result?.summary); } catch {}
+      if (!result) return;
+      await hangupConfirmation;
       await current.posts.catch(() => {});
-      if (!current.replayAbort.signal.aborted) await transport.upload(body, current.attempt, current.replayAbort.signal);
+      if (!current.replayAbort.signal.aborted) await transport.upload(result.body, current.attempt, current.replayAbort.signal);
     }).catch(() => {}).finally(() => {
       if (pendingReplay === current) pendingReplay = undefined;
     });
@@ -314,7 +319,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     if (!preserveReplay) current.replayAbort.abort();
     if (!preserveReplay && !cutoffConfirmation) current.postsAbort.abort();
     stopLocal(current);
-    const recording = preserveReplay ? finishReplay(current, cutoffConfirmation) : undefined;
+    const recording = preserveReplay ? finishReplay(current, { hangupConfirmation: cutoffConfirmation }) : undefined;
     current.abort.abort();
     clearProvider(current, Boolean(cutoffConfirmation));
     clearInterval(current.sampler);
@@ -772,6 +777,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
           const observer = createPauseObserver((measurement, signal) =>
             current.request('media', { kind: 'pause', attempt: current.attempt, ...measurement }, { signal }), current.abort.signal);
           current.replay = await createSpfReplayCapture(current.context, current.replayAbort.signal, observer);
+          if (current.replay) current.transport.capturing?.(current.replayAbort.signal);
         } catch {  }
         if (run !== current) return;
       }
@@ -1014,7 +1020,7 @@ export function createSpfCallerVoice({ request, requestForCall = () => request, 
     setMuted,
     active: () => Boolean(run),
     microphone: () => run?.microphone ?? null,
-    finishReplay: cutoffConfirmation => { if (run) void finishReplay(run, cutoffConfirmation); },
+    finishReplay: handoffConfirmation => { if (run) void finishReplay(run, { handoffConfirmation }); },
     update(snapshot) {
       if (!run) return;
       if (snapshot.state === 'review' || snapshot.state === 'reset') {

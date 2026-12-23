@@ -33,6 +33,7 @@ let roleRevision = 0;
 let retainedDashboard;
 let retainedCaller;
 let localStatus = '';
+let localReplay;
 let sessionChanging = false;
 let operatorAnswering = false;
 let renderedDetails;
@@ -125,9 +126,23 @@ export const callerVoice = createSpfCallerVoice({
   },
   replayTransport() {
     const id = credentials.id;
+    const pending = { id };
+    function updateReplay(recording) {
+      if (localReplay !== pending || credentials?.id !== id) return;
+      localReplay = recording;
+      if (currentView === 'operator' && snapshot?.id === id) replay.render(snapshot, localReplay);
+    }
     const authorization = 'Bearer ' + credentials.callerToken;
     const url = '/api/spf/sessions/' + id + '/';
     return {
+      capturing(signal) {
+        if (!replay || signal.aborted || credentials?.id !== id) return;
+        localReplay = pending;
+        signal.addEventListener('abort', () => updateReplay(undefined), { once: true });
+      },
+      local(wav, summary) {
+        updateReplay(wav ? { id, wav, summary } : undefined);
+      },
       async speech(speechId, attempt, signal) {
         const response = await fetch(url + 'speech-audio', {
           method: 'POST', signal, cache: 'no-store',
@@ -493,7 +508,7 @@ function renderSnapshot(data) {
     renderOverview(data);
     renderDetails(data);
     transcript.render(data);
-    replay.render(data);
+    replay.render(data, localReplay);
   } else if (data.state === 'review') {
     localStatus = '';
   }
@@ -530,6 +545,7 @@ function clearSession() {
   snapshot = undefined;
   retainedDashboard = undefined;
   retainedCaller = undefined;
+  localReplay = undefined;
   replay?.reset();
   transcript?.reset();
   map?.reset();

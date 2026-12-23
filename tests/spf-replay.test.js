@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { resolveObjectURL } from 'node:buffer';
 import { test } from 'node:test';
 import { createSpfReplayPlayer } from '../public/spf-replay-player.js';
 import { createSpfReplay } from '../server/spf-replay.js';
@@ -231,7 +232,7 @@ test('SPF assistant replay keeps only the common prefix when a later burst could
 });
 
 
-test('the Operator replay restores its partial audio warning after a failed start and clears it on reset', async t => {
+function replayPlayer(t, load = async () => new Blob(['fixture recording'])) {
   const elements = new Map();
   class Element extends EventTarget {
     dataset = {};
@@ -256,8 +257,75 @@ test('the Operator replay restores its partial audio warning after a failed star
   }
   const playback = [];
   const view = createSpfReplayPlayer({
-    element, transcript: { setPlayback: (...state) => playback.push(state) }, load: async () => new Blob(['fixture recording']),
+    element, transcript: { setPlayback: (...state) => playback.push(state) }, load,
   });
+  return { element, playback, view };
+}
+
+test('seeking to 32.440 seconds highlights the new speaker despite floating point rounding', async t => {
+  const { element, playback, view } = replayPlayer(t);
+  view.render({ id: 'call', state: 'review', replay: {
+    durationMs: 40000, waveform: [20], intervals: [
+      { eventId: 'caller', startMs: 26710, endMs: 28000 },
+      { eventId: 'assistant', startMs: 32440, endMs: 33000 },
+    ],
+  } });
+  await Promise.resolve();
+  element('replay-audio').dispatchEvent(new Event('loadedmetadata'));
+  view.seek(32440);
+  assert.equal(playback.at(-1)[0], 'assistant');
+  view.reset();
+});
+
+test('local replay stays playable through review updates and adopts server timing without restarting', async t => {
+  const loads = [];
+  const { element, playback, view } = replayPlayer(t, async signal => {
+    loads.push(signal);
+    return new Blob(['remote']);
+  });
+  const audio = element('replay-audio');
+  const play = element('replay-play');
+  const review = { id: 'first', state: 'review' };
+  const summary = { durationMs: 1000, waveform: [20], intervals: [] };
+  const local = { id: review.id, wav: new Blob(['local']), summary };
+  view.reset();
+  view.render(review, { id: review.id });
+  assert.equal(element('replay-status').textContent, 'Preparing call recording…');
+  assert.equal(play.disabled, true);
+  view.render(review, local);
+  await Promise.resolve();
+  const source = audio.src;
+  assert.equal(await resolveObjectURL(source).text(), 'local');
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(play.disabled, false);
+  assert.equal(element('replay-player').hidden, false);
+  audio.play = async () => { audio.paused = false; };
+  play.dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  view.seek(550);
+  view.render(review, local);
+  assert.equal(element('replay-status').hidden, true);
+  const replay = { ...summary, intervals: [{ eventId: 'aligned', startMs: 500, endMs: 600 }] };
+  view.render({ ...review, replay }, local);
+  assert.deepEqual(playback.at(-1), ['aligned', true, false]);
+  assert.equal(audio.src, source);
+  assert.equal(audio.currentTime, 0.55);
+  assert.equal(audio.paused, false);
+  assert.equal(loads.length, 0);
+
+  view.render({ ...review, id: 'second', replay }, local);
+  await Promise.resolve();
+  assert.equal(audio.paused, true);
+  assert.equal(resolveObjectURL(source), undefined);
+  assert.equal(loads.length, 1);
+  assert.equal(await resolveObjectURL(audio.src).text(), 'remote');
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(play.disabled, false);
+  view.reset();
+});
+
+test('the Operator replay restores its partial audio warning after a failed start and clears it on reset', async t => {
+  const { element, playback, view } = replayPlayer(t);
   const status = element('replay-status');
   const audio = element('replay-audio');
   const play = element('replay-play');

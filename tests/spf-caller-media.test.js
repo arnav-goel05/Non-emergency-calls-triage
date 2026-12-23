@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSpfCallerVoice } from '../public/spf-voice.js';
 
-function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio), deferBrowserStart = false, browserSpeakError = false, onScenarioOutput } = {}) {
+function browser(t, outcomes = {}, { speechAudio, replayTransport, capture = Boolean(speechAudio), deferBrowserStart = false, browserSpeakError = false, onScenarioOutput } = {}) {
   const posts = [];
   const errors = [];
   const statuses = [];
@@ -146,7 +146,7 @@ function browser(t, outcomes = {}, { speechAudio, capture = Boolean(speechAudio)
       if (result instanceof Error) throw result;
       return result ?? { sdp: 'fixture SDP', outcome: body.state === 'provider_yield' ? 'requested' : 'scheduled' };
     },
-    replayTransport: speechAudio ? () => ({ speech: speechAudio, upload: async body => uploads.push(body) }) : undefined,
+    replayTransport: replayTransport ?? (speechAudio ? () => ({ speech: speechAudio, upload: async body => uploads.push(body) }) : undefined),
     remoteAudio: audio, disclosureAudio: new Audio(),
     onStatus: value => statuses.push(value), onError: value => errors.push(value), onScenarioOutput,
   });
@@ -784,4 +784,86 @@ test('pre-handoff caller clips record actual audio context boundaries for replay
   const body = Buffer.from(await state.uploads[0].arrayBuffer());
   const metadata = JSON.parse(body.toString('utf8', 4, 4 + body.readUInt32LE(0)));
   assert.deepEqual(metadata.local, [['caller-clip:1', 3, 9]]);
+});
+
+test('hangup exposes the recorded WAV before confirmation and uploads the same samples afterwards', async t => {
+  const confirmation = Promise.withResolvers();
+  const upload = Promise.withResolvers();
+  const recordings = [];
+  const uploads = [];
+  const state = browser(t, { hangup: () => confirmation.promise }, {
+    speechAudio: async () => new ArrayBuffer(0),
+    replayTransport: () => ({
+      local: (wav, summary) => recordings.push({ wav, summary }),
+      upload(body) {
+        uploads.push(body);
+        return upload.promise;
+      },
+    }),
+  });
+  await state.voice.start();
+  state.tick(40);
+  state.voice.hangup();
+  await state.flush();
+  assert.equal(recordings.length, 1);
+  assert.equal(uploads.length, 0);
+  const { wav, summary } = recordings[0];
+  assert.equal(wav.type, 'audio/wav');
+  const audio = Buffer.from(await wav.arrayBuffer());
+  assert.equal(audio.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(audio.readInt16LE(44), 500);
+  confirmation.resolve();
+  await state.flush();
+  assert.equal(uploads.length, 1);
+  const body = Buffer.from(await uploads[0].arrayBuffer());
+  const offset = 4 + body.readUInt32LE(0);
+  const metadata = JSON.parse(body.toString('utf8', 4, offset));
+  assert.deepEqual(body.subarray(offset), audio);
+  assert.equal(summary.durationMs, 40);
+  assert.deepEqual(summary.waveform, metadata.waveform);
+  upload.resolve();
+  await state.flush();
+  assert.equal(recordings.length, 1);
+});
+
+test('handoff does not publish a recording until the caller cutoff is confirmed', async t => {
+  for (const accepted of [false, true]) {
+    await t.test(accepted ? 'accepted' : 'rejected', async t => {
+      const cutoff = Promise.withResolvers();
+      const local = t.mock.fn();
+      const upload = t.mock.fn();
+      const state = browser(t, {}, {
+        capture: true, replayTransport: () => ({ local, upload }),
+      });
+      await state.voice.start();
+      state.tick(40);
+      state.voice.finishReplay(cutoff.promise);
+      await state.flush();
+      assert.equal(local.mock.callCount(), 0);
+      assert.equal(upload.mock.callCount(), 0);
+      if (accepted) cutoff.resolve();
+      else cutoff.reject(new Error('Cutoff cancelled'));
+      await state.flush();
+      assert.equal(local.mock.callCount(), 1);
+      assert.equal(Boolean(local.mock.calls[0].arguments[0]), accepted);
+      assert.equal(upload.mock.callCount(), Number(accepted));
+      state.voice.finish();
+    });
+  }
+});
+
+test('clearing the session during hangup drops the pending recording locally and remotely', async t => {
+  const local = t.mock.fn();
+  const upload = t.mock.fn();
+  const state = browser(t, {}, {
+    speechAudio: async () => new ArrayBuffer(0),
+    replayTransport: () => ({ local, upload }),
+  });
+  await state.voice.start();
+  state.tick(40);
+  state.voice.hangup();
+  state.voice.finish();
+  await state.flush();
+  assert.equal(local.mock.callCount(), 0);
+  assert.equal(upload.mock.callCount(), 0);
 });

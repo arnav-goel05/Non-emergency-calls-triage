@@ -13,6 +13,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   const status = element('replay-status');
   const messages = element('messages');
   let summary;
+  let awaitingTiming = false;
   let opening;
   let url;
   let animation;
@@ -25,8 +26,10 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
 
   const duration = () => Number.isFinite(audio.duration) ? audio.duration : (summary?.durationMs ?? 0) / 1000;
 
-  function currentExcerpt(timeMs, reveal = false) {
+  function currentExcerpt(seconds, reveal = false) {
     if (!ready || (audio.ended && !reveal)) return;
+    // Match the integer millisecond timestamps even when a seek lands a fraction below them.
+    const timeMs = Math.round(seconds * 1000);
     const intervals = summary?.intervals ?? [];
     const active = intervals.findLast(interval => interval.startMs <= timeMs && timeMs < interval.endMs);
     return active ?? intervals.findLast(interval => interval.startMs <= timeMs) ?? (reveal ? intervals[0] : undefined);
@@ -89,7 +92,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     control.setAttribute('aria-valuetext', timeLabel(time) + ' of ' + timeLabel(seconds));
     element('replay-elapsed').textContent = timeLabel(time);
     element('replay-duration').textContent = timeLabel(seconds);
-    transcript.setPlayback(currentExcerpt(time * 1000, reveal)?.eventId, reveal || following && playing, reveal);
+    transcript.setPlayback(currentExcerpt(time, reveal)?.eventId, reveal || following && playing, reveal);
     draw();
   }
 
@@ -138,6 +141,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
       audio.load();
     }
     summary = undefined;
+    awaitingTiming = false;
     sessionId = undefined;
     following = true;
     follow.hidden = true;
@@ -148,25 +152,35 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
     sync();
   }
 
-  function render(data) {
+  function render(data, local) {
     if (sessionId && sessionId !== data.id) reset();
     sessionId = data.id;
-    if (!data.replay) {
-      status.textContent = 'Call recording unavailable.';
-      status.hidden = data.state !== 'review';
-      return;
-    }
+    const recording = local?.id === sessionId ? local : undefined;
     if (summary) {
+      // Server timing can arrive mid-playback. Keep the current audio source and playhead.
+      if (awaitingTiming && data.replay) {
+        awaitingTiming = false;
+        summary = data.replay;
+        if (!player.hidden) showRecordingStatus();
+      }
       sync();
       return;
     }
-    summary = data.replay;
+    if (!data.replay && !recording?.wav) {
+      setReady(false);
+      status.textContent = recording ? 'Preparing call recording…' : 'Call recording unavailable.';
+      status.hidden = data.state !== 'review';
+      return;
+    }
+    summary = data.replay ?? recording.summary;
+    awaitingTiming = !data.replay;
     showRecordingStatus();
     player.hidden = false;
     setReady(false);
     sync();
     const controller = opening = new AbortController();
-    void load(controller.signal).then(blob => {
+    const source = recording?.wav ? Promise.resolve(recording.wav) : load(controller.signal);
+    void source.then(blob => {
       if (opening !== controller) return;
       url = URL.createObjectURL(blob);
       audio.src = url;
@@ -231,7 +245,7 @@ export function createSpfReplayPlayer({ element, transcript, load }) {
   follow.addEventListener('click', () => {
     following = true;
     follow.hidden = true;
-    transcript.setPlayback(currentExcerpt(position() * 1000)?.eventId, true);
+    transcript.setPlayback(currentExcerpt(position())?.eventId, true);
   });
 
   function inspectEvidence() {

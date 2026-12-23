@@ -154,7 +154,12 @@ export async function createSpfReplayCapture(context, signal, observer) {
       const metadata = new TextEncoder().encode(JSON.stringify(output));
       const size = new ArrayBuffer(4);
       new DataView(size).setUint32(0, metadata.length, true);
-      return new Blob([size, metadata, wavHeader(rate, limit), ...pcm], { type: 'application/octet-stream' });
+      const wav = new Blob([wavHeader(rate, limit), ...pcm], { type: 'audio/wav' });
+      return {
+        wav,
+        body: new Blob([size, metadata, wav], { type: 'application/octet-stream' }),
+        summary: { durationMs, waveform: output.waveform, missingApplicationAudio, intervals: [] },
+      };
     },
   };
 }
